@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <kernel/vmm.h>
+#include <kernel/ttyfg.h>
 
 typedef enum {
     PROCESS_READY    = 0,
@@ -151,6 +152,9 @@ typedef struct process {
                                      * uses. Defaults to 0 (unwindowed)
                                      * via process_create()'s kzalloc(),
                                      * same as every other field here. */
+    uint32_t         tty_pid;       /* Nonzero: this process inherited the terminal of process `tty_pid` (see
+                                     * kernel/ttyfg.h): its stdout / stdin use that process's term_out_ / term_in_
+                                     * queues instead of its own. 0 = not attached (own queues, if windowed). */
     /* ---- sleeping on a condition (wait channels) ----
      * A process that cannot continue until some event happens (a disk transfer finishing, a lock
      * being released) blocks on a "channel" -- any unique address -- and is made runnable again
@@ -207,6 +211,9 @@ uint32_t   scheduler_get_cpu_percent(void); /* live "percent busy" for the
  * comment in syscall.c for why this exists (verifying the
  * orphan-reparenting fix with a noise-free number). */
 uint32_t   scheduler_process_count(void);
+/* Fills `out` with a snapshot of every process (live or not yet reaped); returns how many. For the terminal
+ * foreground-job lookup (kernel/ttyfg.h). */
+int        process_snapshot(tty_proc_t* out, int max);
 
 /* Frees the term_out_<pid>/term_in_<pid> IPC queues a windowed
  * process's fd 0/1/2 redirection allocated for it, if any. Implemented

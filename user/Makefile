@@ -9,7 +9,7 @@ CFLAGS  = -ffreestanding -fno-stack-protector -mno-red-zone \
 LDFLAGS = -T user.ld -nostdlib
 
 CRT0    = lib/crt0.o
-PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd
+PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker
 
 all: $(PROGS:%=bin/%)
 
@@ -59,6 +59,12 @@ bin/schedtest: src/schedtest.o $(CRT0) | bin/
 	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
 
 src/schedtest.o: src/schedtest.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+bin/ticker: src/ticker.o $(CRT0) | bin/
+	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
+
+src/ticker.o: src/ticker.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/copyd: src/copyd.o $(CRT0) | bin/

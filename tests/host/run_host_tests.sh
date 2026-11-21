@@ -59,6 +59,9 @@ gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=unde
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -o "$W/cliphist_test" tests/host/cliphist_test.c || { echo "cliphist test build failed"; exit 1; }
 "$W/cliphist_test" > "$W/chh.out" 2>&1; rc=$?; grep -c '^  ok' "$W/chh.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "clipboard history (store, dedupe, previews, panel keys and geometry, random-operation model)" || { grep -E "FAIL|ERROR|runtime" "$W/chh.out" | head; bad "clipboard history"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/ttyfg_test" tests/host/ttyfg_test.c || { echo "ttyfg test build failed"; exit 1; }
+"$W/ttyfg_test" > "$W/tf.out" 2>&1; rc=$?; grep -c '^  ok' "$W/tf.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "terminal foreground job selection (which process Ctrl+C stops, per terminal)" || { grep -E "FAIL|ERROR|runtime" "$W/tf.out" | head; bad "terminal foreground job selection"; }
 # the desktop cannot run on the host, so check that every terminal hook is still wired into it
 D=user/src/desktop.c
 check "desktop: Ctrl keys in a focused terminal go to term_ctrl_key" "grep -aq 'term_ctrl_key(focused' $D"
@@ -88,6 +91,26 @@ check "desktop: the panel is drawn last, above the text menu" "grep -aq 'draw_tm
 check "desktop: logout wipes the history and the system clipboard" "grep -aq 'auth_do_logout();cbh_wipe();' $D && grep -aq 'static void cbh_wipe(void){cbh_clear(&g_cbh);g_cbp_open=0;sys_clip_set(0,0,0);}' $D"
 check "desktop: the right-click menus open the panel and dim the entry while it is empty" "[ \$(grep -ac 'cm_set_enabled(&tmenu,CM_HISTORY,cbh_count(&g_cbh)>0);' $D) -eq 2 ] && grep -aq 'if(id==CM_HISTORY){cbp_open_panel(wi);return;}' $D && grep -aq 'else if(id==CM_HISTORY)cbp_open_panel(wi);' $D"
 check "desktop: a pick becomes the clipboard first, then is pasted into the window it came from" "grep -aq 'sys_clip_set(t,(uint64_t)n,1);' $D && grep -aq 'npx_ctx_do(wi,CM_PASTE);pasted=1;' $D"
+UF="-ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -O2 -nostdlib -fno-pic -mcmodel=large"
+check "kernel: scheduler.c and syscall.c compile" "gcc -fsyntax-only -ffreestanding -I include kernel/proc/scheduler.c && gcc -fsyntax-only -ffreestanding -I include kernel/arch/x86_64/syscall.c"
+check "kernel: the syscall table has exactly SYSCALL_COUNT entries and SYS_TTYFG points at sys_ttyfg" "python3 - <<'PY'
+import re,sys
+s=open('kernel/arch/x86_64/syscall.c').read(); h=open('include/kernel/syscall.h').read()
+i=s.index('static syscall_fn_t syscall_table[SYSCALL_COUNT] = {'); j=s.index('};',i)
+e=[x.strip() for x in s[i:j].split('{',1)[1].split(',') if x.strip()]
+c=int(re.search(r'#define SYSCALL_COUNT\\s+(\\d+)',h).group(1)); n=int(re.search(r'#define SYS_TTYFG\\s+(\\d+)',h).group(1))
+w=int(re.search(r'#define SYS_WAIT_NONBLOCK\\s+(\\d+)',h).group(1))
+sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and n==c-1 else 1)
+PY"
+check "user library and kernel agree on the SYS_TTYFG number" "[ \"\$(grep -o '#define SYS_TTYFG *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_TTYFG *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
+check "kernel: a program's stdout AND stdin use its terminal owner's queues" "[ \$(grep -c 'term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid)' kernel/arch/x86_64/syscall.c) -eq 2 ]"
+check "kernel: spawn mode 2 attaches the child to the caller's terminal" "grep -q 'if (a3 == 2)' kernel/arch/x86_64/syscall.c && grep -q 'child->tty_pid = tty_owner(me->pid, me->tty_pid)' kernel/arch/x86_64/syscall.c"
+check "kernel: killing a terminal's owner kills the programs attached to it (both kill paths)" "[ \$(grep -c 'kill_tty_attached(pid);' kernel/proc/scheduler.c) -eq 2 ]"
+check "kernel: waiting for a crashed child returns 2 (read before the process is freed)" "grep -A3 'int was_crashed = p->crashed;' kernel/arch/x86_64/syscall.c | grep -q 'return was_crashed ? 2 : 0;'"
+check "shell: the run command waits for the job and keeps exec as it was" "grep -q 'cmd_run(line + 4)' user/src/shell.c && grep -q 'sys_spawn_tty' user/src/shell.c && grep -q 'int64_t r = sys_exec(line + 5);' user/src/shell.c"
+check "desktop: Ctrl+C in a process terminal stops the foreground job and sends no byte" "grep -aq 'int64_t fg=sys_tty_fg((int64_t)p->pid);' user/src/desktop.c && grep -aq 'if(fg>0){sys_kill(fg);pterm_append(wi,\"^C\\\\n\",3);return;}' user/src/desktop.c"
+check "build: the Makefile and rebuild.sh list exactly the same programs (ticker included)" "[ \"\$(sed -n 's/^PROGS *= *//p' user/Makefile | tr ' ' '\\n' | grep . | sort | tr '\\n' ' ')\" = \"\$(sed -n 's/^PROGS=\"\\(.*\\)\"/\\1/p' rebuild.sh | tr ' ' '\\n' | grep . | sort | tr '\\n' ' ')\" ] && grep -q ticker user/Makefile"
+check "userspace: shell and ticker compile with the user flags and need no libc symbols" "( cd user/src && gcc \$UF -c shell.c -o \$W/sh.o && gcc \$UF -c ticker.c -o \$W/tk.o && [ -z \"\$(nm -u \$W/sh.o)\" ] && [ -z \"\$(nm -u \$W/tk.o)\" ] )"
 check "desktop: the menu's terminal Copy is the same code as Ctrl+Shift+C" "grep -aq 'if(act==TS_KEY_COPY){term_copy(wi);return;}' $D && grep -aq 'if(id==CM_COPY)term_copy(wi);' $D"
 cat > "$W/memcheck.c" <<'MEMEOF'
 #include "user/src/textedit.h"

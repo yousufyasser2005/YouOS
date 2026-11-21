@@ -1,1 +1,1 @@
-YouOS source tree v27: clipboard history (Ctrl+Shift+H or right-click menu; last 20 text copies, paste into Notepad/terminals, wiped at logout) on top of v26
+YouOS source tree v28: programs run inside a terminal window (run <prog>) and Ctrl+C stops the foreground job (new SYS_TTYFG, terminal-inheriting spawn); ticker test program; on top of v27

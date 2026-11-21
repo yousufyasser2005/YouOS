@@ -122,7 +122,11 @@
 #define SYS_CLIPGET       59
 #define SYS_CLIPINFO      60
 
-#define SYSCALL_COUNT  61
+/* SYS_TTYFG(owner_pid) -> pid of the foreground job of the terminal owned by that process (the newest live program
+ * that inherited its terminal or was started by it with exec), or 0 if there is none. See kernel/ttyfg.h. */
+#define SYS_TTYFG         61
+
+#define SYSCALL_COUNT  62
 
 void syscall_init(void);
 #endif

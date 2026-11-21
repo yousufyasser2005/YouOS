@@ -1701,7 +1701,15 @@ static void term_ctrl_key(int wi,int ch,int shift){
     if(act==TS_KEY_INTERRUPT||act==TS_KEY_CODE){
         if(wins[wi].id==WIN_PTERM){
             PTerm*p=&pterm_states[wi];
-            if(p->pid>=0&&!p->exited){char c=(char)code;char qin[24];term_qname(p->pid,0,qin);sys_msgpost(qin,&c,1);}
+            if(p->pid>=0&&!p->exited){
+                if(act==TS_KEY_INTERRUPT){
+                    /* a program is running in this window (started with "run", or "exec"): stop IT. The shell is waiting for it,
+                     * not reading, so no control byte is sent -- it would sit in the queue and cancel the next prompt line. */
+                    int64_t fg=sys_tty_fg((int64_t)p->pid);
+                    if(fg>0){sys_kill(fg);pterm_append(wi,"^C\n",3);return;}
+                }
+                char c=(char)code;char qin[24];term_qname(p->pid,0,qin);sys_msgpost(qin,&c,1);   /* nothing running: the shell's own line editor (Ctrl+C cancels the line) */
+            }
         }else if(act==TS_KEY_INTERRUPT){tprint("^C");tinput_len=0;tinput[0]=0;}
     }
 }

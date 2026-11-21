@@ -220,6 +220,23 @@ static inline int64_t sys_spawn_windowed_arg(const char* name, const char* arg) 
     return (int64_t)_sc(SYS_SPAWN, (uint64_t)name, (uint64_t)arg, 1, 0, 0);
 }
 
+/* Spawn `name` IN THIS PROCESS'S TERMINAL: the child prints into the same window and reads what is typed there
+ * (so the caller should be waiting, not reading). Meant for a shell running a program in the foreground; Ctrl+C in
+ * the window then stops it. Falls back to a plain spawn if the caller has no terminal. Reap with
+ * sys_wait_nonblock(): it returns 0 on a normal end, 2 if the program crashed and was recovered. */
+#define SYS_TTYFG 61
+static inline int64_t sys_spawn_tty(const char* name) {
+    return (int64_t)_sc(SYS_SPAWN, (uint64_t)name, 0, 2, 0, 0);
+}
+static inline int64_t sys_spawn_tty_arg(const char* name, const char* arg) {
+    return (int64_t)_sc(SYS_SPAWN, (uint64_t)name, (uint64_t)arg, 2, 0, 0);
+}
+/* The foreground job of the terminal owned by process `owner`: the newest live program that inherited its terminal
+ * or was started by it with exec; 0 if there is none. The desktop uses this to deliver Ctrl+C. */
+static inline int64_t sys_tty_fg(int64_t owner) {
+    return (int64_t)_sc(SYS_TTYFG, (uint64_t)owner, 0, 0, 0, 0);
+}
+
 /* Forcibly terminates another process. Returns 0 on success, -1 if no
  * such pid, -2 if already dead, -3 for pid 1 (refused), -4 if pid is
  * your own (use a normal `return`/exit from main() instead -- this

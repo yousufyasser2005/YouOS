@@ -480,6 +480,14 @@ void process_exit(void) {
  * reap_orphaned_zombies()'s own comment for the full mechanism and the
  * concrete scenario (closing a WIN_PTERM window mid-"exec") that made
  * this a real, reachable gap rather than a theoretical one. */
+/* When the owner of a terminal is killed (its window was closed), every program that inherited that terminal is
+ * killed with it: they would otherwise keep writing into queues that are about to be destroyed. */
+static void kill_tty_attached(uint32_t owner) {
+    tty_proc_t t[MAX_PROCESSES];
+    int n = process_snapshot(t, MAX_PROCESSES);
+    for (int i = 0; i < n; i++) if (tty_dies_with(&t[i], owner)) process_kill(t[i].pid);
+}
+
 int process_kill(uint32_t pid) {
     if (pid == 1) return -3;
     process_t* p = process_get(pid);
@@ -492,11 +500,13 @@ int process_kill(uint32_t pid) {
          * filesystem half-updated. Mark the kill instead: it takes effect the moment the process
          * leaves the section (sched_nointr_leave) or returns from its system call. */
         p->kill_pending = 1;
+        kill_tty_attached(pid);
         return 0;
     }
     p->state = PROCESS_DEAD;
     sync_process_died(pid);
     wake_waiter_for(pid);
+    kill_tty_attached(pid);
     reap_orphaned_zombies();
     return 0;
 }
@@ -660,6 +670,22 @@ uint32_t scheduler_process_count(void) {
     uint32_t n = 0;
     process_t* p = process_list;
     do { n++; p = p->next; } while (p != process_list);
+    return n;
+}
+
+/* A snapshot of the process table for kernel/ttyfg.h's pure selection functions. */
+int process_snapshot(tty_proc_t* out, int max) {
+    int n = 0;
+    if (!process_list) return 0;
+    process_t* p = process_list;
+    do {
+        if (n < max) {
+            out[n].pid = p->pid; out[n].parent_pid = p->parent_pid; out[n].tty_pid = p->tty_pid;
+            out[n].alive = (p->state != PROCESS_DEAD);
+            n++;
+        }
+        p = p->next;
+    } while (p != process_list);
     return n;
 }
 

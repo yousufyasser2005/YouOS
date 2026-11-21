@@ -53,7 +53,8 @@ static void trim(char* s) {
 static void cmd_help(void) {
     println("YouOS Shell commands:");
     println("  help           - show this help");
-    println("  exec <name>    - run a program from initrd");
+    println("  exec <name>    - run a program from initrd (full screen, blocks)");
+    println("  run <name> [arg] - run a program in this window; Ctrl+C stops it");
     println("  cat <file>     - print a file");
     println("  pid            - show current PID");
     println("  ticks          - show scheduler tick count (Phase 2 test)");
@@ -86,6 +87,19 @@ static void cmd_spin(void) {
     print("  counter="); print_dec((uint64_t)counter); print("\n");
 }
 
+/* Runs a program in THIS window and waits for it: it prints here and reads what is typed here. The desktop turns
+ * Ctrl+C in the window into a kill of this foreground job (SYS_TTYFG); the wait below then ends and the prompt returns. */
+static void cmd_run(char* rest) {
+    char* arg = rest;
+    while (*arg && *arg != ' ') arg++;
+    if (*arg) { *arg++ = 0; while (*arg == ' ') arg++; }
+    int64_t pid = arg[0] ? sys_spawn_tty_arg(rest, arg) : sys_spawn_tty(rest);
+    if (pid < 0) { print("run: not found: "); println(rest); return; }
+    int64_t w;
+    while ((w = sys_wait_nonblock(pid)) == -2) sys_sleep(1);
+    if (w == 2) { print(rest); println(": crashed (recovered)"); }
+}
+
 static void cmd_cat(const char* path) {
     int fd = sys_open(path, 0);
     if (fd < 0) { print("cat: not found: "); println(path); return; }
@@ -112,6 +126,7 @@ int main(void) {
         else if (ustrcmp(line, "ticks") == 0)    { print("ticks="); print_dec(sys_ticks()); print("\n"); }
         else if (ustrcmp(line, "spin") == 0)     cmd_spin();
         else if (ustrncmp(line, "cat ", 4) == 0) cmd_cat(line + 4);
+        else if (ustrncmp(line, "run ", 4) == 0) cmd_run(line + 4);
         else if (ustrncmp(line, "exec ", 5) == 0) {
             int64_t r = sys_exec(line + 5);
             if (r < 0) { print("exec: not found: "); println(line + 5); }

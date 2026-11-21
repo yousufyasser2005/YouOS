@@ -88,7 +88,7 @@ static uint64_t sys_write(uint64_t fd,uint64_t buf,uint64_t len,uint64_t a4,uint
          * change than this redirection is meant to make. A caller that
          * cares can check the returned count against `len`. */
         char qname[24];
-        term_queue_name(process_current()->pid, 1, qname);
+        term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid), 1, qname);   /* a program run from a terminal prints into the terminal's queue */
         uint64_t sent = 0;
         while (sent < len) {
             uint32_t chunk = (uint32_t)(len - sent);
@@ -126,7 +126,7 @@ static uint64_t sys_read(uint64_t fd,uint64_t buf,uint64_t len,uint64_t a4,uint6
          * actually PROCESS_SLEEPING while waiting -- do_switch() can
          * now correctly skip it and reach idle_process. */
         char qname[24];
-        term_queue_name(process_current()->pid, 0, qname);
+        term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid), 0, qname);
         while (i < len) {
             uint8_t c; uint32_t rlen = 0, from = 0;
             if (ipc_recv(qname, &c, &rlen, &from) != 0) { process_sleep(1); continue; }
@@ -356,6 +356,14 @@ static uint64_t sys_spawn(uint64_t path, uint64_t a2, uint64_t a3, uint64_t a4, 
      * accepted constraint of the existing, already-tested IPC
      * primitive this reuses rather than something new here. */
     child->windowed = (a3 != 0) ? 1 : 0;
+    if (a3 == 2) {
+        /* Mode 2: run in the CALLER's terminal. The child prints into the caller's window and reads what is typed
+         * there (the caller -- a shell -- waits meanwhile); see kernel/ttyfg.h. If the caller has no terminal
+         * (it is a plain console process), the child gets none either. */
+        process_t* me = process_current();
+        if (me->windowed) child->tty_pid = tty_owner(me->pid, me->tty_pid);
+        else child->windowed = 0;
+    }
 
     /* CRITICAL, unlike sys_exec(): spawn_common()'s success path leaves
      * CR3 pointing at kernel_as (needed for the page-table construction
@@ -387,8 +395,9 @@ static uint64_t sys_wait_nonblock(uint64_t pid, uint64_t a2, uint64_t a3, uint64
     process_t* p = process_get((uint32_t)pid);
     if (!p) return (uint64_t)-1;
     if (p->state != PROCESS_DEAD) return (uint64_t)-2;
+    int was_crashed = p->crashed;      /* read before process_reap() frees it */
     process_reap(p);
-    return 0;
+    return was_crashed ? 2 : 0;        /* 2: it crashed and was recovered, like sys_exec() */
 }
 
 /* Forcibly terminates another process -- see process_kill()'s own
@@ -408,6 +417,14 @@ static uint64_t sys_kill(uint64_t pid, uint64_t a2, uint64_t a3, uint64_t a4, ui
  * rather than having to trust it. Nothing existed for this before --
  * desktop.c's own "MEM" sidebar widget turned out to be a hardcoded
  * "50%" string, not backed by any real stat. */
+/* The foreground job of the terminal owned by process `owner` (0 if none): what the desktop kills on Ctrl+C. */
+static uint64_t sys_ttyfg(uint64_t owner, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2;(void)a3;(void)a4;(void)a5;
+    tty_proc_t t[MAX_PROCESSES];
+    int n = process_snapshot(t, MAX_PROCESSES);
+    return (uint64_t)tty_foreground(t, n, (uint32_t)owner);
+}
+
 static uint64_t sys_meminfo(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
     return pmm_get_stats().free_pages;
@@ -935,7 +952,8 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     sys_keyev,
     sys_clipset,
     sys_clipget,
-    sys_clipinfo
+    sys_clipinfo,
+    sys_ttyfg
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){
