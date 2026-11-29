@@ -425,6 +425,23 @@ static uint64_t sys_ttyfg(uint64_t owner, uint64_t a2, uint64_t a3, uint64_t a4,
     return (uint64_t)tty_foreground(t, n, (uint32_t)owner);
 }
 
+/* Extended listing of a /ycfs folder (64-bit sizes and time stamps). Anything that is not /ycfs returns -1. */
+static uint64_t sys_readdir3(uint64_t path, uint64_t buf, uint64_t max, uint64_t skip, uint64_t a5) {
+    (void)a5;
+    const char* p = (const char*)path;
+    if (!p || !buf || (int64_t)max <= 0 || max > 4096 || !path_is_ycfs(p)) return (uint64_t)(int64_t)-1;
+    if ((int64_t)skip < 0 || skip > 1000000) return (uint64_t)(int64_t)-1;
+    extern int ycfs_list_dir3(const char*, void*, int, int);
+    return (uint64_t)(int64_t)ycfs_list_dir3(p, (void*)buf, (int)max, (int)skip);
+}
+
+/* The /ycfs change counter (see ycfs_change_seq). */
+static uint64_t sys_fsseq(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+    extern uint64_t ycfs_change_seq(void);
+    return ycfs_change_seq();
+}
+
 static uint64_t sys_meminfo(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
     return pmm_get_stats().free_pages;
@@ -600,6 +617,7 @@ static uint64_t sys_get_exec_arg(uint64_t buf, uint64_t bufsize, uint64_t a3, ui
 static uint64_t sys_shutdown(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5){
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
     syslog_write("SHUTDOWN","Clean shutdown");
+    { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }   /* last disk write: the disk now says "clean" */
     __asm__ volatile("outw %0, %1"::"a"((uint16_t)0x2000),"Nd"((uint16_t)0x604));
     __asm__ volatile("outw %0, %1"::"a"((uint16_t)0x2000),"Nd"((uint16_t)0xB004));
     __asm__ volatile("cli;hlt");
@@ -607,6 +625,7 @@ static uint64_t sys_shutdown(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uin
 }
 static uint64_t sys_reboot(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5){
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+    { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }   /* the disk says "clean" before the reset */
     uint8_t tmp;
     do { __asm__ volatile("inb $0x64,%0":"=a"(tmp)); } while(tmp & 0x02);
     __asm__ volatile("outb %0,$0x64"::"a"((uint8_t)0xFE));
@@ -953,7 +972,9 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     sys_clipset,
     sys_clipget,
     sys_clipinfo,
-    sys_ttyfg
+    sys_ttyfg,
+    sys_readdir3,
+    sys_fsseq
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

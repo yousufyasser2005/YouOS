@@ -100,12 +100,20 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
     vga_puts("PMM initialized — ");
     print_uint64(stats.free_pages / 256);
     vga_puts(" MB free\n");
+    {   /* the memory layout, measured: if anything ever overlaps, these numbers show it */
+        extern uint8_t _kernel_end[];
+        uint64_t mbs = (uint64_t)mb2_info, mbe = (uint64_t)mb2_info + *(uint32_t*)(uint64_t)mb2_info;
+        vga_puts("       reserved up to "); print_uint64(pmm_reserved_end() / 1024);
+        vga_puts(" KB (kernel image ends at "); print_uint64((uint64_t)_kernel_end / 1024);
+        vga_puts(" KB, boot info at "); print_uint64(mbs / 1024); vga_puts("-"); print_uint64(mbe / 1024); vga_puts(" KB)\n");
+    }
 
     vmm_init();
     vga_puts_color("  [OK] ", VGA_LIGHT_GREEN, VGA_BLACK);
     vga_puts("VMM initialized\n");
 
     /* Parse multiboot2 tags to find framebuffer info */
+    int fb_found = 0;
     {
         uint8_t* p = (uint8_t*)(uint64_t)(mb2_info + 8); /* skip total_size+reserved */
         uint8_t* end = (uint8_t*)(uint64_t)mb2_info
@@ -137,12 +145,15 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
                 print_uint64(fb_w); vga_puts("x");
                 print_uint64(fb_h); vga_puts("x");
                 print_uint64(fb_bpp); vga_puts("bpp\n");
+                fb_found = 1;
                 break;
             }
             if (type == 0) break; /* end tag */
             p += (size + 7) & ~7; /* align to 8 bytes */
         }
     }
+    if (!fb_found)
+        vga_puts_color("  [!!] Framebuffer: the bootloader gave none -- the desktop cannot start (black screen)\n", VGA_YELLOW, VGA_BLACK);
 
     heap_init();
 
@@ -417,6 +428,11 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
                 root->fs_data = yc;
             }
             vga_puts_color("  [OK] /ycfs mounted\n", VGA_LIGHT_GREEN, VGA_BLACK);
+            {   /* if the last session ended without a proper shutdown, the mount repaired the disk: say so in the log */
+                extern int ycfs_recovery_summary(char*, int);
+                char rb[320];
+                if (ycfs_recovery_summary(rb, (int)sizeof rb)) syslog_write("YCFS", rb);
+            }
 
             /* Phase 3 self-test: deliberately simulates a crash mid-
              * transaction and a crash after-commit-but-before-real-write,
@@ -677,6 +693,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
 
         } else if (kstrcmp(line, "reboot") == 0) {
             vga_puts_color("  Rebooting...\n", VGA_YELLOW, VGA_BLACK);
+            { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }   /* needs interrupts: before the cli */
             /* Pulse the 8042 keyboard controller reset line */
             __asm__ volatile("cli");
             /* Wait for keyboard controller ready */
@@ -687,6 +704,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
             __asm__ volatile("cli; hlt");
         } else if (kstrcmp(line, "shutdown") == 0) {
             vga_puts_color("  Shutting down...\n", VGA_YELLOW, VGA_BLACK);
+            { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }
             /* QEMU/Bochs debug exit port */
             __asm__ volatile("outw %0, %1" : : "a"((uint16_t)0x2000), "Nd"((uint16_t)0x604));
             /* ACPI shutdown via port 0xB004 (older QEMU) */

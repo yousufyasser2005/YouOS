@@ -7,13 +7,18 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <kernel/ycfs.h>
+#include <kernel/rtc.h>
+#include <kernel/fstime.h>
 
 static int fd; static uint64_t max_lba = 0; static long n_r = 0, n_w = 0;
+static long crash_left = -1;        /* >= 0: simulate a power cut -- the process ends just before the Nth disk write after arming */
 int ata_read_sectors(uint64_t lba, uint8_t count, void* buf) {
     if (lba + count > max_lba) max_lba = lba + count;
     n_r++; return pread(fd, buf, (size_t)count * 512, (off_t)(lba * 512)) == (ssize_t)count * 512 ? 0 : -1;
 }
 int ata_write_sectors(uint64_t lba, uint8_t count, const void* buf) {
+    if (crash_left == 0) _exit(0);
+    if (crash_left > 0) crash_left--;
     if (lba + count > max_lba) max_lba = lba + count;
     n_w++; return pwrite(fd, buf, (size_t)count * 512, (off_t)(lba * 512)) == (ssize_t)count * 512 ? 0 : -1;
 }
@@ -26,13 +31,24 @@ int ata_write_sectors_nf(uint64_t lba, uint8_t count, const void* buf) { n_nf++;
 int ata_flush_now(void) { if (flush_pending) { n_flush++; flush_pending = 0; } return 0; }
 int session_lookup(uint32_t* u, uint32_t* g) { *u = 0; *g = 0; return 0; }
 int session_is_elevated(void) { return 1; }
+/* A clock the tests can set: the real kernel reads the CMOS chip, here fake_ok = 0 means "unreadable". */
+static int fake_ok = 0; static rtc_time_t fake_t;
+int rtc_read(rtc_time_t* out) { if (!fake_ok) return -1; *out = fake_t; return 0; }
+static void set_clock(int y, int mo, int d, int h, int mi, int s) {
+    fake_ok = 1; fake_t.year = (uint16_t)y; fake_t.month = (uint8_t)mo; fake_t.day = (uint8_t)d;
+    fake_t.hour = (uint8_t)h; fake_t.minute = (uint8_t)mi; fake_t.second = (uint8_t)s;
+}
 void vga_puts_color(const char* s, int a, int b) { (void)a; (void)b; fputs(s, stderr); }
 
 static uint32_t root_ino(void) { return ycfs_root_inode(); }
 static int find(const char* name, uint32_t* ino, uint64_t* size) {
     uint32_t t; return ycfs_lookup(root_ino(), name, ino, &t, size);
 }
-static int die(const char* m) { fprintf(stderr, "HARNESS FAIL: %s\n", m); return 1; }
+static int die(const char* m) {
+    fprintf(stderr, "HARNESS FAIL: %s\n", m);
+    if (!getenv("HARNESS_DIRTY_EXIT")) ycfs_shutdown_prepare();       /* an error is not a power cut: the process still shuts down properly */
+    return 1;
+}
 
 int main(int argc, char** argv) {
     fd = open(argv[1], O_RDWR); if (fd < 0) { perror("open"); return 1; }
@@ -60,6 +76,7 @@ int main(int argc, char** argv) {
         uint32_t ino;
         if (ycfs_create(root_ino(), argv[3], YCFS_TYPE_FILE, &ino) != 0) return die("create failed");
         static uint8_t buf[1 << 20]; uint64_t off = 0; size_t n;
+        { const char* ce = getenv("CRASH_AFTER_WRITES"); if (ce) crash_left = atol(ce); }   /* the power goes out during the data, after the file exists */
         while ((n = fread(buf, 1, sizeof buf, s)) > 0) {
             int64_t w = ycfs_write(ino, off, (uint32_t)n, buf);
             if (w != (int64_t)n) { fprintf(stderr, "short write at %llu: %lld of %zu\n", (unsigned long long)off, (long long)w, n); return 1; }
@@ -103,11 +120,13 @@ int main(int argc, char** argv) {
         if (!ok) return 1;
     } else if (!strcmp(cmd, "unlink")) {
         char p[80]; snprintf(p, sizeof p, "/%s", argv[3]);
+        { const char* ce = getenv("CRASH_AFTER_WRITES"); if (ce) crash_left = atol(ce); }   /* power cut during the delete */
         if (ycfs_unlink(p) != 0) return die("unlink failed");
         printf("unlinked %s\n", argv[3]);
     } else if (!strcmp(cmd, "script")) {        /* script FILE: many operations in ONE mount (caches persist, like the real kernel) */
         FILE* sc = fopen(argv[3], "r"); char line[512]; int errs = 0;
         static uint8_t sbuf[1 << 22];
+        { const char* ce = getenv("CRASH_AFTER_WRITES"); if (ce) crash_left = atol(ce); }   /* the power goes out somewhere in the script */
         while (fgets(line, sizeof line, sc)) {
             char op[32], a1[200], a2[200], a3[64]; a1[0] = a2[0] = a3[0] = 0;
             int n = sscanf(line, "%31s %199s %199s %63s", op, a1, a2, a3); if (n < 1) continue;
@@ -137,9 +156,80 @@ int main(int argc, char** argv) {
                 else if (sz != (uint32_t)strtoul(a2, 0, 0)) { printf("FAIL size %s = %u, expected %s\n", a1, sz, a2); errs++; } }
         }
         printf("script done, errors=%d\n", errs); if (errs) return 1;
+    } else if (!strcmp(cmd, "list3")) {         /* list3 PATH: name size mtime ctime isdir per line (the extended listing) */
+        static ycfs_entry3_t e[512]; int n = ycfs_list_dir3(argv[3], e, 512, 0);
+        if (n < 0) return die("list3 failed");
+        for (int i = 0; i < n; i++) printf("%s %llu %llu %llu %d\n", e[i].name, e[i].size, e[i].mtime, e[i].ctime, e[i].is_dir);
+    } else if (!strcmp(cmd, "fstest")) {        /* time stamps, the change counter, the extended listing: self-checking */
+        int bad = 0;
+#define EXPECT(c, msg) do { if (c) printf("PASS %s\n", msg); else { printf("FAIL %s\n", msg); bad++; } } while (0)
+        static ycfs_entry3_t e[64]; uint32_t ino, d1; uint8_t buf[5000]; for (int i = 0; i < 5000; i++) buf[i] = (uint8_t)i;
+        unsigned long long t1 = fst_from_civil(2026, 11, 22, 14, 5, 9), t2 = fst_from_civil(2026, 11, 23, 8, 0, 0);
+        uint64_t s0 = ycfs_change_seq();
+        EXPECT(s0 >= 1, "the change counter starts at 1 or more");
+        set_clock(2026, 11, 22, 14, 5, 9);
+        EXPECT(ycfs_create(root_ino(), "stamp.bin", YCFS_TYPE_FILE, &ino) == 0, "create a file");
+        uint64_t s1 = ycfs_change_seq(); EXPECT(s1 > s0, "creating moves the change counter");
+        EXPECT(ycfs_write(ino, 0, 5000, buf) == 5000, "write 5000 bytes");
+        uint64_t s2 = ycfs_change_seq(); EXPECT(s2 > s1, "writing moves the change counter");
+        int n = ycfs_list_dir3("/ycfs", e, 64, 0); int k = -1; for (int i = 0; i < n; i++) if (!strcmp(e[i].name, "stamp.bin")) k = i;
+        EXPECT(k >= 0, "the extended listing shows the new file");
+        EXPECT(k >= 0 && e[k].size == 5000 && !e[k].is_dir, "size is exact and it is not a folder");
+        EXPECT(k >= 0 && e[k].ctime == t1, "created time is the clock at creation");
+        EXPECT(k >= 0 && e[k].mtime == t1, "modified time is the clock at the write");
+        EXPECT(ycfs_change_seq() == s2, "listing does not move the change counter");
+        uint8_t rb[16]; ycfs_read(ino, 0, 16, rb);
+        EXPECT(ycfs_change_seq() == s2, "reading does not move the change counter");
+        set_clock(2026, 11, 23, 8, 0, 0);
+        { uint32_t ei; EXPECT(ycfs_create(root_ino(), "empty.bin", YCFS_TYPE_FILE, &ei) == 0, "create an EMPTY file (never written)");
+          n = ycfs_list_dir3("/ycfs", e, 64, 0); k = -1; for (int i = 0; i < n; i++) if (!strcmp(e[i].name, "empty.bin")) k = i;
+          EXPECT(k >= 0 && e[k].size == 0 && e[k].ctime == t2 && e[k].mtime == t2, "an empty file has created = modified = the clock at creation"); }
+        EXPECT(ycfs_write(ino, 0, 100, buf) == 100, "overwrite the start");
+        n = ycfs_list_dir3("/ycfs", e, 64, 0); k = -1; for (int i = 0; i < n; i++) if (!strcmp(e[i].name, "stamp.bin")) k = i;
+        EXPECT(k >= 0 && e[k].mtime == t2, "a later write moves the modified time");
+        EXPECT(k >= 0 && e[k].ctime == t1, "a later write keeps the created time");
+        EXPECT(k >= 0 && e[k].size == 5000, "overwriting inside the file keeps its size");
+        fake_ok = 0;
+        EXPECT(ycfs_write(ino, 0, 10, buf) == 10, "write while the clock is unreadable");
+        n = ycfs_list_dir3("/ycfs", e, 64, 0); k = -1; for (int i = 0; i < n; i++) if (!strcmp(e[i].name, "stamp.bin")) k = i;
+        EXPECT(k >= 0 && e[k].mtime == t2, "an unreadable clock leaves the old modified time (no zeroing)");
+        uint64_t s3 = ycfs_change_seq();
+        EXPECT(ycfs_mkdir("/ycfs/stampdir") == 0, "mkdir");
+        EXPECT(ycfs_change_seq() > s3, "mkdir moves the change counter");
+        EXPECT(ycfs_lookup(root_ino(), "stampdir", &d1, &(uint32_t){0}, &(uint64_t){0}) == 0, "the folder can be found");
+        { uint32_t ii; EXPECT(ycfs_create(d1, "inner", YCFS_TYPE_FILE, &ii) == 0, "put a file inside the folder (its own byte size is no longer 0)"); }
+        n = ycfs_list_dir3("/ycfs", e, 64, 0); k = -1; for (int i = 0; i < n; i++) if (!strcmp(e[i].name, "stampdir")) k = i;
+        EXPECT(k >= 0 && e[k].is_dir && e[k].size == 0, "a folder lists as a folder with size 0");
+        EXPECT(k >= 0 && e[k].ctime == 0, "a file made with an unreadable clock has created time 0, not garbage");
+        uint64_t s4 = ycfs_change_seq();
+        EXPECT(ycfs_rename("/ycfs/stamp.bin", "/ycfs/stamp2.bin") == 0, "rename");
+        EXPECT(ycfs_change_seq() > s4, "rename moves the change counter");
+        uint64_t s5 = ycfs_change_seq();
+        EXPECT(ycfs_unlink("/ycfs/stampdir/inner") == 0 && ycfs_unlink("/ycfs/empty.bin") == 0, "delete the inner and the empty file");
+        EXPECT(ycfs_unlink("/ycfs/stamp2.bin") == 0 && ycfs_unlink("/ycfs/stampdir") == 0, "delete the file and the folder");
+        EXPECT(ycfs_change_seq() > s5, "delete moves the change counter");
+        EXPECT(ycfs_list_dir3("/ycfs/nonexistent", e, 64, 0) < 0, "listing a missing folder fails");
+        EXPECT(ycfs_list_dir3("/ycfs", e, 0, 0) == 0, "max 0 returns no entries");
+        /* paging: 7 files, read in pages of 3 with skip, must equal one read of everything, with no repeat and no gap */
+        { char nm[40]; for (int i = 0; i < 7; i++) { snprintf(nm, sizeof nm, "/ycfs/pg%d", i); ycfs_mkdir(nm); }
+          static ycfs_entry3_t all[64], pg[3]; int na = ycfs_list_dir3("/ycfs", all, 64, 0), got = 0, same = 1, calls = 0;
+          for (int skip = 0; skip < na + 3 && calls < 20; skip += 3, calls++) {
+              int m = ycfs_list_dir3("/ycfs", pg, 3, skip);
+              for (int i = 0; i < m; i++, got++) if (got >= na || strcmp(pg[i].name, all[got].name)) same = 0;
+          }
+          EXPECT(na >= 7 && got == na && same, "reading a folder in pages of 3 gives exactly the whole listing, in order");
+          EXPECT(ycfs_list_dir3("/ycfs", pg, 3, na) == 0 && ycfs_list_dir3("/ycfs", pg, 3, na + 50) == 0, "skipping past the end returns no entries");
+          for (int i = 0; i < 7; i++) { snprintf(nm, sizeof nm, "/ycfs/pg%d", i); ycfs_unlink(nm); } }
+        printf("fstest: %s\n", bad ? "FAIL" : "PASS"); if (bad) return 1;
+    } else if (!strcmp(cmd, "recover")) {       /* the mount above already ran the boot-time recovery if the disk was not clean: report it */
+        const ycfs_recovery_t* r = ycfs_recovery_info();
+        { char sbf[320]; if (ycfs_recovery_summary(sbf, sizeof sbf)) printf("summary: %s\n", sbf); }
+        printf("recovery: ran=%d inodes=%u leaked_freed=%u remarked=%u double=%u bad=%u counter_fixed=%d orphans=%u discarded=%u inode_bits=%u counts=%u inode_counter=%d dups=%u walked=%d mounts=%u recovered_total=%u\n",
+               r->ran, r->inodes, r->leaked_freed, r->remarked, r->double_claimed, r->bad_pointers, r->counter_fixed, r->orphans_relinked, r->orphans_discarded, r->inode_bits_fixed, r->counts_fixed, r->inode_counter_fixed, r->dup_names_removed, r->names_checked, ycfs_mount_count(), ycfs_recovered_total());
     } else if (!strcmp(cmd, "journaltest")) {
         int r = ycfs_journal_self_test(); printf("journal self test: %s\n", r == 0 ? "PASS" : "FAIL"); if (r) return 1;
     } else return die("unknown command");
     fprintf(stderr, "[io: %ld reads %ld writes, highest LBA %llu, %ld unflushed data writes]\n", n_r, n_w, (unsigned long long)max_lba, n_nf);
+    if (!getenv("HARNESS_DIRTY_EXIT")) ycfs_shutdown_prepare();      /* a normal exit is a proper shutdown; a crash test never gets here */
     return 0;
 }

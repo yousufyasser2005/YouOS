@@ -237,6 +237,18 @@ static inline int64_t sys_tty_fg(int64_t owner) {
     return (int64_t)_sc(SYS_TTYFG, (uint64_t)owner, 0, 0, 0, 0);
 }
 
+/* Extended listing of a /ycfs folder into `buf` (an array of FsEnt, fsent.h): 64-bit sizes, modified and created
+ * time, leaving out the first `skip` entries (read big folders in pages). Returns the entry count, or -1 (not /ycfs, no such folder, no permission): then use sys_readdir2. */
+#define SYS_READDIR3 62
+#define SYS_FSSEQ    63
+static inline long sys_readdir3(const char* path, void* buf, long max, long skip) {
+    return (long)_sc(SYS_READDIR3, (uint64_t)path, (uint64_t)buf, (uint64_t)max, (uint64_t)skip, 0);
+}
+/* The /ycfs change counter: it moves whenever anything is created, written, deleted or renamed. */
+static inline uint64_t sys_fsseq(void) {
+    return _sc(SYS_FSSEQ, 0, 0, 0, 0, 0);
+}
+
 /* Forcibly terminates another process. Returns 0 on success, -1 if no
  * such pid, -2 if already dead, -3 for pid 1 (refused), -4 if pid is
  * your own (use a normal `return`/exit from main() instead -- this

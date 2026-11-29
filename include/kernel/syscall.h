@@ -126,7 +126,15 @@
  * that inherited its terminal or was started by it with exec), or 0 if there is none. See kernel/ttyfg.h. */
 #define SYS_TTYFG         61
 
-#define SYSCALL_COUNT  62
+/* SYS_READDIR3(path, FsEnt* buf, max, skip) -> number of entries, or -1. Like READDIR2 but each entry is a 64-byte FsEnt
+ * (fsent.h): 64-bit size, modified and created time. Only /ycfs paths; any other path returns -1, and the caller
+ * falls back to READDIR2. `skip` entries at the start are left out, so any folder can be read page by page. */
+#define SYS_READDIR3      62
+/* SYS_FSSEQ() -> the /ycfs change counter (starts at 1, grows on every create / write / delete / rename). A program
+ * that keeps a listing or an index compares it with the value it saw to know when to re-read. */
+#define SYS_FSSEQ         63
+
+#define SYSCALL_COUNT  64
 
 void syscall_init(void);
 #endif

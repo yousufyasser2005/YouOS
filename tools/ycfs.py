@@ -59,10 +59,12 @@ SB_FIELDS = ["magic", "version", "block_size", "total_blocks", "total_inodes",
              "block_bitmap_block", "inode_table_block", "inode_table_blocks",
              "data_start_block", "root_inode", "journal_start_block",
              "journal_num_blocks", "block_bitmap_blocks", "inode_bitmap_blocks",
-             "block_hint", "inode_hint"]
+             "block_hint", "inode_hint",
+             # crash safety (written by the kernel): 0 = shut down cleanly, 1 = mounted / in use
+             "state", "mount_count", "recovered_blocks"]
 SB_FMT = "<%dI" % len(SB_FIELDS)
-# mode,size,links,blocks_used,direct[12],indirect,mtime,uid,gid,perm,dindirect
-INODE_FMT = "<IQII12IIQIIHI"
+# mode,size,links,blocks_used,direct[12],indirect,mtime,uid,gid,perm,dindirect,ctime
+INODE_FMT = "<IQII12IIQIIHIQ"
 DIRENT_FMT = "<IHBB56s"
 NOT_FF = re.compile(b"[^\xff]")
 
@@ -88,7 +90,7 @@ def human(n):
 
 class Inode:
     __slots__ = ("mode", "size", "links", "blocks_used", "direct", "indirect",
-                 "mtime", "uid", "gid", "perm", "dindirect")
+                 "mtime", "uid", "gid", "perm", "dindirect", "ctime")
 
     def __init__(self, mode=0):
         self.mode = mode
@@ -102,6 +104,7 @@ class Inode:
         self.gid = 0
         self.perm = 0o755 if mode == TYPE_DIR else 0o644
         self.dindirect = 0
+        self.ctime = 0
 
     @classmethod
     def unpack(cls, raw):
@@ -109,14 +112,14 @@ class Inode:
         i = cls()
         i.mode, i.size, i.links, i.blocks_used = v[0:4]
         i.direct = list(v[4:16])
-        i.indirect, i.mtime, i.uid, i.gid, i.perm, i.dindirect = v[16:22]
+        i.indirect, i.mtime, i.uid, i.gid, i.perm, i.dindirect, i.ctime = v[16:23]
         return i
 
     def pack(self):
         data = struct.pack(INODE_FMT, self.mode, self.size, self.links,
                            self.blocks_used, *self.direct, self.indirect,
                            self.mtime, self.uid, self.gid, self.perm,
-                           self.dindirect)
+                           self.dindirect, self.ctime)
         return data + b"\x00" * (INODE_SIZE - len(data))
 
 
@@ -636,6 +639,7 @@ class Image:
             ino = Inode(TYPE_DIR)
             ino.uid, ino.gid, ino.perm = uid, gid, perm
             ino.mtime = int(time.time())
+            ino.ctime = ino.mtime
             self.write_inode(n, ino)
             self.add_dirent(cur, part, n, TYPE_DIR)
             cur = n
@@ -658,6 +662,8 @@ class Image:
             ino = Inode(TYPE_FILE)
             ino.uid, ino.gid, ino.perm = uid, gid, perm
         ino.mtime = int(mtime if mtime is not None else time.time())
+        if existing is None:
+            ino.ctime = ino.mtime          # created now; an overwrite keeps the original creation time
         self.write_stream(ino, src, size)
         self.write_inode(num, ino)
         if existing is None:
@@ -742,7 +748,7 @@ def mkfs(path, size=None, bytes_per_inode=32768, alloc_start_gb=0):
                   journal_num_blocks=JOURNAL_BLOCKS,
                   block_bitmap_blocks=g["block_bitmap_blocks"],
                   inode_bitmap_blocks=g["inode_bitmap_blocks"],
-                  block_hint=hint, inode_hint=2)
+                  block_hint=hint, inode_hint=2, state=0, mount_count=0, recovered_blocks=0)
         raw = struct.pack(SB_FMT, *[sb[k] for k in SB_FIELDS])
         f.seek(START)
         f.write(raw + b"\x00" * (BLOCK - len(raw)))
@@ -778,6 +784,7 @@ def mkfs(path, size=None, bytes_per_inode=32768, alloc_start_gb=0):
         f.seek(START + g["inode_table_block"] * BLOCK)
         root = Inode(TYPE_DIR)
         root.mtime = int(time.time())
+        root.ctime = root.mtime
         first = bytearray(BLOCK)
         first[INODE_SIZE:2 * INODE_SIZE] = root.pack()
         f.write(bytes(first))
@@ -1096,6 +1103,7 @@ def repair(img):
     sb["free_blocks"] = total_blocks - used_blocks
     sb["free_inodes"] = total_inodes - len(reach) - 1
     sb["block_hint"] = min(sb["block_hint"], max(sb["data_start_block"], sb["block_hint"]))
+    sb["state"] = 0                 # repaired offline: the disk is consistent, the next boot need not sweep it
     img.sb_dirty = True
     return report
 
@@ -1114,6 +1122,9 @@ def cmd_info(a):
     print("  data starts at block %d; journal %d blocks @ %d" %
           (sb["data_start_block"], sb["journal_num_blocks"], sb["journal_start_block"]))
     print("  journal     %s" % ("UNFINISHED transaction present" if img.journal_dirty() else "clean"))
+    print("  shutdown    %s (mounted %d time(s); boot-time recovery has freed %d leaked block(s) so far)" %
+          ("clean" if sb["state"] == 0 else "NOT clean -- in use or the last session ended abruptly; the next boot sweeps it",
+           sb["mount_count"], sb["recovered_blocks"]))
     print("  max file    %s" % ("~4 GB" if sb["version"] == 2 else "~4 MB (v1; run migrate to lift)"))
     img.close()
 

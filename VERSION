@@ -1,1 +1,1 @@
-YouOS source tree v28: programs run inside a terminal window (run <prog>) and Ctrl+C stops the foreground job (new SYS_TTYFG, terminal-inheriting spawn); ticker test program; on top of v27
+YouOS source tree v33: fixes the black-screen boot - the memory manager now measures the kernel image, GRUB's info block and boot modules instead of assuming they fit in 6 MB, and keeps its bitmap in .bss; the boot log prints the memory layout; on top of v32 (boot repair report, syslog tail), v31 (crash safety), v30 (new File Manager), v29

@@ -13,10 +13,16 @@
 #include <kernel/session.h>
 #include <kernel/ata.h>
 #include <kernel/vga.h>
+#include <kernel/rtc.h>
+#include <kernel/fstime.h>
 
 static ycfs_superblock_t sb;
 static int initialized = 0;
 static void ycfs_journal_replay(void);
+static ycfs_recovery_t rec_info;
+static void ycfs_recover(void);
+static int write_superblock(void);
+static int clear_dirent(uint32_t dir_inode, const char* name);
 
 #define SECTORS_PER_BLOCK (YCFS_BLOCK_SIZE / 512)
 #define RDRUN_BLOCKS 31          /* blocks per read command: 31 * 8 = 248 sectors (an ATA command moves at most 255) */
@@ -114,6 +120,29 @@ int ycfs_init(void) {
     ps_invalidate();
     initialized = 1;
     ycfs_journal_replay();
+    /* The disk is "in use" from the moment it is mounted until a proper shutdown says otherwise. Finding it in use
+     * here means the last session never got to shut down (a crash, a hang, a power cut, a closed window): sweep it
+     * back to a consistent state before anything else touches it. */
+    rec_info.ran = 0;
+    if (sb.state != YCFS_STATE_CLEAN) ycfs_recover();
+    sb.state = YCFS_STATE_MOUNTED;
+    sb.mount_count++;
+    write_superblock();
+    ata_flush_now();
+    if (rec_info.ran)
+        vga_puts_color(rec_info.leaked_freed || rec_info.remarked || rec_info.counter_fixed || rec_info.orphans_relinked || rec_info.counts_fixed
+                       || rec_info.inode_bits_fixed || rec_info.orphans_discarded || rec_info.inode_counter_fixed || rec_info.dup_names_removed
+                       ? "  [OK] YCFS: unclean shutdown detected, disk repaired\n"
+                       : "  [OK] YCFS: unclean shutdown detected, disk checked (nothing to repair)\n",
+                       VGA_YELLOW, VGA_BLACK);
+    if (rec_info.ran) {                                   /* say what was found, right here on the boot screen */
+        char rb[320];
+        if (ycfs_recovery_summary(rb, (int)sizeof rb)) {
+            vga_puts_color("       ", VGA_YELLOW, VGA_BLACK);
+            vga_puts_color(rb, VGA_YELLOW, VGA_BLACK);
+            vga_puts_color("\n", VGA_YELLOW, VGA_BLACK);
+        }
+    }
     vga_puts_color("  [OK] YCFS filesystem mounted\n", VGA_LIGHT_GREEN, VGA_BLACK);
     return 0;
 }
@@ -477,7 +506,20 @@ static int write_superblock(void) {
     return write_block(0, blockbuf);
 }
 
+/* Change counter: write_inode is the one place every create / write / delete / rename / truncate goes
+ * through, so counting there cannot miss a change. Starts at 1 so "0" can mean "never looked". */
+static uint64_t fs_change_seq = 1;
+uint64_t ycfs_change_seq(void) { return fs_change_seq; }
+
+/* Current time for time stamps (seconds since 1970, see fstime.h); 0 when the clock cannot be read. */
+static uint64_t fs_now(void) {
+    rtc_time_t t;
+    if (rtc_read(&t) != 0) return 0;
+    return fst_from_civil((int)t.year, (int)t.month, (int)t.day, (int)t.hour, (int)t.minute, (int)t.second);
+}
+
 static int write_inode(uint32_t inode_num, const ycfs_inode_t* in) {
+    fs_change_seq++;
     uint32_t inodes_per_block = YCFS_BLOCK_SIZE / sizeof(ycfs_inode_t);
     uint32_t block  = sb.inode_table_block + inode_num / inodes_per_block;
     uint32_t idx_in = inode_num % inodes_per_block;
@@ -790,6 +832,7 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
 
     uint64_t new_end = offset + bytes_written;
     if (new_end > inode.size) inode.size = new_end;
+    { uint64_t now = fs_now(); if (now) inode.mtime = now; }
     write_inode(inode_num, &inode);
     return (int64_t)bytes_written;
 }
@@ -831,6 +874,8 @@ static int ycfs_create_impl(uint32_t dir_inode, const char* name, uint32_t type,
     ni.size        = 0;
     ni.links_count = 1;
     ni.blocks_used = 0;
+    ni.ctime = fs_now();
+    ni.mtime = ni.ctime;
     /* Owner/permission defaults — mirrors mkycfs.py's pack_inode defaults
      * (0755 dirs / 0644 files) and assigns ownership to whoever is
      * creating the file. Unknown session (pre-login bootstrap, e.g.
@@ -875,6 +920,333 @@ static void free_inode_num(uint32_t inode_num) {
 static void free_flush(void) {
     bm_flush();
     if (sb_dirty) { write_superblock(); sb_dirty = 0; }
+}
+
+/* ======================================================================================================
+ * Boot-time recovery: the "fsck" that runs by itself after an unclean shutdown.
+ *
+ * Why it is needed. A crash cannot corrupt data blocks that were already committed, but it CAN leave the
+ * bookkeeping half done, because no operation is atomic from start to end:
+ *   - allocation reserves blocks in the bitmap BEFORE the data and the inode are written, and a delete frees its
+ *     data blocks AFTER the inode is released (outside the journal: a big file has more blocks than it can log).
+ *     Both orders make a crash LEAK blocks (marked used, owned by nobody), never give one block to two files. A
+ *     crash during a 1 MiB write leaks 257 blocks; during the delete of a 400 MB file, about a hundred thousand.
+ *   - a block written inside a transaction goes to its home place at once (the journal only guarantees that a
+ *     COMMITTED transaction is completed), and directory entries are plain data writes. So a crash in the middle of
+ *     a delete can leave the entry gone but the inode still allocated: an ORPHAN, invisible and unreachable.
+ *   - counters (free blocks, free inodes, a file's block count) can lag behind what really happened.
+ *
+ * What it does, in this order (the same order tools/ycfs.py fsck --repair uses):
+ *   1. REACHABILITY   walk every directory from the root and note which inodes a name leads to.
+ *   2. INODE BITS     reachable but marked free -> marked used again (otherwise the inode could be handed out and
+ *                     overwritten); marked used but unreachable and not a real inode -> freed.
+ *   3. BLOCKS         rebuild from every in-use inode's pointers (direct, indirect, double indirect, and the pointer
+ *                     blocks themselves) which blocks are really owned, one window of REC_WIN blocks at a time (so the
+ *                     memory is fixed, whatever the disk size), and compare with the bitmap:
+ *                        marked used, owned by nobody  -> freed       (the leaks)
+ *                        owned by a file, marked free  -> marked used (cannot happen by design; repaired if it does)
+ *                     Also corrects each file's own block count. Free-block counter recomputed.
+ *   4. ORPHANS        a real inode nobody names -> linked into /lost+found as "#<inode number>" (created if missing),
+ *                     exactly what fsck does: nothing is thrown away, the user can look at it and delete it.
+ *   5. COUNTERS       free-inode counter recomputed.
+ * It NEVER frees a block that any file owns, and never changes a block two files both claim (only reported).
+ * It runs only when the superblock says the previous session did not end with a proper shutdown. */
+#ifndef REC_WIN                                    /* (the host tests shrink it to exercise the many-windows path) */
+#define REC_WIN        (1u << 20)                  /* blocks examined per pass (4 GiB); the map is 128 KiB */
+#endif
+#define REC_MAX_INODES (1u << 20)                  /* reachability needs a bit per inode; bigger tables skip steps 1, 2 and 4 */
+#define REC_STACK      4096
+static uint8_t  rec_map[REC_WIN / 8];
+static uint8_t  rec_reach[REC_MAX_INODES / 8];
+static uint8_t  rec_child[REC_MAX_INODES / 8];
+static uint32_t rec_stack[REC_STACK];
+static uint32_t rec_l1[PPB], rec_l2[PPB];
+static uint8_t  rec_ibuf[YCFS_BLOCK_SIZE];
+static uint8_t  rec_dbuf[YCFS_BLOCK_SIZE];
+static uint32_t rec_lo, rec_hi, rec_own;           /* the window being built; blocks one inode owns */
+static int      rec_first_pass;
+#define RB(map, i)     (((map)[(i) >> 3] >> ((i) & 7)) & 1u)
+#define RSET(map, i)   ((map)[(i) >> 3] |= (uint8_t)(1u << ((i) & 7)))
+
+static void rec_mark(uint32_t b) {
+    if (b == 0) return;
+    if (b < sb.data_start_block || b >= sb.total_blocks) { if (rec_first_pass) rec_info.bad_pointers++; return; }
+    rec_own++;                                   /* every owned block, in every pass: only the first pass uses the total */
+    if (b < rec_lo || b >= rec_hi) return;
+    uint32_t i = b - rec_lo;
+    if (RB(rec_map, i)) { if (rec_first_pass) rec_info.double_claimed++; }
+    RSET(rec_map, i);
+}
+static int rec_ptr_ok(uint32_t b) { return b >= sb.data_start_block && b < sb.total_blocks; }
+
+/* Marks every block one inode owns: its data blocks and the pointer blocks that lead to them. */
+static void rec_walk_inode(const ycfs_inode_t* in) {
+    for (int i = 0; i < YCFS_DIRECT_BLOCKS; i++) rec_mark(in->direct[i]);
+    if (in->indirect) {
+        rec_mark(in->indirect);
+        if (rec_ptr_ok(in->indirect) && read_block(in->indirect, rec_l1) == 0)
+            for (uint32_t i = 0; i < PPB; i++) rec_mark(rec_l1[i]);
+    }
+    if (in->dindirect) {
+        rec_mark(in->dindirect);
+        if (rec_ptr_ok(in->dindirect) && read_block(in->dindirect, rec_l1) == 0) {
+            for (uint32_t i = 0; i < PPB; i++) {
+                uint32_t b1 = rec_l1[i];
+                if (!b1) continue;
+                rec_mark(b1);
+                if (rec_ptr_ok(b1) && read_block(b1, rec_l2) == 0)
+                    for (uint32_t j = 0; j < PPB; j++) rec_mark(rec_l2[j]);
+            }
+        }
+    }
+}
+
+static int rec_live(const ycfs_inode_t* in) { return in->mode == YCFS_TYPE_FILE || in->mode == YCFS_TYPE_DIR; }
+
+/* One pass over every in-use inode (found through the inode bitmap). */
+static void rec_walk_all_inodes(void) {
+    for (uint32_t bi = 0; bi < ibm_blocks(); bi++) {
+        if (read_block(sb.inode_bitmap_block + bi, rec_ibuf) != 0) continue;
+        for (uint32_t byte = 0; byte < YCFS_BLOCK_SIZE; byte++) {
+            if (!rec_ibuf[byte]) continue;
+            for (uint32_t bit = 0; bit < 8; bit++) {
+                if (!(rec_ibuf[byte] & (1u << bit))) continue;
+                uint64_t ino = (uint64_t)bi * BITS_PER_BM + byte * 8 + bit;
+                if (ino == 0 || ino >= sb.total_inodes) continue;
+                ycfs_inode_t in;
+                if (read_inode((uint32_t)ino, &in) != 0 || !rec_live(&in)) continue;
+                if (rec_first_pass) rec_info.inodes++;
+                rec_own = 0;
+                rec_walk_inode(&in);
+                if (rec_first_pass && in.blocks_used != rec_own) {       /* the file's own count lags what it really owns */
+                    in.blocks_used = rec_own;
+                    write_inode((uint32_t)ino, &in);
+                    rec_info.counts_fixed++;
+                }
+            }
+        }
+    }
+}
+
+static uint32_t rec_pop64(uint64_t v) {            /* bit count without libgcc */
+    v = v - ((v >> 1) & 0x5555555555555555ull);
+    v = (v & 0x3333333333333333ull) + ((v >> 2) & 0x3333333333333333ull);
+    v = (v + (v >> 4)) & 0x0F0F0F0F0F0F0F0Full;
+    return (uint32_t)((v * 0x0101010101010101ull) >> 56);
+}
+
+/* Step 1: which inodes can be reached by name from the root. Returns 0 when it cannot be done safely. */
+static int rec_reachability(void) {
+    if (sb.total_inodes > REC_MAX_INODES || sb.total_inodes < 2) return 0;
+    for (uint32_t i = 0; i < (sb.total_inodes + 7) / 8; i++) rec_reach[i] = 0;
+    uint32_t sp = 0;
+    rec_stack[sp++] = 1; RSET(rec_reach, 1u);
+    while (sp) {
+        uint32_t n = rec_stack[--sp];
+        ycfs_inode_t in;
+        if (read_inode(n, &in) != 0 || in.mode != YCFS_TYPE_DIR) continue;
+        for (uint64_t off = 0; off < in.size; off += YCFS_BLOCK_SIZE) {
+            uint32_t chunk = (in.size - off) > YCFS_BLOCK_SIZE ? YCFS_BLOCK_SIZE : (uint32_t)(in.size - off);
+            int64_t got = ycfs_read(n, off, chunk, rec_dbuf);
+            if (got <= 0) break;
+            for (uint32_t k = 0; k < (uint32_t)got / sizeof(ycfs_dirent_t); k++) {
+                const ycfs_dirent_t* de = &((ycfs_dirent_t*)rec_dbuf)[k];
+                uint32_t c = de->inode;
+                if (c < 1 || c >= sb.total_inodes) continue;
+                if (RB(rec_reach, c)) {
+                    /* A second name for something already reached. This filesystem has no hard links, so it is the
+                     * leftover of a rename cut short between "add the new name" and "remove the old one" (or a loop).
+                     * Keep the first name found, drop this entry: the file is not touched. */
+                    char nm[sizeof de->name + 1]; uint32_t nl = de->name_len < sizeof de->name ? de->name_len : (uint32_t)sizeof de->name;
+                    for (uint32_t q = 0; q < nl; q++) nm[q] = de->name[q];
+                    nm[nl] = 0;
+                    if (nl && clear_dirent(n, nm) == 0) rec_info.dup_names_removed++;
+                    continue;
+                }
+                RSET(rec_reach, c);
+                if (sp >= REC_STACK) return 0;                          /* too deep / too wide: give up, change nothing */
+                rec_stack[sp++] = c;
+            }
+        }
+    }
+    return 1;
+}
+
+/* Steps 2 and 4: compare the inode bitmap with reachability. mode 0 = repair the bits and count orphans, mode 1 =
+ * mark the children of orphan folders (so only the top of an orphaned tree is linked), mode 2 = link the orphans. */
+static uint32_t rec_inode_pass(int mode, uint32_t* lf_ino) {
+    uint32_t orphans = 0;
+    for (uint32_t bi = 0; bi < ibm_blocks(); bi++) {
+        if (read_block(sb.inode_bitmap_block + bi, rec_ibuf) != 0) continue;
+        int changed = 0;
+        for (uint32_t byte = 0; byte < YCFS_BLOCK_SIZE; byte++) {
+            for (uint32_t bit = 0; bit < 8; bit++) {
+                uint64_t ino = (uint64_t)bi * BITS_PER_BM + byte * 8 + bit;
+                if (ino == 0 || ino >= sb.total_inodes) continue;
+                int inuse = (rec_ibuf[byte] >> bit) & 1, reach = (int)RB(rec_reach, (uint32_t)ino);
+                if (inuse == reach) continue;
+                ycfs_inode_t in;
+                int ok = (read_inode((uint32_t)ino, &in) == 0) && rec_live(&in);
+                if (mode == 0) {
+                    if (reach && !inuse && ok) { rec_ibuf[byte] |= (uint8_t)(1u << bit); changed = 1; rec_info.inode_bits_fixed++; }
+                    else if (!reach && inuse && !ok) { rec_ibuf[byte] &= (uint8_t)~(1u << bit); changed = 1; rec_info.orphans_discarded++; }
+                    else if (!reach && inuse && ok) orphans++;
+                } else if (!reach && inuse && ok) {
+                    if (mode == 1) {
+                        if (in.mode == YCFS_TYPE_DIR)
+                            for (uint64_t off = 0; off < in.size; off += YCFS_BLOCK_SIZE) {
+                                uint32_t chunk = (in.size - off) > YCFS_BLOCK_SIZE ? YCFS_BLOCK_SIZE : (uint32_t)(in.size - off);
+                                int64_t got = ycfs_read((uint32_t)ino, off, chunk, rec_dbuf);
+                                if (got <= 0) break;
+                                for (uint32_t k = 0; k < (uint32_t)got / sizeof(ycfs_dirent_t); k++) {
+                                    uint32_t c = ((ycfs_dirent_t*)rec_dbuf)[k].inode;
+                                    if (c >= 1 && c < sb.total_inodes && c != (uint32_t)ino) RSET(rec_child, c);
+                                }
+                            }
+                    } else if (!RB(rec_child, (uint32_t)ino)) {
+                        if (*lf_ino == 0) {
+                            uint32_t t; uint64_t sz;
+                            if (ycfs_lookup(1, "lost+found", lf_ino, &t, &sz) != 0 && ycfs_create_impl(1, "lost+found", YCFS_TYPE_DIR, lf_ino) != 0) { *lf_ino = 0; return orphans; }
+                            if (*lf_ino < sb.total_inodes) { RSET(rec_reach, *lf_ino); RSET(rec_child, *lf_ino); }   /* it has a name now: not an orphan */
+                        }
+                        char name[20]; int pos = 0; uint32_t v = (uint32_t)ino; char d[12]; int dn = 0;
+                        name[pos++] = '#'; while (v) { d[dn++] = (char)('0' + v % 10); v /= 10; } while (dn) name[pos++] = d[--dn]; name[pos] = 0;
+                        uint32_t ex, et; uint64_t es;
+                        if (ycfs_lookup(*lf_ino, name, &ex, &et, &es) != 0 && append_dirent(*lf_ino, (uint32_t)ino, name, in.mode) == 0) { rec_info.orphans_relinked++; RSET(rec_reach, (uint32_t)ino); }
+                        orphans++;
+                        bm_flush();                                                                   /* the relink may have changed the bitmap: read it back */
+                        if (read_block(sb.inode_bitmap_block + bi, rec_ibuf) != 0) return orphans;
+                    }
+                }
+            }
+        }
+        if (changed) write_block(sb.inode_bitmap_block + bi, rec_ibuf);
+    }
+    return orphans;
+}
+
+static uint32_t rec_count_inodes(void) {           /* in-use inodes, not counting the reserved inode 0 */
+    uint32_t n = 0;
+    bm_flush();                                    /* anything the allocator changed must be on disk before it is read back */
+    for (uint32_t bi = 0; bi < ibm_blocks(); bi++) {
+        if (read_block(sb.inode_bitmap_block + bi, rec_ibuf) != 0) continue;
+        for (uint32_t byte = 0; byte < YCFS_BLOCK_SIZE; byte++)
+            for (uint32_t bit = 0; bit < 8; bit++) {
+                uint64_t ino = (uint64_t)bi * BITS_PER_BM + byte * 8 + bit;
+                if (ino >= 1 && ino < sb.total_inodes && ((rec_ibuf[byte] >> bit) & 1)) n++;
+            }
+    }
+    return n;
+}
+
+static void ycfs_recover(void) {
+    rec_info.ran = 1; rec_info.inodes = 0; rec_info.leaked_freed = 0; rec_info.remarked = 0;
+    rec_info.double_claimed = 0; rec_info.bad_pointers = 0; rec_info.counter_fixed = 0;
+    rec_info.orphans_relinked = 0; rec_info.orphans_discarded = 0; rec_info.inode_bits_fixed = 0; rec_info.counts_fixed = 0;
+    rec_info.inode_counter_fixed = 0; rec_info.names_checked = 0; rec_info.dup_names_removed = 0;
+    bm_flush(); bm_blk = 0xFFFFFFFFu;                                    /* the inode bitmap is edited directly below */
+
+    /* 1 + 2: reachability, then the inode bitmap */
+    int reach_ok = rec_reachability();
+    rec_info.names_checked = reach_ok;
+    if (reach_ok) rec_inode_pass(0, 0);
+
+    /* 3: blocks */
+    uint64_t used_in_data = 0;
+    uint32_t lowest_freed = 0xFFFFFFFFu;
+    for (uint64_t lo = 0; lo < sb.total_blocks; lo += REC_WIN) {
+        uint64_t hi = lo + REC_WIN; if (hi > sb.total_blocks) hi = sb.total_blocks;
+        rec_lo = (uint32_t)lo; rec_hi = (uint32_t)hi; rec_first_pass = (lo == 0);
+        for (uint32_t i = 0; i < REC_WIN / 8; i++) rec_map[i] = 0;
+        rec_walk_all_inodes();
+        for (uint64_t b0 = lo; b0 < hi; b0 += BITS_PER_BM) {        /* b0 is a multiple of BITS_PER_BM: one bitmap block */
+            if (bm_load(sb.block_bitmap_block + (uint32_t)(b0 / BITS_PER_BM)) != 0) continue;
+            uint32_t nbits = (uint32_t)((hi - b0) < BITS_PER_BM ? (hi - b0) : BITS_PER_BM);
+            for (uint32_t w = 0; w * 64 < nbits; w++) {
+                uint64_t wb = b0 + (uint64_t)w * 64;                  /* first block this word covers */
+                uint64_t act = *(uint64_t*)(bm_buf + w * 8);
+                const uint8_t* mp = rec_map + ((wb - lo) >> 3);
+                uint64_t exp = 0;
+                for (int k = 7; k >= 0; k--) exp = (exp << 8) | mp[k];
+                uint64_t vmask = ~0ull;                               /* which bits are data blocks of this disk */
+                if (wb < sb.data_start_block || wb + 64 > sb.total_blocks) {
+                    vmask = 0;
+                    for (uint32_t k = 0; k < 64; k++) { uint64_t b = wb + k; if (b >= sb.data_start_block && b < sb.total_blocks) vmask |= 1ull << k; }
+                }
+                uint64_t diff = (act ^ exp) & vmask;
+                if (diff) {
+                    for (uint32_t k = 0; k < 64; k++) {
+                        if (!(diff & (1ull << k))) continue;
+                        uint32_t b = (uint32_t)(wb + k);
+                        if (act & (1ull << k)) { act &= ~(1ull << k); rec_info.leaked_freed++; if (b < lowest_freed) lowest_freed = b; }
+                        else                   { act |= (1ull << k);  rec_info.remarked++; }
+                    }
+                    *(uint64_t*)(bm_buf + w * 8) = act;
+                    bm_dirty = 1;
+                }
+                used_in_data += rec_pop64(act & vmask);
+            }
+        }
+        bm_flush();
+    }
+    uint32_t want_free = (uint32_t)((uint64_t)(sb.total_blocks - sb.data_start_block) - used_in_data);
+    if (sb.free_blocks != want_free) { sb.free_blocks = want_free; rec_info.counter_fixed = 1; }
+    if (lowest_freed < sb.block_hint) sb.block_hint = lowest_freed;
+    sb.recovered_blocks += rec_info.leaked_freed;
+    write_superblock(); sb_dirty = 0;
+
+    /* 4 + 5: orphans, then the free-inode counter */
+    if (reach_ok) {
+        uint32_t orph = rec_inode_pass(0, 0);                         /* (the bits are right now: this just counts the orphans) */
+        if (orph) {
+            for (uint32_t i = 0; i < (sb.total_inodes + 7) / 8; i++) rec_child[i] = 0;
+            uint32_t lf = 0;
+            rec_inode_pass(1, &lf);
+            rec_inode_pass(2, &lf);
+        }
+        uint32_t want_fi = sb.total_inodes - 1 - rec_count_inodes();
+        if (sb.free_inodes != want_fi) { sb.free_inodes = want_fi; sb_dirty = 1; rec_info.inode_counter_fixed = 1; }
+        free_flush();
+    }
+    ps_invalidate();
+}
+
+const ycfs_recovery_t* ycfs_recovery_info(void) { return &rec_info; }
+
+/* One line for the system log, e.g. "unclean shutdown: freed 257 leaked block(s), 1 file(s) examined ...". Returns 0
+ * (and writes nothing) when no recovery ran this boot. */
+int ycfs_recovery_summary(char* out, int cap) {
+    if (!rec_info.ran || cap < 16) return 0;
+    int pos = 0;
+    #define RS_STR(t) do { const char* _t = (t); while (*_t && pos < cap - 1) out[pos++] = *_t++; } while (0)
+    #define RS_NUM(v) do { char _d[12]; int _n = 0; uint32_t _v = (v); if (!_v) _d[_n++] = '0'; while (_v) { _d[_n++] = (char)('0' + _v % 10); _v /= 10; } while (_n && pos < cap - 1) out[pos++] = _d[--_n]; } while (0)
+    RS_STR("unclean shutdown detected; freed "); RS_NUM(rec_info.leaked_freed); RS_STR(" leaked block(s), re-marked "); RS_NUM(rec_info.remarked);
+    RS_STR(", "); RS_NUM(rec_info.inodes); RS_STR(" file(s)/folder(s) checked");
+    if (rec_info.dup_names_removed) { RS_STR(", "); RS_NUM(rec_info.dup_names_removed); RS_STR(" leftover second name(s) removed"); }
+    if (rec_info.orphans_relinked) { RS_STR(", "); RS_NUM(rec_info.orphans_relinked); RS_STR(" unnamed file(s) moved to /lost+found"); }
+    if (rec_info.orphans_discarded) { RS_STR(", "); RS_NUM(rec_info.orphans_discarded); RS_STR(" stray inode bit(s) cleared"); }
+    if (rec_info.inode_bits_fixed) { RS_STR(", "); RS_NUM(rec_info.inode_bits_fixed); RS_STR(" inode(s) marked used again"); }
+    if (rec_info.counts_fixed) { RS_STR(", "); RS_NUM(rec_info.counts_fixed); RS_STR(" file block count(s) corrected"); }
+    if (rec_info.counter_fixed || rec_info.inode_counter_fixed) RS_STR(", free counters corrected");
+    if (rec_info.double_claimed) { RS_STR(", WARNING "); RS_NUM(rec_info.double_claimed); RS_STR(" block(s) claimed twice"); }
+    if (rec_info.bad_pointers) { RS_STR(", WARNING "); RS_NUM(rec_info.bad_pointers); RS_STR(" bad pointer(s)"); }
+    out[pos] = 0;
+    #undef RS_STR
+    #undef RS_NUM
+    return 1;
+}
+uint32_t ycfs_state(void) { return sb.state; }
+uint32_t ycfs_mount_count(void) { return sb.mount_count; }
+uint32_t ycfs_recovered_total(void) { return sb.recovered_blocks; }
+
+void ycfs_shutdown_prepare(void) {
+    if (!initialized) return;
+    storage_lock();                    /* deliberately never released: the disk says "clean", so nothing may write */
+    bm_flush();
+    if (sb_dirty) { write_superblock(); sb_dirty = 0; }
+    sb.state = YCFS_STATE_CLEAN;
+    write_superblock();
+    ata_flush_now();
 }
 
 /* Claim up to n free blocks in one go (see the pool comment above). */
@@ -1117,6 +1489,7 @@ static int ycfs_truncate(uint32_t inode_num, uint64_t new_size) {
         }
     }
     inode.size = new_size;
+    { uint64_t now = fs_now(); if (now) inode.mtime = now; }
     trunc_blocks(&inode, keep);
     if (write_inode(inode_num, &inode) != 0) return -1;
     free_flush();
@@ -1331,6 +1704,49 @@ static int ycfs_list_dir_impl(const char* path, ycfs_entry_t* entries, int max_e
     return count;
 }
 
+/* Same walk as ycfs_list_dir_impl, with the 64-bit size and the time stamps. A file that has no created time
+ * (made before the field existed) reports ctime 0. */
+static int ycfs_list_dir3_impl(const char* path, ycfs_entry3_t* entries, int max_entries, int skip) {
+    if (!initialized) return -1;
+    if (skip < 0) skip = 0;
+    uint32_t dir_inode, dir_type; uint64_t dir_size_unused;
+    if (ycfs_resolve(path, &dir_inode, &dir_type, &dir_size_unused) != 0) return -1;
+    if (dir_type != YCFS_TYPE_DIR) return -1;
+    if (!ycfs_check_access(dir_inode, YCFS_WANT_R)) return -1;
+
+    ycfs_inode_t dir;
+    if (read_inode(dir_inode, &dir) != 0) return -1;
+
+    int count = 0;
+    static uint8_t dirbuf3[YCFS_BLOCK_SIZE];
+    uint64_t remaining = dir.size, offset = 0;
+    while (remaining > 0 && count < max_entries) {
+        uint32_t chunk = remaining > YCFS_BLOCK_SIZE ? YCFS_BLOCK_SIZE : (uint32_t)remaining;
+        int64_t n = ycfs_read(dir_inode, offset, chunk, dirbuf3);
+        if (n <= 0) break;
+        uint32_t entries_in_block = (uint32_t)n / sizeof(ycfs_dirent_t);
+        ycfs_dirent_t* ents = (ycfs_dirent_t*)dirbuf3;
+        for (uint32_t i = 0; i < entries_in_block && count < max_entries; i++) {
+            if (ents[i].inode == 0) continue;
+            ycfs_inode_t child;
+            if (read_inode(ents[i].inode, &child) != 0) continue;
+            if (skip > 0) { skip--; continue; }
+            ycfs_entry3_t* e = &entries[count];
+            int k = 0; while (ents[i].name[k] && k < 31) { e->name[k] = ents[i].name[k]; k++; }
+            while (k < 32) { e->name[k] = 0; k++; }
+            e->size   = (child.mode == YCFS_TYPE_DIR) ? 0 : child.size;
+            e->mtime  = child.mtime;
+            e->ctime  = child.ctime;
+            e->is_dir = (child.mode == YCFS_TYPE_DIR) ? 1 : 0;
+            for (int q = 0; q < 7; q++) e->pad[q] = 0;
+            count++;
+        }
+        offset    += n;
+        remaining -= (uint64_t)n;
+    }
+    return count;
+}
+
 /* Create the file if it doesn't already exist (respecting the full path,
  * unlike sys_savefile's basename-only fat16_create fallback — this is
  * what lets YCFS actually honor subdirectories here), then overwrite its
@@ -1477,6 +1893,12 @@ int ycfs_stat(const char* path, uint32_t* size_out, uint8_t* is_dir_out) {
 int ycfs_list_dir(const char* path, ycfs_entry_t* entries, int max_entries) {
     storage_lock();
     int r = ycfs_list_dir_impl(path, entries, max_entries);
+    storage_unlock();
+    return r;
+}
+int ycfs_list_dir3(const char* path, ycfs_entry3_t* entries, int max_entries, int skip) {
+    storage_lock();
+    int r = ycfs_list_dir3_impl(path, entries, max_entries, skip);
     storage_unlock();
     return r;
 }

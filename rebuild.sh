@@ -59,11 +59,21 @@ chk "clipboard history (store + panel)"   "cbh_add"            user/src/cliphist
 chk "clipboard history wired into desktop" "cbp_open_panel"     user/src/desktop.c
 chk "terminal foreground jobs (Ctrl+C stops a program)" "tty_foreground" include/kernel/ttyfg.h
 chk "run command + ticker program"         "cmd_run"             user/src/shell.c
+chk "file times + change counter (kernel)" "ycfs_change_seq"    kernel/fs/ycfs.c
+chk "extended directory listing syscall"   "SYS_READDIR3"        include/kernel/syscall.h
+chk "size/date formatter"                  "fmz_size"            user/src/fmtsize.h
+chk "library classes (every extension)"    "lib_classify"        user/src/libclass.h
+chk "library index"                        "li_step"             user/src/libindex.h
+chk "file manager view model"              "fmv_layout"          user/src/fmview.h
+chk "crash recovery at boot (kernel)"      "ycfs_shutdown_prepare" kernel/fs/ycfs.c
+chk "syslog command shows the real tail"    "tc_syslog"           user/src/desktop.c
+chk "memory manager measures the kernel"    "pmm_init_ex"         kernel/mm/pmm.c
+chk "file manager (new window)"            "fm_click"            user/src/desktop.c
 
 # This script is only meant for a tree that has everything above. If the newest feature is
 # missing, the tree is out of date (usually: an older archive was extracted) -- stop NOW
 # instead of building something that silently lacks it.
-if ! grep -q -- "npx_new_window" user/src/notepad.h 2>/dev/null || ! grep -q -- "clip_set" kernel/clipboard.c 2>/dev/null || ! grep -q -- "sched_yield_kernel" kernel/proc/sync.c 2>/dev/null || ! grep -q -- "xw_poll" user/src/xfer_proto.h 2>/dev/null || [ ! -f user/src/copyd.c ] || ! grep -q -- "sched_block" kernel/proc/scheduler.c 2>/dev/null || ! grep -q -- "npx_tr" user/src/notepad.h 2>/dev/null || ! grep -q -- "NPX_DBLCLICK_TICKS" user/src/notepad.h 2>/dev/null || ! grep -q -- "ts_classify_ctrl" user/src/termsel.h 2>/dev/null || ! grep -q -- "tmenu_open_for" user/src/desktop.c 2>/dev/null || ! grep -q -- "tmenu_open_notif" user/src/desktop.c 2>/dev/null || ! grep -q -- "cbp_open_panel" user/src/desktop.c 2>/dev/null || ! grep -q -- "tty_foreground" include/kernel/ttyfg.h 2>/dev/null || [ ! -f user/src/ticker.c ]; then
+if ! grep -q -- "npx_new_window" user/src/notepad.h 2>/dev/null || ! grep -q -- "clip_set" kernel/clipboard.c 2>/dev/null || ! grep -q -- "sched_yield_kernel" kernel/proc/sync.c 2>/dev/null || ! grep -q -- "xw_poll" user/src/xfer_proto.h 2>/dev/null || [ ! -f user/src/copyd.c ] || ! grep -q -- "sched_block" kernel/proc/scheduler.c 2>/dev/null || ! grep -q -- "npx_tr" user/src/notepad.h 2>/dev/null || ! grep -q -- "NPX_DBLCLICK_TICKS" user/src/notepad.h 2>/dev/null || ! grep -q -- "ts_classify_ctrl" user/src/termsel.h 2>/dev/null || ! grep -q -- "tmenu_open_for" user/src/desktop.c 2>/dev/null || ! grep -q -- "tmenu_open_notif" user/src/desktop.c 2>/dev/null || ! grep -q -- "cbp_open_panel" user/src/desktop.c 2>/dev/null || ! grep -q -- "tty_foreground" include/kernel/ttyfg.h 2>/dev/null || [ ! -f user/src/ticker.c ] || ! grep -q -- "ycfs_change_seq" kernel/fs/ycfs.c 2>/dev/null || ! grep -q -- "SYS_READDIR3" include/kernel/syscall.h 2>/dev/null || ! grep -q -- "fmz_size" user/src/fmtsize.h 2>/dev/null || ! grep -q -- "lib_classify" user/src/libclass.h 2>/dev/null || ! grep -q -- "li_step" user/src/libindex.h 2>/dev/null || ! grep -q -- "tcmd_fs" user/src/desktop.c 2>/dev/null || ! grep -q -- "ycfs_shutdown_prepare" kernel/fs/ycfs.c 2>/dev/null || ! grep -q -- "tc_syslog" user/src/desktop.c 2>/dev/null || ! grep -q -- "pmm_init_ex" kernel/mm/pmm.c 2>/dev/null || ! grep -q -- "fmv_layout" user/src/fmview.h 2>/dev/null || ! grep -q -- "fm_click" user/src/desktop.c 2>/dev/null; then
   echo
   echo "*** Your source tree is OLDER than this script expects (no new Notepad / clipboard: user/src/notepad.h, user/src/textedit.h, kernel/clipboard.c, plus the earlier v14 files)."
   echo "    Extract the NEWEST archive over the repository first, then run this again:"

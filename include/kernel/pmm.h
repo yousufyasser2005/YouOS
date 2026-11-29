@@ -20,12 +20,20 @@
  * Multiboot2 structures (we only need the memory map tag)
  */
 #define MB2_TAG_END         0
+#define MB2_TAG_MODULE      3
 #define MB2_TAG_MEMMAP      6
 
 typedef struct {
     uint32_t type;
     uint32_t size;
 } __attribute__((packed)) mb2_tag_t;
+
+typedef struct {
+    uint32_t type;
+    uint32_t size;
+    uint32_t mod_start;     /* physical address of the module */
+    uint32_t mod_end;       /* one past its last byte */
+} __attribute__((packed)) mb2_tag_module_t;
 
 typedef struct {
     uint32_t type;
@@ -60,8 +68,13 @@ typedef struct {
     uint64_t total_bytes;
 } pmm_stats_t;
 
-/* Initialize the PMM from multiboot2 memory map */
+/* Initialize the PMM from multiboot2 memory map. Everything below the end of the kernel image, GRUB's information
+ * block and any boot module (but never less than the first 6 MB) is reserved: the sizes are measured, not assumed. */
 void pmm_init(uint64_t mb2_info_addr);
+/* The same with the end of the kernel image given explicitly (the host tests use this). */
+void pmm_init_ex(uint64_t mb2_info_addr, uint64_t kernel_end);
+/* The first byte the allocator may hand out (page aligned); everything below it is reserved. */
+uint64_t pmm_reserved_end(void);
 
 /* Allocate one physical page — returns physical address or 0 on failure */
 uint64_t pmm_alloc_page(void);

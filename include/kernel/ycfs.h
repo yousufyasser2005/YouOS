@@ -2,6 +2,7 @@
 #define KERNEL_YCFS_H
 
 #include <stdint.h>
+#include <kernel/fsent.h>
 
 /*
  * YCFS — Yousuf-Claude File System
@@ -53,8 +54,42 @@ typedef struct {
     uint32_t inode_bitmap_blocks;  /* length of the inode bitmap in blocks; 0 = 1 */
     uint32_t block_hint;           /* where the next free-block search starts */
     uint32_t inode_hint;           /* where the next free-inode search starts */
-    uint8_t  reserved[4096 - 76];
+    /* ---- crash safety (all zero in an older image = "clean") ---- */
+    uint32_t state;                /* YCFS_STATE_CLEAN after a proper shutdown, YCFS_STATE_MOUNTED while in use */
+    uint32_t mount_count;          /* how many times the disk has been mounted */
+    uint32_t recovered_blocks;     /* leaked blocks the boot-time recovery has freed, all boots together */
+    uint8_t  reserved[4096 - 76 - 12];
 } __attribute__((packed)) ycfs_superblock_t;
+_Static_assert(sizeof(ycfs_superblock_t) == 4096, "the superblock is one 4096 byte block");
+
+#define YCFS_STATE_CLEAN    0u
+#define YCFS_STATE_MOUNTED  1u
+
+/* What the boot-time recovery did (it only runs when the previous session did not end with a clean shutdown). */
+typedef struct {
+    int      ran;               /* 1 = the disk was found "in use" at mount and the recovery sweep ran */
+    uint32_t inodes;            /* files and folders examined */
+    uint32_t leaked_freed;      /* blocks marked used that no file owns: freed */
+    uint32_t remarked;          /* blocks a file owns that were marked free: marked used again */
+    uint32_t double_claimed;    /* blocks two files both claim (reported, never changed) */
+    uint32_t bad_pointers;      /* pointers outside the disk (ignored) */
+    int      counter_fixed;     /* the free-block counter in the superblock was wrong */
+    uint32_t orphans_relinked;  /* real files nobody named (a delete cut short): linked into /lost+found */
+    uint32_t orphans_discarded; /* inode bits set for something that is not an inode: cleared */
+    uint32_t inode_bits_fixed;  /* inodes a name leads to but that were marked free: marked used again */
+    uint32_t counts_fixed;      /* files whose own block count was wrong */
+    int      inode_counter_fixed;
+    uint32_t dup_names_removed; /* a second name for the same file (a rename cut short): the extra entry removed */
+    int      names_checked;     /* the directory tree could be walked (steps 1, 2, 4 ran) */
+} ycfs_recovery_t;
+const ycfs_recovery_t* ycfs_recovery_info(void);
+uint32_t ycfs_state(void);                 /* the flag as stored in the superblock */
+uint32_t ycfs_mount_count(void);
+uint32_t ycfs_recovered_total(void);
+/* Flushes everything and marks the disk clean. Takes the storage lock and never gives it back: nothing may write
+ * after the flag says "clean". Call it last, right before powering off or resetting. */
+void ycfs_shutdown_prepare(void);
+int ycfs_recovery_summary(char* out, int cap);   /* a line for the system log; 0 when no recovery ran */
 
 /* ---- Phase 3: journaling ----
  * Write-ahead log: before any metadata write inside a transaction, log
@@ -107,8 +142,10 @@ typedef struct {
     uint32_t gid;            /* owner group ID (0 = root group) */
     uint16_t perm;           /* rwxrwxrwx permission bits */
     uint32_t dindirect;      /* v2: block of pointers to indirect blocks (0 = none) */
-    uint8_t  reserved[128 - (4+8+4+4+48+4+8+4+4+2+4)];
+    uint64_t ctime;          /* created (seconds since 1970, fstime.h); 0 on files made before this field existed */
+    uint8_t  reserved[128 - (4+8+4+4+48+4+8+4+4+2+4+8)];
 } __attribute__((packed)) ycfs_inode_t;
+_Static_assert(sizeof(ycfs_inode_t) == 128, "the inode is 128 bytes on disk");
 
 typedef struct {
     uint32_t inode;          /* 0 = unused slot */
@@ -143,6 +180,7 @@ typedef struct {
     uint32_t size;
     uint8_t  is_dir;
 } ycfs_entry_t;
+typedef FsEnt ycfs_entry3_t;
 
 /* Path-based ops, mirroring fat16's own convention: accept a full path
  * (leading "/ycfs/" or bare "ycfs/" prefix optional, stripped internally)
@@ -152,6 +190,13 @@ int ycfs_mkdir(const char* path);
 int ycfs_rename(const char* old_path, const char* new_path);
 int ycfs_stat(const char* path, uint32_t* size_out, uint8_t* is_dir_out);
 int ycfs_list_dir(const char* path, ycfs_entry_t* entries, int max_entries);
+/* Extended listing: 64-bit size and both time stamps (SYS_READDIR3). Same entries, same order, as ycfs_list_dir.
+ * The first `skip` entries are left out, so a folder of any size can be read a page at a time
+ * (skip = entries already read; the order does not change while nothing is created or deleted). */
+int ycfs_list_dir3(const char* path, ycfs_entry3_t* entries, int max_entries, int skip);
+/* Counts every change to the file system (create, write, delete, rename ...). Starts at 1 and only grows; a
+ * program that cached a listing re-reads it when this number moved (SYS_FSSEQ). */
+uint64_t ycfs_change_seq(void);
 int64_t ycfs_savefile(const char* path, const void* buf, uint32_t size);
 /* Piecewise write: offset 0 creates/empties the file, later offsets append. */
 int64_t ycfs_write_chunk(const char* path, uint64_t offset, const void* buf, uint32_t len);

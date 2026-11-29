@@ -22,6 +22,9 @@ void storage_unlock(void) { n_unlock++; }
 
 int session_lookup(uint32_t* u, uint32_t* g) { *u = 0; *g = 0; return 0; }
 int session_is_elevated(void) { return 1; }
+/* the real ycfs.c stamps files with the clock; this test does not care about time, so report an unreadable clock */
+#include <kernel/rtc.h>
+int rtc_read(rtc_time_t* out) { (void)out; return -1; }
 void vga_puts_color(const char* s, int a, int b) { (void)s; (void)a; (void)b; }
 
 /* ---- the syscall wrappers fs_tree.h expects, backed by the kernel code ---- */

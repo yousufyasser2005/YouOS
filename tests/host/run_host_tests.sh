@@ -62,6 +62,18 @@ gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=unde
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/ttyfg_test" tests/host/ttyfg_test.c || { echo "ttyfg test build failed"; exit 1; }
 "$W/ttyfg_test" > "$W/tf.out" 2>&1; rc=$?; grep -c '^  ok' "$W/tf.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "terminal foreground job selection (which process Ctrl+C stops, per terminal)" || { grep -E "FAIL|ERROR|runtime" "$W/tf.out" | head; bad "terminal foreground job selection"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/fmtsize_test" tests/host/fmtsize_test.c || { echo "fmtsize test build failed"; exit 1; }
+"$W/fmtsize_test" > "$W/fz.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fz.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "file sizes and dates as text (20 MB reads 20.0 MB; 175,000 days of calendar arithmetic)" || { grep -E "FAIL|ERROR|runtime" "$W/fz.out" | head; bad "file sizes and dates as text"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libclass_test" tests/host/libclass_test.c || { echo "libclass test build failed"; exit 1; }
+"$W/libclass_test" > "$W/lc.out" 2>&1; rc=$?; grep -c '^  ok' "$W/lc.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "library classification (every extension of Pictures, Music, Videos, Documents, Archives, Code)" || { grep -E "FAIL|ERROR|runtime|missing|not in spec" "$W/lc.out" | head; bad "library classification"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/fmsort_test" tests/host/fmsort_test.c || { echo "fmsort test build failed"; exit 1; }
+"$W/fmsort_test" > "$W/fs.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fs.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "listing sort (natural names, five keys, stable) and the search box (terms, wildcards)" || { grep -E "FAIL|ERROR|runtime" "$W/fs.out" | head; bad "listing sort and search"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libindex_test" tests/host/libindex_test.c || { echo "libindex test build failed"; exit 1; }
+"$W/libindex_test" > "$W/li.out" 2>&1; rc=$?; grep -c '^  ok' "$W/li.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "library index (incremental walk, paging, caps, queries, when to rescan)" || { grep -E "FAIL|ERROR|runtime" "$W/li.out" | head; bad "library index"; }
 # the desktop cannot run on the host, so check that every terminal hook is still wired into it
 D=user/src/desktop.c
 check "desktop: Ctrl keys in a focused terminal go to term_ctrl_key" "grep -aq 'term_ctrl_key(focused' $D"
@@ -93,16 +105,31 @@ check "desktop: the right-click menus open the panel and dim the entry while it 
 check "desktop: a pick becomes the clipboard first, then is pasted into the window it came from" "grep -aq 'sys_clip_set(t,(uint64_t)n,1);' $D && grep -aq 'npx_ctx_do(wi,CM_PASTE);pasted=1;' $D"
 UF="-ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -O2 -nostdlib -fno-pic -mcmodel=large"
 check "kernel: scheduler.c and syscall.c compile" "gcc -fsyntax-only -ffreestanding -I include kernel/proc/scheduler.c && gcc -fsyntax-only -ffreestanding -I include kernel/arch/x86_64/syscall.c"
-check "kernel: the syscall table has exactly SYSCALL_COUNT entries and SYS_TTYFG points at sys_ttyfg" "python3 - <<'PY'
+check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3 and FSSEQ point at their handlers" "python3 - <<'PY'
 import re,sys
 s=open('kernel/arch/x86_64/syscall.c').read(); h=open('include/kernel/syscall.h').read()
 i=s.index('static syscall_fn_t syscall_table[SYSCALL_COUNT] = {'); j=s.index('};',i)
 e=[x.strip() for x in s[i:j].split('{',1)[1].split(',') if x.strip()]
 c=int(re.search(r'#define SYSCALL_COUNT\\s+(\\d+)',h).group(1)); n=int(re.search(r'#define SYS_TTYFG\\s+(\\d+)',h).group(1))
 w=int(re.search(r'#define SYS_WAIT_NONBLOCK\\s+(\\d+)',h).group(1))
-sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and n==c-1 else 1)
+r3=int(re.search(r'#define SYS_READDIR3\\s+(\\d+)',h).group(1)); fq=int(re.search(r'#define SYS_FSSEQ\\s+(\\d+)',h).group(1))
+sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and r3==n+1 and fq==c-1 and c==64 else 1)
 PY"
 check "user library and kernel agree on the SYS_TTYFG number" "[ \"\$(grep -o '#define SYS_TTYFG *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_TTYFG *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
+check "user library and kernel agree on the SYS_READDIR3 and SYS_FSSEQ numbers" "[ \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
+check "kernel: READDIR3 only serves /ycfs, bounds max and skip, and passes skip on" "grep -q '!path_is_ycfs(p)) return' kernel/arch/x86_64/syscall.c && grep -q 'max > 4096' kernel/arch/x86_64/syscall.c && grep -q 'skip > 1000000' kernel/arch/x86_64/syscall.c && grep -q 'ycfs_list_dir3(p, (void\*)buf, (int)max, (int)skip)' kernel/arch/x86_64/syscall.c"
+check "kernel: every change goes through write_inode, which moves the change counter" "grep -A2 'static int write_inode' kernel/fs/ycfs.c | grep -q 'fs_change_seq++'"
+check "kernel: a new file gets created AND modified time, a write and a truncate set the modified time" "grep -q 'ni.ctime = fs_now();' kernel/fs/ycfs.c && grep -q 'ni.mtime = ni.ctime;' kernel/fs/ycfs.c && [ \$(grep -c 'inode.mtime = now' kernel/fs/ycfs.c) -eq 2 ]"
+check "kernel: the extended listing entry is exactly 64 bytes and the inode stays 128" "grep -q 'sizeof(FsEnt) == 64' include/kernel/fsent.h && grep -q 'sizeof(ycfs_inode_t) == 128' include/kernel/ycfs.h"
+check "tools/ycfs.py carries the created time in the inode (offset 94, after dindirect)" "grep -q 'INODE_FMT = \"<IQII12IIQIIHIQ\"' tools/ycfs.py && python3 -c \"import struct;assert struct.calcsize('<IQII12IIQIIHIQ')==102\""
+check "desktop: the file list formats sizes with the tested formatter (20 MB no longer shows as a few KB)" "grep -aq 'fmz_entry_size(e->size,e->is_dir,sz)' $D && ! grep -aq 'static void fmt_size' $D"
+check "desktop: a click in a File Manager window goes to fm_click" "grep -aq 'if(w->id==WIN_FILES&&!w->minimized){fm_click(hit);goto click_done;}' $D"
+check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manager" "grep -aq 'fm_rclick(fmi);' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,1)' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,0)' $D && grep -aq 'fm_wheel(top,(int)wdelta)' $D"
+check "desktop: every frame drives the library index and the pointer / drag state" "grep -aq 'fm_index_frame();' $D && grep -aq 'fm_frame_input();' $D"
+check "desktop: file operations take their paths from fm_entry_full / fm_entry_sibling (so they work on library and search results)" "[ \$(grep -ac 'fm_entry_full(fm_selected' $D) -ge 4 ] && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np2' $D && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np3' $D && ! grep -aq 'fm_build_path(op,sizeof(op),fm_path' $D && ! grep -aq 'fm_build_path(dpath,sizeof(dpath),fm_path,fm_entries' $D"
+check "desktop: the File Manager window opens 900x580 with a 600x360 minimum and a fresh view state" "grep -aq 'WIN_FILES,ox,oy,900,580' $D && grep -aq 'wins\[i\].min_w=600;wins\[i\].min_h=360;' $D && grep -aq 'zero_bytes(&fmv_states\[i\]' $D"
+check "desktop: the context menu is drawn from the tested menu model, over everything else in the window" "grep -aq 'fmv_menu_build(mi,result,sel>=0,fm_has_clip)' $D && grep -aq 'fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W' $D"
+check "desktop: the diagnostic commands fsseq / lsl / lib run before the built-in command chain" "grep -aq 'if(tcmd_fs(cmd))return;' $D && grep -aq 'tc_word(cmd,\"lib\")' $D && grep -aq 'sys_readdir3(path,ents,64,0)' $D && grep -aq 'li_run(&g_li,li_sys_list,0,100000)' $D"
 check "kernel: a program's stdout AND stdin use its terminal owner's queues" "[ \$(grep -c 'term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid)' kernel/arch/x86_64/syscall.c) -eq 2 ]"
 check "kernel: spawn mode 2 attaches the child to the caller's terminal" "grep -q 'if (a3 == 2)' kernel/arch/x86_64/syscall.c && grep -q 'child->tty_pid = tty_owner(me->pid, me->tty_pid)' kernel/arch/x86_64/syscall.c"
 check "kernel: killing a terminal's owner kills the programs attached to it (both kill paths)" "[ \$(grep -c 'kill_tty_attached(pid);' kernel/proc/scheduler.c) -eq 2 ]"
@@ -164,6 +191,37 @@ for o in -O2 -O3 -Os; do
 done
 [ -z "$leaked" ] && ok "text engine compiles with no memcpy/memset/memmove calls (userspace has no libc)" || bad "engine needs libc helpers: $leaked"
 
+cat > "$W/memcheck2.c" <<'MEMEOF2'
+#include "user/src/fmtsize.h"
+#include "user/src/libclass.h"
+#include "user/src/fmsort.h"
+#include "user/src/fmsearch.h"
+#include "user/src/libindex.h"
+#include "user/src/fmview.h"
+static LibIndex g;
+static int lister(const char* p, FsEnt* o, int m, int skip, void* c) { (void)p; (void)c; o[0].name[0] = 'a'; o[0].is_dir = 0; o[0].size = 1; return m > skip ? 1 : 0; }
+int use_fm(char* out, unsigned long long v, unsigned short* ord, unsigned short* tmp, int n) {
+    fmz_size(v, out); fmz_entry_size(v, 1, out); fmz_size_exact(v, out); fmz_date(v, out); fmz_date_full(v, out);
+    int r = (int)fmz_created_or_modified(v, v) + (int)lib_classify(out) + lib_extension(out, out) + lib_ext_listed(0, out) + (lib_name(0)[0]);
+    FmSort s = { 0, 1, 1 }; fm_sort(&g, li_key, ord, n, s, tmp);
+    r += fm_match(out, out) + fm_query_active(out) + fms_name_cmp(out, out) + (fms_ext(out)[0]);
+    li_init(&g); li_poll(&g, v, v, 0); li_run(&g, lister, 0, 10); r += li_query(&g, 0, out, ord, n); r += li_file_path(&g, 0, out, 64);
+    li_start(&g, v, v); r += li_step(&g, lister, 0) + li_member(&g, 0, 1);
+    FmLayout L; FmCol cols[8]; FmCrumb cr[FMV_CRUMB_MAX]; FmHist h; FmPlace pl; FmMenuItem mi[FMV_MENU_MAX]; FmRect rc; int ox, oy;
+    fmv_layout(&L, (int)v, (int)v, FMV_LIST, 1); r += fmv_columns(L.body.w, 1, cols) + fmv_side_at(&L, 1, 2) + fmv_head_at(&L, cols, 3, 1, 2) + fmv_item_at(&L, n, 0, 3, 4) + fmv_nav(&L, n, 0, FMK_DOWN) + fmv_reveal(&L, n, 0, 1) + fmv_wheel(&L, n, 0, 1);
+    r += fmv_item_rect(&L, n, 0, 0, &rc) + fmv_sb_scroll_at(100, n, 3, 5) + fmv_crumbs(out, 100, cr, FMV_CRUMB_MAX) + fmv_crumb_at(cr, 2, 3);
+    fmh_init(&h); fmv_place_set(&pl, FMV_FOLDER, 0, out); fmh_push(&h, &pl); r += fmh_can_back(&h) + (fmh_back(&h) != 0) + fmh_can_fwd(&h) + (fmh_fwd(&h) != 0) + fmv_parent(out, out, 64) + fmv_icon_kind(out, 0);
+    fmv_rel(out, out, 64); fmv_kind_label(out, 0, out, 64); fmv_status(out, 64, n, 1, 5, 1, 2); r += fmv_menu_build(mi, 1, 1, 1) + fmv_menu_at(mi, 3, 1, 2, 3, 4); fmv_menu_place(1, 2, 3, 4, 5, 6, 7, 8, &ox, &oy); r += ox + oy;
+    return r;
+}
+MEMEOF2
+leaked2=""; built2=1
+for o in -O2 -O3 -Os; do
+    gcc -I . -Wall -Wextra -ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 $o -fno-pic -mcmodel=large -c "$W/memcheck2.c" -o "$W/memcheck2.o" 2> "$W/memcheck2.err" || built2=0
+    leaked2="$leaked2$(nm -u "$W/memcheck2.o" 2>/dev/null | tr '\n' ' ')"
+done
+[ $built2 -eq 1 ] && [ ! -s "$W/memcheck2.err" ] && [ -z "$leaked2" ] && ok "file manager modules (sizes, libraries, sort, search, index) compile warning-free with the user flags and need NO libc symbol" || { cat "$W/memcheck2.err" | head -5; bad "file manager modules need libc helpers or do not compile: $leaked2"; }
+
 echo "== kernel link sanity (every referenced symbol is defined somewhere)"
 bash "$ROOT/tests/host/link_check.sh" > "$W/link.out" 2>&1 && ok "$(tail -1 "$W/link.out")" || { cat "$W/link.out"; bad "kernel link check"; }
 
@@ -213,6 +271,28 @@ for f in src/*.bin; do b=$(basename "$f" .bin); $Y get disk.img /$b.k out/p_$b >
 for f in src/*.bin; do b=$(basename "$f" .bin); "$W/kh" disk.img unlink $b.k >/dev/null 2>&1 || bad "kernel unlink $b"; done
 $Y fsck disk.img | tail -1 | grep -q OK && ok "fsck after kernel unlinks (no leaks, counters exact)" || bad "fsck after unlinks"
 "$W/kh" disk.img journaltest 2>&1 | grep -q PASS && ok "journal self-test" || bad "journal self-test"
+"$W/kh" disk.img fstest > fst.out 2>&1; grep -q "fstest: PASS" fst.out && ok "kernel: time stamps, change counter and extended listing ($(grep -c '^PASS' fst.out) checks)" || { grep FAIL fst.out | head; bad "kernel time stamps / change counter / extended listing"; }
+$Y fsck disk.img | tail -1 | grep -q OK && ok "fsck after the time-stamp test (new inode field is clean)" || bad "fsck after time-stamp test"
+$Y put disk.img src/f_1.bin /stamped.bin >/dev/null; "$W/kh" disk.img list3 /ycfs 2>/dev/null | awk '$1=="stamped.bin"{ if ($2==1 && $3>1700000000 && $3==$4 && $5==0) ok=1 } END{exit ok?0:1}' && ok "extended listing shows what tools/ycfs.py wrote (size, modified = created, 1 byte)" || bad "extended listing of a tool-written file"
+$Y rm disk.img /stamped.bin
+echo "== crash safety: power cut at every disk write, then boot (the kernel's own recovery) and fsck"
+python3 "$ROOT/tests/host/crash_recovery_test.py" "$W/kh" "$W/crashwork" > "$W/crash.out" 2>&1; rc=$?
+grep -c '^  ok' "$W/crash.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "crash safety: $(grep -h 'power cut at' "$W/crash.out" | sed 's/.*power cut at each of \([0-9]*\) disk writes.*/\1/' | paste -sd+ | bc) power-cut points over writes, deletes, copies, renames; boot-time recovery leaves fsck clean every time" || { grep -E "FAIL|point" "$W/crash.out" | head -8; bad "crash safety / boot-time recovery"; }
+gcc -g -w -fsanitize=address,undefined -DREC_WIN=32768u -I "$ROOT/include" -o "$W/kh_win" "$ROOT/tests/host/ycfs_kernel_harness.c" "$ROOT/kernel/fs/ycfs.c" || { echo "windowed harness build failed"; exit 1; }
+QUICK=1 python3 "$ROOT/tests/host/crash_recovery_test.py" "$W/kh_win" "$W/crashwork_w" > "$W/crashw.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "crash safety again with tiny recovery windows (8 passes over the disk: the many-windows path)" || { grep -E "FAIL|point" "$W/crashw.out" | head -6; bad "crash safety with tiny recovery windows"; }
+check "kernel: shutdown and reboot mark the disk clean as their last disk write (syscalls and the console)" "[ \$(grep -c 'ycfs_shutdown_prepare();' \$ROOT/kernel/arch/x86_64/syscall.c) -eq 2 ] && [ \$(grep -c 'ycfs_shutdown_prepare();' \$ROOT/kernel/arch/x86_64/kernel_main.c) -eq 2 ] && grep -B2 'ycfs_shutdown_prepare' \$ROOT/kernel/arch/x86_64/kernel_main.c | grep -q 'before the cli'"
+check "kernel: mounting runs the recovery when the disk is not clean, then marks it in use" "grep -q 'if (sb.state != YCFS_STATE_CLEAN) ycfs_recover();' \$ROOT/kernel/fs/ycfs.c && grep -q 'sb.state = YCFS_STATE_MOUNTED;' \$ROOT/kernel/fs/ycfs.c"
+gcc -g -O0 -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$ROOT/include" -I "$ROOT" -o "$W/pmm_test" "$ROOT/tests/host/pmm_test.c" || { echo "pmm test build failed"; exit 1; }
+"$W/pmm_test" > "$W/pmm.out" 2>&1; rc=$?; grep -c '^  ok' "$W/pmm.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "physical memory manager: the reservation covers the kernel image, GRUB's info block and boot modules, measured not assumed ($(grep -c '^  ok' "$W/pmm.out") checks)" || { grep FAIL "$W/pmm.out" | head; bad "physical memory manager"; }
+check "kernel: pmm_init measures the kernel image (_kernel_end), the bitmap is in .bss, no fixed 5 MB / 6 MB left in the allocator" "grep -q 'pmm_init_ex(mb2_info_addr, (uint64_t)_kernel_end)' \$ROOT/kernel/mm/pmm.c && grep -q 'static uint8_t   bitmap_store' \$ROOT/kernel/mm/pmm.c && ! grep -q 'BITMAP_ADDR' \$ROOT/kernel/mm/pmm.c && ! grep -q 'ADDR_TO_PFN(0x600000)' \$ROOT/kernel/mm/pmm.c"
+check "kernel: the boot log prints the memory layout and warns when there is no framebuffer" "grep -q 'reserved up to' \$ROOT/kernel/arch/x86_64/kernel_main.c && grep -q 'the bootloader gave none' \$ROOT/kernel/arch/x86_64/kernel_main.c && grep -q 'fb_found = 1;' \$ROOT/kernel/arch/x86_64/kernel_main.c"
+check "kernel: the boot screen prints what the recovery did (not just that it ran)" "grep -q 'say what was found, right here on the boot screen' \$ROOT/kernel/fs/ycfs.c && grep -q 'char rb\\[320\\];' \$ROOT/kernel/fs/ycfs.c && grep -q 'char rb\\[320\\];' \$ROOT/kernel/arch/x86_64/kernel_main.c"
+check "desktop: the syslog command reads the whole log and shows its real tail (the old one showed lines 11-20 only)" "grep -aq 'tc_word(cmd,\"syslog\")){tc_syslog(tc_arg(cmd));return 1;}' \$ROOT/user/src/desktop.c && ! grep -aq 'int start=lc>10?lc-10:0;' \$ROOT/user/src/desktop.c && grep -aq 'else if(msll){tc_syslog(\"\");}' \$ROOT/user/src/desktop.c"
+check "kernel: the boot log gets a line when a recovery repaired something" "grep -q 'ycfs_recovery_summary(rb' \$ROOT/kernel/arch/x86_64/kernel_main.c"
+check "kernel and tools agree on the new superblock fields (state, mount_count, recovered_blocks at offset 76)" "grep -q 'uint32_t state;' \$ROOT/include/kernel/ycfs.h && grep -q 'uint8_t  reserved\\[4096 - 76 - 12\\]' \$ROOT/include/kernel/ycfs.h && grep -q '\"state\", \"mount_count\", \"recovered_blocks\"' \$ROOT/tools/ycfs.py && python3 -c \"import struct,sys; sys.path.insert(0,'\$ROOT/tools'); import ycfs; assert struct.calcsize(ycfs.SB_FMT)==76+12\""
 
 echo "== read batching: contiguous blocks need few disk commands; interleaved (fragmented) files still read exactly"
 head -c 20971520 /dev/urandom > src/rb20.bin
@@ -428,6 +508,7 @@ $Y fsck job.img | tail -1 | grep -q OK && ok "fsck after every delete scenario" 
 
 echo "== desktop window slots (real desktop.c with stubbed syscalls)"
 DW="$W/deskhost"; mkdir -p "$DW/user/lib" "$DW/user/src"; cp "$ROOT"/user/src/*.h "$ROOT"/user/src/desktop.c "$DW/user/src/"
+mkdir -p "$DW/include/kernel"; cp "$ROOT/include/kernel/fstime.h" "$ROOT/include/kernel/fsent.h" "$DW/include/kernel/"   # user headers include these two shared kernel headers
 python3 - "$ROOT" "$DW" << 'PY'
 import sys
 root, w = sys.argv[1:3]
@@ -442,6 +523,15 @@ cp "$ROOT/tests/host/window_slots_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/slots" "$DW/window_slots_test.c" && "$DW/slots" > "$DW/slots.out" 2>&1; rc=$?
 grep -E '^(ok|FAIL)' "$DW/slots.out" | sed 's/^ok: /  ok    /; s/^FAIL/  FAIL/'
 [ $rc -eq 0 ] || bad "desktop window-slot test"
+echo "== file manager (pure view model, then the real desktop.c drawing and driving a fake disk)"
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$ROOT" -I "$ROOT/include" -o "$W/fmview_test" "$ROOT/tests/host/fmview_test.c" || { echo "fmview test build failed"; exit 1; }
+"$W/fmview_test" > "$W/fv.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fv.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "file manager view model (layout of 20000+ window sizes, hit testing, scrolling, history, breadcrumb, menu)" || { grep -E "FAIL|ERROR|runtime" "$W/fv.out" | head; bad "file manager view model"; }
+cp "$ROOT/tests/host/fm_render_test.c" "$DW/"
+cp "$ROOT"/user/src/*.h "$ROOT"/user/src/desktop.c "$DW/user/src/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/fmr" "$DW/fm_render_test.c" && timeout 60 "$DW/fmr" > "$DW/fmr.out" 2>&1; rc=$?
+grep -c '^  ok' "$DW/fmr.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "file manager in the real desktop.c: libraries, search, sorting, history, grid, details, menu, paths, live updates ($(grep -c '^  ok' "$DW/fmr.out") checks)" || { grep -E "FAIL" "$DW/fmr.out" | head; bad "file manager in the real desktop.c"; }
 
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
