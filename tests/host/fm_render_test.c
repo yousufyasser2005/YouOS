@@ -19,6 +19,22 @@ static Row ROW[1800]; static int NROW;
 static uint64_t fake_seq = 1, fake_ticks = 1000;
 static char last_rename_from[240], last_rename_to[240], last_mkdir[240]; static int n_rename, n_mkdir;
 static char fake_syslog[16384]; static int fake_syslog_len;
+/* ---- a few real files for the media loaders: a 4x4 PNG, a short WAV, a corrupt PNG ---- */
+static const unsigned char TINY_PNG[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,8,2,0,0,0,38,147,9,41,0,0,0,20,73,68,65,84,120,218,99,60,33,103,195,0,3,76,12,72,0,55,7,0,58,52,1,42,237,37,1,136,0,0,0,0,73,69,78,68,174,66,96,130};
+static unsigned char fake_wav[44 + 4000]; static unsigned char junk_png[100];
+typedef struct { const char* path; const unsigned char* data; int len; int pos; } FakeFile;
+static FakeFile FFILES[4]; static char last_dbglog[300]; static int n_fake_reads;
+static void build_fake_files(void) {
+    memcpy(fake_wav, "RIFF", 4); *(uint32_t*)(fake_wav + 4) = 36 + 4000; memcpy(fake_wav + 8, "WAVEfmt ", 8); *(uint32_t*)(fake_wav + 16) = 16;
+    *(uint16_t*)(fake_wav + 20) = 1; *(uint16_t*)(fake_wav + 22) = 2; *(uint32_t*)(fake_wav + 24) = 44100; *(uint32_t*)(fake_wav + 28) = 44100 * 4;
+    *(uint16_t*)(fake_wav + 32) = 4; *(uint16_t*)(fake_wav + 34) = 16; memcpy(fake_wav + 36, "data", 4); *(uint32_t*)(fake_wav + 40) = 4000;
+    for (int i = 0; i < 4000; i++) fake_wav[44 + i] = (unsigned char)(i * 7);
+    for (int i = 0; i < 100; i++) junk_png[i] = (unsigned char)(i * 13 + 5);
+    FFILES[0].path = "/ycfs/pic.png";  FFILES[0].data = TINY_PNG;  FFILES[0].len = sizeof TINY_PNG;
+    FFILES[1].path = "/ycfs/tone.wav"; FFILES[1].data = fake_wav;  FFILES[1].len = sizeof fake_wav;
+    FFILES[2].path = "/ycfs/bad.png";  FFILES[2].data = junk_png;  FFILES[2].len = sizeof junk_png;
+}
+static char saved_path[120]; static char saved_byte; static int n_saved; static int fake_units_file;   /* SYS_SAVEFILE record; a pretend /ycfs/yos.units */
 static void add(const char* dir, const char* name, int is_dir, unsigned long long size, unsigned long long mt, unsigned long long ct) {
     snprintf(ROW[NROW].dir, sizeof ROW[NROW].dir, "%s", dir); memset(&ROW[NROW].e, 0, sizeof(FsEnt));
     strncpy(ROW[NROW].e.name, name, 31); ROW[NROW].e.size = size; ROW[NROW].e.mtime = mt; ROW[NROW].e.ctime = ct; ROW[NROW].e.is_dir = (unsigned char)is_dir; NROW++;
@@ -58,12 +74,18 @@ uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
         return (uint64_t)k;
     }
     if (n == 63) return fake_seq;                    /* SYS_FSSEQ */
+    if (n == 18) { snprintf(saved_path, sizeof saved_path, "%s", (const char*)a); if (c >= 1) saved_byte = *(char*)b; n_saved++; return 0; }   /* SYS_SAVEFILE */
+    if (n == 55) { int c2 = (int)b < 299 ? (int)b : 299; memcpy(last_dbglog, (const char*)a, (size_t)c2); last_dbglog[c2] = 0; return 0; }   /* SYS_DBGLOG */
+    if (n == 8 && a >= 40 && a < 44) { n_fake_reads++; fake_ticks += 5; FakeFile* f = &FFILES[a - 40]; int left = f->len - f->pos, c2 = (int)c < left ? (int)c : left; memcpy((void*)b, f->data + f->pos, (size_t)c2); f->pos += c2; return (uint64_t)c2; }   /* SYS_FREAD of a fake file: each read costs 5 ticks */
+    if (n == 8) { if (fake_units_file && a == 9) { *(char*)b = fake_units_file == 2 ? 'b' : 'd'; return 1; } return 0; }               /* SYS_FREAD of the pretend units file */
     if (n == 28) {                                   /* SYS_READSYSLOG(buf, size): the log as one string, like the kernel's RAM buffer */
         int c = fake_syslog_len < (int)b - 1 ? fake_syslog_len : (int)b - 1; memcpy((char*)a, fake_syslog, (size_t)c); return (uint64_t)c;
     }
     if (n == 6 || n == 7) {                          /* SYS_OPEN / SYS_CLOSE: a path exists when the fake disk has it */
         if (n == 7) return 0;
-        const char* p = (const char*)a; if (!strcmp(p, "/ycfs") || !strcmp(p, "/ycfs/")) return 3;
+        const char* p = (const char*)a; if (!strcmp(p, "/ycfs/yos.units")) return fake_units_file ? 9 : (uint64_t)-1;
+        for (int q = 0; q < 3; q++) if (FFILES[q].path && !strcmp(p, FFILES[q].path)) { FFILES[q].pos = 0; return (uint64_t)(40 + q); }
+        if (!strcmp(p, "/ycfs") || !strcmp(p, "/ycfs/")) return 3;
         for (int i = 0; i < NROW; i++) { char full[260]; snprintf(full, sizeof full, "%s/%s", ROW[i].dir, ROW[i].e.name); if (!strcmp(full, p)) return 3; }
         return (uint64_t)-1;
     }
@@ -80,6 +102,7 @@ uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
 static int failures = 0, checks = 0;
 #define expect(c, msg) do { checks++; if (c) printf("  ok    %s\n", msg); else { printf("  FAIL  %s\n", msg); failures++; } } while (0)
 
+#define TLINE(i) (tlines[i])                       /* a line of the built-in terminal's output */
 static int W;                                         /* the window under test */
 static void mouse(int rx, int ry) { mouse_x = wins[W].x + rx; mouse_y = wins[W].y + TITLEBAR_H + ry; }
 static void click(int rx, int ry) { mouse(rx, ry); fm_click(W); }
@@ -332,13 +355,64 @@ int main(void) {
     { FmLayout L = lay(); expect(!L.side_on && !L.det_on, "520 wide: no sidebar, no details panel"); tick(1); paint("08_narrow"); click_item(0); expect(fm_selected == 0, "clicks still work"); }
     wins[W].w = 900; wins[W].h = 580;
     { fm_goto(FMV_FOLDER, 0, "", 1); FmLayout L = lay(); click_item(3); tick(1); paint("09_full_with_selection"); (void)L; }
+    printf("== file size units (the units command)\n");
+    {   char sz[32];
+        expect(!fmz_is_binary(), "the desktop starts in decimal units");
+        trow = 0; tcmd_fs("units");
+        expect(trow == 2 && strstr(TLINE(0), "decimal") != 0 && strstr(TLINE(1), "units dec   or   units bin") != 0, "'units' says which system is in use and how to change it");
+        fmz_size(20000000ULL, sz); expect(!strcmp(sz, "20.0 MB"), "20,000,000 bytes shows 20.0 MB");
+        n_saved = 0; trow = 0; tcmd_fs("units bin");
+        expect(fmz_is_binary() && n_saved == 1 && !strcmp(saved_path, "/ycfs/yos.units") && saved_byte == 'b', "'units bin' switches to binary and saves 'b' to /ycfs/yos.units");
+        expect(trow == 1 && strstr(TLINE(0), "binary") != 0 && strstr(TLINE(0), "KiB") != 0, "and confirms it");
+        fmz_size(20000000ULL, sz); expect(!strcmp(sz, "19.0 MiB"), "the same file now shows 19.0 MiB");
+        { char t[32]; fmt_bytes(t, 20000000ULL); expect(!strcmp(t, "19.0 MiB"), "the transfer window's progress text follows the same choice"); }
+        { int bi = -1; fm_goto(FMV_FOLDER, 0, "", 1); for (int i = 0; i < fm_count; i++) if (name_is(i, "big.bin")) bi = i; tick(200); click_item(bi);
+          tick(1); paint("11_units_binary"); fm_selected = -1; }
+        n_saved = 0; trow = 0; tcmd_fs("units DEC");
+        expect(!fmz_is_binary() && n_saved == 1 && saved_byte == 'd', "'units DEC' (any case) switches back and saves 'd'");
+        n_saved = 0; trow = 0; tcmd_fs("units banana");
+        expect(n_saved == 0 && !fmz_is_binary() && trow == 1 && strstr(TLINE(0), "usage") != 0, "an unknown word changes and saves nothing, and shows the usage");
+        trow = 0; tcmd_fs("units binary"); expect(n_saved == 0 && !fmz_is_binary(), "'binary' spelled out is not accepted either: only 'bin' and 'dec'");
+        fake_units_file = 2; units_load(); expect(fmz_is_binary(), "on start-up a saved 'b' selects binary");
+        fake_units_file = 1; units_load(); expect(!fmz_is_binary(), "a saved 'd' selects decimal");
+        fake_units_file = 2; units_load(); fake_units_file = 0; units_load(); expect(fmz_is_binary(), "no saved file: the current choice stays");
+        units_set(0, 0); expect(!fmz_is_binary(), "(back to the default)");
+        n_saved = 0; units_set(1, 0); units_set(0, 0); expect(n_saved == 0, "units_set without 'save' writes nothing"); }
+    printf("== opening pictures and sounds: timed, logged, and a visible message when it fails\n");
+    {   build_fake_files();
+        #define NTITLE(i) (notif_title[i])
+        int n0 = notif_count; wav_playing = 0; media_win = -1;
+        open_media_player("/ycfs/tone.wav", "tone.wav");
+        expect(media_ok && notif_count == n0 && wav_playing, "a good WAV starts playing, with no notification");
+        expect(strstr(last_dbglog, "[media] tone.wav: opened in ") != 0 && strstr(last_dbglog, " ms") != 0, "...and the serial log records it with the time it took");
+        n0 = notif_count; open_media_player("/ycfs/tone.wav", "tone.wav");
+        expect(!media_ok && notif_count == n0 + 1 && !strncmp(NTITLE(notif_count - 1), "Cannot open tone.wav", 20) && strstr(notif_msg[notif_count - 1], "already playing") != 0, "a second WAV while one plays: a notification says it is already playing (it used to be ignored silently)");
+        expect(strstr(last_dbglog, "FAILED (WAV: already playing, ignored) after ") != 0, "...and the serial log says FAILED with the reason");
+        wav_playing = 0;
+        n0 = notif_count; int wc = win_count; int r0 = n_fake_reads; open_media_player("/ycfs/pic.png", "pic.png");
+        expect(media_ok && media_win >= 0 && notif_count == n0 && strstr(last_dbglog, "[media] pic.png: opened in ") != 0, "a good PNG opens a viewer window");
+        { char want[40]; snprintf(want, sizeof want, "opened in %d ms\n", (n_fake_reads - r0) * 50); expect(n_fake_reads - r0 >= 2 && strstr(last_dbglog, want) != 0, "the logged time is the real one: every read cost 5 ticks (50 ms), so the log says exactly that"); }
+        n0 = notif_count; open_media_player("/ycfs/pic.png", "PIC.PNG");
+        expect(media_ok && notif_count == n0, "the extension is matched ignoring case: PIC.PNG opens (it used to be 'unrecognized')");
+        n0 = notif_count; open_media_player("/ycfs/pic.png", "Pic.Png"); expect(media_ok, "...and Pic.Png");
+        n0 = notif_count; open_media_player("/ycfs/missing.png", "missing.png");
+        expect(!media_ok && notif_count == n0 + 1 && !strcmp(NTITLE(notif_count - 1), "Cannot open missing.png") && !strcmp(notif_msg[notif_count - 1], "IMG: open failed"), "a missing picture: notification 'Cannot open missing.png' with the loader's own reason 'IMG: open failed'");
+        expect(strstr(last_dbglog, "[media] missing.png: FAILED (IMG: open failed) after ") != 0, "...logged too");
+        n0 = notif_count; open_media_player("/ycfs/bad.png", "bad.png");
+        expect(!media_ok && notif_count == n0 + 1 && !strncmp(notif_msg[notif_count - 1], "IMG: ", 5) && strlen(notif_msg[notif_count - 1]) > 6, "a corrupt picture: the notification carries the decoder's error");
+        n0 = notif_count; open_media_player("/ycfs/x.xyz", "x.xyz");
+        expect(!media_ok && notif_count == n0 + 1 && !strcmp(notif_msg[notif_count - 1], "unrecognized file type"), "an unknown type says 'unrecognized file type'");
+        /* from the File Manager */
+        fm_goto(FMV_FOLDER, 0, "docs", 1); n0 = notif_count;
+        { int pi = -1; for (int i = 0; i < fm_count; i++) if (name_is(i, "report 2026.pdf")) pi = i; fm_open_item(pi);
+          expect(notif_count == n0 + 1 && !strcmp(NTITLE(notif_count - 1), "Cannot open report 2026.pdf") && strstr(notif_msg[notif_count - 1], "No program can open") != 0, "double-clicking a pdf says so ('No program can open this kind of file yet') instead of doing nothing"); }
+        (void)wc; }
     printf("== the syslog command\n");
     {   char* o = fake_syslog; fake_syslog_len = 0;
         for (int i = 1; i <= 40; i++) {
             if (i == 11) fake_syslog_len += sprintf(o + fake_syslog_len, "[YCFS][72] unclean shutdown detected; freed 257 leaked block(s), re-marked 0\n");
             else         fake_syslog_len += sprintf(o + fake_syslog_len, "[NET][%d] line %d of the log\n", i, i);
         }
-        #define TLINE(i) (tlines[i])
         trow = 0; tcmd_fs("syslog");
         expect(trow == 25 && !strncmp(TLINE(0), "... 16 earlier line(s) not shown", 32), "'syslog' shows the NEWEST 24 lines of a 40 line log, with a note that 16 older ones are not shown");
         expect(!strcmp(TLINE(24), "[NET][40] line 40 of the log") && !strcmp(TLINE(1), "[NET][17] line 17 of the log"), "...ending at the last line written (40), starting at 17 (so it is the true tail)");

@@ -168,6 +168,9 @@ typedef struct process {
                                       * held forever. See process_kill(). */
     int              kill_pending;   /* a kill arrived while nointr > 0; carried out when it drops to 0 */
     struct process*  next;
+    /* appended at the END so nothing before it moves (the context-switch code uses offsets of the fields above) */
+    uint64_t         last_progress;  /* tick of this process's last SYS_TICKS call: the desktop makes one per frame, which
+                                      * is how the freeze detective (hangdump.h) knows it is alive; 0 = never called */
 } process_t;
 
 void       scheduler_init(void);

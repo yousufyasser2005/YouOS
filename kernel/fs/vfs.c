@@ -4,6 +4,8 @@
 
 static vfs_node_t* vfs_root = 0;
 static vfs_fd_t    fd_table[MAX_OPEN_FILES];
+/* How many of the system-wide (not per process) file descriptors are in use: for the freeze detective's report. */
+int vfs_open_count(void) { int n = 0; for (int i = 0; i < MAX_OPEN_FILES; i++) if (fd_table[i].used) n++; return n; }
 
 void vfs_init(void) {
     for (int i = 0; i < MAX_OPEN_FILES; i++) fd_table[i].used = 0;

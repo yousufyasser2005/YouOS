@@ -217,7 +217,7 @@ int main(void) {
       fmv_status(s, 100, 31, 0, -1, 0, 0); expect(!strcmp(s, "31 items"), "31 items");
       fmv_status(s, 100, 1, 0, -1, 0, 0); expect(!strcmp(s, "1 item"), "1 item (singular)");
       fmv_status(s, 100, 0, 0, -1, 0, 0); expect(!strcmp(s, "0 items"), "an empty folder");
-      fmv_status(s, 100, 31, 1, 20LL * 1024 * 1024, 0, 0); expect(!strcmp(s, "31 items   |   1 selected, 20.0 MB"), "a selected 20 MB file");
+      fmv_status(s, 100, 31, 1, 20000000LL, 0, 0); expect(!strcmp(s, "31 items   |   1 selected, 20.0 MB"), "a selected 20 MB file");
       fmv_status(s, 100, 31, 1, -1, 0, 0); expect(!strcmp(s, "31 items   |   1 selected"), "a selected folder has no size");
       fmv_status(s, 100, 31, 0, -1, 1, 76); expect(!strcmp(s, "31 items   |   indexing: 76 files"), "while the library index is still being built");
       fmv_status(s, 100, 5, 1, 0, 1, 3); expect(!strcmp(s, "5 items   |   1 selected, 0 B   |   indexing: 3 files"), "an empty file selected while indexing");

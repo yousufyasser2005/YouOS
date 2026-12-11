@@ -13,34 +13,53 @@ static int is(const char* got, const char* want) { return strcmp(got, want) == 0
 
 int main(void) {
     setbuf(stdout, 0);
-    printf("== sizes\n");
-    expect(is(SZ(0), "0 B"), "0 bytes reads 0 B");
-    expect(is(SZ(1), "1 B"), "1 byte reads 1 B");
-    expect(is(SZ(999), "999 B"), "999 bytes reads 999 B");
-    expect(is(SZ(1023), "1023 B"), "1023 bytes is still bytes");
-    expect(is(SZ(1024), "1.0 KB"), "1024 bytes is 1.0 KB");
-    expect(is(SZ(1536), "1.5 KB"), "1536 bytes is 1.5 KB");
-    expect(is(SZ(KB(100)), "100.0 KB"), "100 KB prints all three digits");
-    expect(is(SZ(MB(1) - 1), "1023.9 KB"), "one byte under 1 MB is 1023.9 KB (cut, never 1024.0 KB)");
-    expect(is(SZ(MB(1)), "1.0 MB"), "1 MB");
-    expect(is(SZ(MB(20)), "20.0 MB"), "20 MB reads 20.0 MB (the big.bin bug: it used to show a few KB)");
-    expect(is(SZ(MB(20) + 1), "20.0 MB"), "20 MB + 1 byte still 20.0 MB");
-    expect(is(SZ(MB(400)), "400.0 MB"), "400 MB (large.bin) reads 400.0 MB");
-    expect(is(SZ(MB(1023) + KB(1023)), "1023.9 MB"), "just under 1 GB is 1023.9 MB");
-    expect(is(SZ(GB(1)), "1.0 GB"), "1 GB");
-    expect(is(SZ(GB(1) + MB(512)), "1.5 GB"), "1.5 GB");
-    expect(is(SZ(4294967295ULL), "3.9 GB"), "4294967295 bytes (the 32-bit limit) is 3.9 GB, not a wrapped number");
-    expect(is(SZ(4294967296ULL), "4.0 GB"), "4 GiB reads 4.0 GB: sizes above 32 bits work");
-    expect(is(SZ(1ULL << 40), "1.0 TB"), "1 TB");
-    expect(is(SZ(~0ULL), "16777215.9 TB"), "the largest possible size does not overflow");
-    expect(is(SZ(MB(3) + KB(102)), "3.0 MB"), "3 MB + 102 KB is 3.0 MB (0.0996 MB is below a tenth)");
-    expect(is(SZ(MB(3) + KB(103)), "3.1 MB"), "3 MB + 103 KB is 3.1 MB (0.1006 MB reaches a tenth)");
-    expect(is(SZ(MB(3) + 104857ULL), "3.0 MB"), "the byte before a tenth boundary (0.1 MB = 104857.6 bytes) stays 3.0 MB");
-    expect(is(SZ(MB(3) + 104858ULL), "3.1 MB"), "the first byte past the tenth boundary reads 3.1 MB (sub-KB bytes count)");
-
-    /* every value over a wide set against an independent calculation with 128-bit integers */
-    {
-        unsigned long long seed = 88172645463325252ULL; int bad = 0, n = 0;
+    expect(!fmz_is_binary(), "the default is decimal units (like the host's file manager)");
+    printf("== sizes, decimal units (1 KB = 1000 bytes)\n");
+    fmz_set_binary(0);
+    expect(is(SZ(0), "0 B") && is(SZ(1), "1 B") && is(SZ(999), "999 B"), "0, 1 and 999 bytes");
+    expect(is(SZ(1000), "1.0 KB"), "1000 bytes is 1.0 KB");
+    expect(is(SZ(1024), "1.0 KB"), "1024 bytes is 1.0 KB (a thousand-based tenth: 1.024)");
+    expect(is(SZ(1500), "1.5 KB") && is(SZ(100000), "100.0 KB"), "1500 bytes is 1.5 KB, 100,000 is 100.0 KB");
+    expect(is(SZ(999999), "999.9 KB"), "999,999 bytes reads 999.9 KB (cut, never 1000.0 KB)");
+    expect(is(SZ(1000000), "1.0 MB"), "1,000,000 is 1.0 MB");
+    expect(is(SZ(20000000ULL), "20.0 MB"), "20,000,000 bytes reads 20.0 MB (your big.bin: matches what the host shows)");
+    expect(is(SZ(20000001ULL), "20.0 MB"), "one byte more is still 20.0 MB");
+    expect(is(SZ(400000000ULL), "400.0 MB"), "400,000,000 bytes (large.bin) reads 400.0 MB");
+    expect(is(SZ(20971520ULL), "20.9 MB"), "20,971,520 (exactly 20 MiB) reads 20.9 MB in decimal");
+    expect(is(SZ(999999999ULL), "999.9 MB"), "999,999,999 reads 999.9 MB");
+    expect(is(SZ(1000000000ULL), "1.0 GB") && is(SZ(1500000000ULL), "1.5 GB"), "1 GB and 1.5 GB");
+    expect(is(SZ(4294967295ULL), "4.2 GB") && is(SZ(4294967296ULL), "4.2 GB"), "the 32-bit limit and the byte after it read 4.2 GB: sizes above 32 bits work");
+    expect(is(SZ(1000000000000ULL), "1.0 TB"), "1 TB");
+    expect(is(SZ(~0ULL), "18446744.0 TB"), "the largest possible size does not overflow");
+    expect(is(SZ(3099999ULL), "3.0 MB") && is(SZ(3100000ULL), "3.1 MB"), "the tenth boundary is exact: 3,099,999 is 3.0 MB, 3,100,000 is 3.1 MB");
+    {   unsigned long long seed = 88172645463325252ULL; int bad = 0, n = 0;
+        for (int i = 0; i < 200000; i++) {
+            seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+            int bits = (int)(seed % 64ULL) + 1; unsigned long long v = (seed >> 3) & (bits >= 64 ? ~0ULL : ((1ULL << bits) - 1ULL));
+            if (v < 1000ULL) continue;
+            int u = 1; unsigned __int128 d = 1000;
+            while (u < 4 && v >= d * 1000) { d *= 1000; u++; }
+            unsigned long long whole = (unsigned long long)(v / d), tenth = (unsigned long long)(((unsigned __int128)v * 10 / d) % 10);
+            char want[32]; static const char* un[] = { "B", "KB", "MB", "GB", "TB" };
+            snprintf(want, sizeof want, "%llu.%llu %s", whole, tenth, un[u]);
+            fmz_size(v, buf); n++; if (strcmp(buf, want)) { if (bad++ < 3) printf("    got %s want %s for %llu\n", buf, want, v); }
+        }
+        expect(bad == 0 && n > 100000, "200000 random sizes all match an independent 128-bit calculation (decimal)");
+    }
+    printf("== sizes, binary units (1 KiB = 1024 bytes)\n");
+    fmz_set_binary(1);
+    expect(fmz_is_binary(), "the switch to binary works");
+    expect(is(SZ(0), "0 B") && is(SZ(1023), "1023 B"), "0 and 1023 bytes");
+    expect(is(SZ(1024), "1.0 KiB") && is(SZ(1536), "1.5 KiB") && is(SZ(KB(100)), "100.0 KiB"), "1024 is 1.0 KiB, 1536 is 1.5 KiB, 100 KiB");
+    expect(is(SZ(MB(1) - 1), "1023.9 KiB"), "one byte under 1 MiB is 1023.9 KiB (cut, never 1024.0 KiB)");
+    expect(is(SZ(MB(1)), "1.0 MiB") && is(SZ(MB(20)), "20.0 MiB") && is(SZ(MB(400)), "400.0 MiB"), "1, 20 and 400 MiB");
+    expect(is(SZ(20000000ULL), "19.0 MiB"), "the same 20,000,000 byte file reads 19.0 MiB in binary");
+    expect(is(SZ(400000000ULL), "381.4 MiB"), "and 400,000,000 bytes reads 381.4 MiB");
+    expect(is(SZ(MB(1023) + KB(1023)), "1023.9 MiB") && is(SZ(GB(1)), "1.0 GiB") && is(SZ(GB(1) + MB(512)), "1.5 GiB"), "just under 1 GiB, 1 GiB, 1.5 GiB");
+    expect(is(SZ(4294967295ULL), "3.9 GiB") && is(SZ(4294967296ULL), "4.0 GiB"), "4294967295 bytes is 3.9 GiB, 4 GiB is 4.0 GiB");
+    expect(is(SZ(1ULL << 40), "1.0 TiB") && is(SZ(~0ULL), "16777215.9 TiB"), "1 TiB and the largest size");
+    expect(is(SZ(MB(3) + 104857ULL), "3.0 MiB") && is(SZ(MB(3) + 104858ULL), "3.1 MiB"), "the tenth boundary is exact (0.1 MiB = 104857.6 bytes)");
+    {   unsigned long long seed = 88172645463325252ULL; int bad = 0, n = 0;
         for (int i = 0; i < 200000; i++) {
             seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
             int bits = (int)(seed % 64ULL) + 1; unsigned long long v = (seed >> 3) & (bits >= 64 ? ~0ULL : ((1ULL << bits) - 1ULL));
@@ -48,18 +67,20 @@ int main(void) {
             int u = 0; while (u < 4 && v >= ((unsigned __int128)1 << (10 * (u + 1)))) u++;
             unsigned __int128 d = (unsigned __int128)1 << (10 * u);
             unsigned long long whole = (unsigned long long)(v / d), tenth = (unsigned long long)(((unsigned __int128)v * 10 / d) % 10);
-            char want[32]; static const char* un[] = { "B", "KB", "MB", "GB", "TB" };
+            char want[32]; static const char* un[] = { "B", "KiB", "MiB", "GiB", "TiB" };
             snprintf(want, sizeof want, "%llu.%llu %s", whole, tenth, un[u]);
             fmz_size(v, buf); n++; if (strcmp(buf, want)) { if (bad++ < 3) printf("    got %s want %s for %llu\n", buf, want, v); }
         }
-        expect(bad == 0 && n > 100000, "200000 random sizes all match an independent 128-bit calculation");
+        expect(bad == 0 && n > 100000, "200000 random sizes all match an independent 128-bit calculation (binary)");
     }
+    fmz_set_binary(0);                                       /* the rest of the file runs in the default mode */
+    expect(is(SZ(20000000ULL), "20.0 MB") && !fmz_is_binary(), "switching back to decimal works");
 
     printf("== size column (folder vs file)\n");
     fmz_entry_size(0, 1, buf); expect(is(buf, "dir"), "a folder reads dir");
     fmz_entry_size(123456, 1, buf); expect(is(buf, "dir"), "a folder reads dir whatever size it holds");
     fmz_entry_size(0, 0, buf); expect(is(buf, "0 B"), "an EMPTY FILE reads 0 B, not dir (the old code called every size-0 entry dir)");
-    fmz_entry_size(MB(20), 0, buf); expect(is(buf, "20.0 MB"), "a file shows its size");
+    fmz_entry_size(20000000ULL, 0, buf); expect(is(buf, "20.0 MB"), "a file shows its size");
 
     printf("== exact size\n");
     fmz_size_exact(0, buf); expect(is(buf, "0 bytes"), "0 bytes");

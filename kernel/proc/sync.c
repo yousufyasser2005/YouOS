@@ -89,6 +89,11 @@ void sync_process_died(uint32_t pid) {
 }
 
 void storage_lock_init(void) { kmutex_init(&storage_lock_m); }
+/* For the freeze detective: who holds the storage lock, how deep, how many wait, and the address processes sleep on. */
+void storage_lock_info(uint32_t* owner, uint32_t* depth, uint32_t* waiters, uint64_t* chan) {
+    *owner = (uint32_t)storage_lock_m.owner; *depth = (uint32_t)storage_lock_m.depth;
+    *waiters = (uint32_t)storage_lock_m.waiters; *chan = (uint64_t)&storage_lock_m;
+}
 void storage_lock(void)      { kmutex_lock(&storage_lock_m); }
 void storage_unlock(void)    { kmutex_unlock(&storage_lock_m); }
 int  storage_busy_by_other(void) { return kmutex_held_by_other(&storage_lock_m); }

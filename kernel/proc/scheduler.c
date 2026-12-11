@@ -4,6 +4,9 @@
 #include <kernel/pmm.h>
 #include <kernel/vga.h>
 #include <kernel/vmm.h>
+#include <kernel/hangdump.h>
+#include <kernel/vfs.h>
+#include <kernel/pmm.h>
 
 extern void switch_context(uint64_t* old_rsp_ptr, uint64_t new_rsp);
 extern void process_trampoline(void);
@@ -283,6 +286,52 @@ void process_yield(void) {
     __asm__ volatile ("sti");
 }
 
+/* ---- the freeze detective (the rules and the text live in hangdump.h and are tested on the host) ---- */
+extern void storage_lock_info(uint32_t* owner, uint32_t* depth, uint32_t* waiters, uint64_t* chan);
+extern int  vfs_open_count(void);
+extern void vga_serial_write(const char*, size_t);
+static HdState hd_state;
+static HdProc  hd_snap[HD_MAX_PROCS];
+static char    hd_buf[HD_BUF];
+
+/* Called from SYS_TICKS: "this process just finished another round of its main loop". */
+void sched_note_progress(void) { if (current_process) current_process->last_progress = total_ticks; }
+
+static int hd_is_desktop(const process_t* p) {
+    const char* w = "desktop"; int i = 0;
+    while (w[i] && p->name[i] == w[i]) i++;
+    return w[i] == 0 && p->name[i] == 0;
+}
+static void hang_watch(void) {
+    process_t* d = 0; process_t* p = process_list;
+    if (!p) return;
+    do { if (p->state != PROCESS_DEAD && hd_is_desktop(p)) { d = p; break; } p = p->next; } while (p != process_list);
+    if (!d) { hd_state.active = 0; return; }
+    uint64_t prev_start = hd_state.started_at;
+    int ev = hd_step(&hd_state, total_ticks, d->last_progress);
+    if (ev == HD_NONE) return;
+    HdLock lk; storage_lock_info(&lk.owner_pid, &lk.depth, &lk.waiters, &lk.chan);
+    int len = 0;
+    if (ev == HD_START) {
+        int n = 0; p = process_list;
+        do {
+            if (n < HD_MAX_PROCS) {
+                HdProc* o = &hd_snap[n++]; int k = 0;
+                o->pid = p->pid; o->state = (int)p->state; o->waiting_for_pid = p->waiting_for_pid;
+                o->wait_chan = (uint64_t)p->wait_chan; o->wake_tick = p->wake_tick; o->cpu_ticks = p->ticks;
+                while (p->name[k] && k < 31) { o->name[k] = p->name[k]; k++; } o->name[k] = 0;
+            }
+            p = p->next;
+        } while (p != process_list);
+        len = hd_format(hd_buf, HD_BUF, total_ticks, d->last_progress, hd_snap, n, d->pid, &lk, vfs_open_count(), MAX_OPEN_FILES, pmm_get_stats().free_pages);
+    } else if (ev == HD_REMIND) {
+        len = hd_format_remind(hd_buf, HD_BUF, total_ticks, d->last_progress, &lk);
+    } else {                                   /* HD_RECOVER: it started stalling after prev_start, and has just made progress again */
+        len = hd_format_recover(hd_buf, HD_BUF, d->last_progress - prev_start);
+    }
+    if (len > 0) vga_serial_write(hd_buf, (size_t)len);
+}
+
 void scheduler_tick(void) {
     total_ticks++;
     if (!process_list) return;
@@ -299,6 +348,8 @@ void scheduler_tick(void) {
         }
         p = p->next;
     } while (p != process_list);
+
+    if ((total_ticks % HD_CHECK_EVERY) == 0) hang_watch();      /* the freeze detective: a report on the serial line if the desktop stalls */
 
     /* Preempt current process if its timeslice expired */
     if (current_process->timeslice > 0)

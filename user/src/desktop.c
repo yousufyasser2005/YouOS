@@ -831,7 +831,9 @@ static int u32_append_dec(char*buf,int bi,unsigned int v){
     while(ti>0)buf[bi++]=tmp[--ti];
     return bi;
 }
+static unsigned tprint_total=0;                       /* how many lines were ever printed (the terminal only keeps 32) */
 static void tprint(const char*s){
+    tprint_total++;
     if(trow>=32){for(int i=0;i<31;i++){int j=0;while(tlines[i+1][j]){tlines[i][j]=tlines[i+1][j];j++;}tlines[i][j]=0;}trow=31;ts_scrolled(&tsel,1);}
     int j=0;while(*s&&j<127)tlines[trow][j++]=*s++;tlines[trow][j]=0;trow++;
 }
@@ -964,9 +966,31 @@ static void tc_syslog(const char*filter){
         }
     }
 }
+/* File-size units: decimal (KB = 1000, the default, like the host) or binary (KiB = 1024). Remembered in a tiny file of
+ * its own so the settings blob keeps its format. */
+#define UNITS_PATH "/ycfs/yos.units"
+static void units_set(int binary,int save){
+    fmz_set_binary(binary);
+    if(save){const char*p=UNITS_PATH;char v=binary?'b':'d';sys_save_file((u64)p,(u64)&v,1);}
+}
+static void units_load(void){
+    u64 fd=sys_open(UNITS_PATH,0);
+    if((s64)fd<0)return;
+    char v=0;u64 n=sys_fread(fd,&v,1);sys_close(fd);
+    if(n==1)fmz_set_binary(v=='b');
+}
 static int tcmd_fs(const char*cmd){
     char ln[128];int p;
     if(tc_word(cmd,"syslog")){tc_syslog(tc_arg(cmd));return 1;}
+    if(tc_word(cmd,"units")){
+        const char*a=tc_arg(cmd);
+        if(tc_ieq(a,"bin",3)&&(a[3]==0||a[3]==' '))units_set(1,1);
+        else if(tc_ieq(a,"dec",3)&&(a[3]==0||a[3]==' '))units_set(0,1);
+        else if(*a){tprint("usage: units [dec|bin]");return 1;}
+        tprint(fmz_is_binary()?"file sizes: binary (1 KiB = 1024 bytes, written KiB / MiB / GiB)":"file sizes: decimal (1 KB = 1000 bytes, written KB / MB / GB)");
+        if(!*a)tprint("change with: units dec   or   units bin");
+        return 1;
+    }
     if(tc_word(cmd,"fsseq")){
         p=fmz_put_str(ln,0,"file system change counter: ");p=fmz_put_u64(ln,p,sys_fsseq());ln[p]=0;tprint(ln);return 1;
     }
@@ -1056,7 +1080,7 @@ static void tcmd(const char*cmd){
     for(int k=0;mm[k]||cmd[k];k++)  if(mm[k]!=cmd[k])  {mmm=0;break;}
     for(int k=0;ii[k]||cmd[k];k++)  if(ii[k]!=cmd[k])  {mii=0;break;}
     for(int k=0;pc[k]||cmd[k];k++)  if(pc[k]!=cmd[k])  {mpc=0;break;}
-    if(mh)tprint("Commands: help date fsseq lsl lib seektest schedtest clear about ls shutdown reboot shell yourun ipc crashlog syslog mousedbg wavdbg restartlog spawntest iotest newterm killtest meminfo ipcinfo proccount");
+    if(mh)tprint("Commands: help date fsseq lsl lib units seektest schedtest clear about ls shutdown reboot shell yourun ipc crashlog syslog mousedbg wavdbg restartlog spawntest iotest newterm killtest meminfo ipcinfo proccount");
     else if(mc){trow=0;for(int r=0;r<32;r++)tlines[r][0]=0;ts_clear(&tsel);}
     else if(ma){tprint("YouOS v0.3");tprint("x86_64|FAT16|ELF|WM");}
     else if(ml)tprint("hello cat shell fbtest desktop mpy");
@@ -1915,6 +1939,7 @@ static void wav_debug_print(void){
     i=u32_append_dec(l,i,wav_samples_total);
     l[i]=0;tprint(l);
 }
+static int media_ok=0;                                /* a media loader sets this when it really opened its file */
 static void play_wav_file(const char*path, const char*shortname){
     tprint("WAV: play_wav_file called");
     if(wav_playing){tprint("WAV: already playing, ignored");return;}
@@ -2011,7 +2036,7 @@ static void play_wav_file(const char*path, const char*shortname){
     if(sys_play_stream(wav_full_buf,read_so_far,sample_rate,(u32)channels)!=0){
         tprint("WAV: sys_play_stream failed");
         wav_playing=0;
-    }
+    } else media_ok=1;
 }
 /* Whole-file amplitude/nonzero scan — separate from the streaming
  * playback path, reads the file independently start-to-finish to
@@ -3230,15 +3255,7 @@ static char xfer_name[40];
 
 static int fmt_u64(char*o,u64 v){char t[24];int n=0;if(!v)t[n++]='0';while(v){t[n++]=(char)('0'+(int)(v%10));v/=10;}int k=0;while(n)o[k++]=t[--n];o[k]=0;return k;}
 /* "512 B", "48.0 KB", "20.0 MB", "1.2 GB" */
-static void fmt_bytes(char*o,u64 b){
-    u64 whole,tenth,div;const char*u;
-    if(b<1024){int k=fmt_u64(o,b);o[k++]=' ';o[k++]='B';o[k]=0;return;}
-    if(b<1024ULL*1024){div=1024ULL;u="KB";}
-    else if(b<1024ULL*1024*1024){div=1024ULL*1024;u="MB";}
-    else{div=1024ULL*1024*1024;u="GB";}
-    whole=b/div;tenth=(b%div)*10/div;
-    int k=fmt_u64(o,whole);o[k++]='.';o[k++]=(char)('0'+(int)tenth);o[k++]=' ';o[k++]=u[0];o[k++]=u[1];o[k]=0;
-}
+static void fmt_bytes(char*o,u64 b){fmz_size(b,o);}      /* the transfer window uses the same size text (and unit choice) as the File Manager */
 static void xfer_refresh_filemanagers(void){
     int sv=fm_current;
     for(int k=0;k<win_count;k++)if(wins[k].id==WIN_FILES&&wins[k].visible){fm_current=k;fm_load();}
@@ -3648,6 +3665,7 @@ static void open_imgview(const char*path, const char*shortname){
     }
     int j=0;while(shortname[j]&&j<39){wins[media_win].title[j]=shortname[j];j++;}
     wins[media_win].title[j]=0;
+    media_ok=1;
 }
 
 static void draw_imgview_content(int wi){
@@ -3753,6 +3771,7 @@ static void open_videoplayer(const char*path, const char*shortname){
     }
     int j=0;while(shortname[j]&&j<39){wins[media_win].title[j]=shortname[j];j++;}
     wins[media_win].title[j]=0;
+    media_ok=1;
 
     vid_start_tick=sys_ticks();
     vid_last_decoded_frame=0xFFFFFFFFu; /* force first-frame decode below */
@@ -3874,18 +3893,28 @@ static void draw_mediaplayer_content(int wi){
 /* Single entry point for all media types — File Manager calls this
  * once instead of branching on extension itself and calling three+
  * different functions; the extension check lives here now. */
+/* Opens a picture, a sound or a video. Matching ignores case (PHOTO.JPG opens like photo.jpg, as the File Manager's own
+ * icons assume). Every attempt is timed and written to the serial log; when nothing opened, a notification says why --
+ * the loaders' own messages go to the built-in terminal, which may not even be open, so a failure used to be silent. */
 static void open_media_player(const char*path, const char*shortname){
-    int nl=slen(shortname);
-    int is_wav=(nl>4&&shortname[nl-4]=='.'&&shortname[nl-3]=='w'&&shortname[nl-2]=='a'&&shortname[nl-1]=='v');
-    int is_png=(nl>4&&shortname[nl-4]=='.'&&shortname[nl-3]=='p'&&shortname[nl-2]=='n'&&shortname[nl-1]=='g');
-    int is_jpeg=(nl>4&&shortname[nl-4]=='.'&&shortname[nl-3]=='j'&&shortname[nl-2]=='p'&&shortname[nl-1]=='g')
-              ||(nl>5&&shortname[nl-5]=='.'&&shortname[nl-4]=='j'&&shortname[nl-3]=='p'&&shortname[nl-2]=='e'&&shortname[nl-1]=='g');
-    int is_ymjp=(nl>5&&shortname[nl-5]=='.'&&shortname[nl-4]=='y'&&shortname[nl-3]=='m'&&shortname[nl-2]=='j'&&shortname[nl-1]=='p');
-
+    char ext[LIB_EXT_MAX+1];lib_extension(shortname,ext);
+    int is_wav=fmv_pstreq(ext,"wav"),is_png=fmv_pstreq(ext,"png"),is_jpeg=fmv_pstreq(ext,"jpg")||fmv_pstreq(ext,"jpeg"),is_ymjp=fmv_pstreq(ext,"ymjp");
+    unsigned tp0=tprint_total;u64 t0=sys_ticks();media_ok=0;
     if(is_wav) play_wav_file(path,shortname);
     else if(is_png||is_jpeg) open_imgview(path,shortname);
     else if(is_ymjp) open_videoplayer(path,shortname);
-    else tprint("MEDIA: unrecognized file type");
+    else tprint("unrecognized file type");
+    u64 ms=(sys_ticks()-t0)*10;                          /* 100 ticks per second */
+    char why[128];why[0]=0;
+    if(!media_ok){                                       /* the last thing the loader said is the reason */
+        const char*r=tprint_total>tp0&&trow>0?tlines[trow-1]:"nothing opened";
+        int k=0;while(r[k]&&k<120){why[k]=r[k];k++;}why[k]=0;
+    }
+    char ln[200];int p=fmz_put_str(ln,0,"[media] ");p=fmz_put_str(ln,p,shortname);
+    p=fmz_put_str(ln,p,media_ok?": opened in ":": FAILED (");
+    if(!media_ok){p=fmz_put_str(ln,p,why);p=fmz_put_str(ln,p,") after ");}
+    p=fmz_put_u64(ln,p,ms);p=fmz_put_str(ln,p," ms\n");ln[p]=0;sys_dbglog(ln,(u64)p);
+    if(!media_ok){char t[40];int q=fmz_put_str(t,0,"Cannot open ");int k=0;while(shortname[k]&&q<39)t[q++]=shortname[k++];t[q]=0;notif_add(t,why);}
 }
 
 /* ═══ MAIN ══════════════════════════════════════════════════════ */
@@ -5062,6 +5091,7 @@ static void fm_open_item(int i){
     char full[220];fm_entry_full(i,full,(int)sizeof full);
     if(fm_is_text_name(n))open_notepad_p(n,full);
     else if(fm_is_media_name(n))open_media_player(full,n);
+    else{char t[40];int q=fmz_put_str(t,0,"Cannot open ");int k=0;while(n[k]&&q<39)t[q++]=n[k++];t[q]=0;notif_add(t,"No program can open this kind of file yet.");}
 }
 /* "Open file location": go to the folder the entry lives in, with the file selected. */
 static void fm_open_location(int i){
@@ -5825,6 +5855,7 @@ int main(void){
     hmac_sha256_self_test();pbkdf2_self_test();auth_self_test();
     draw_loading_splash(90);
     cfg_load();
+    units_load();
     draw_loading_splash(200);
     if(!auth_exists(AUTH_PATH)){acct_setup_run(1);}
     if(auth_exists(AUTH_PATH)){lock_screen_run(LOCK_MODE_BOOT);}

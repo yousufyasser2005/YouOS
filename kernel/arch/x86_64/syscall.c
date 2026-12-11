@@ -700,6 +700,8 @@ static uint64_t sys_ticks(uint64_t a1,uint64_t a2,uint64_t a3,
                            uint64_t a4,uint64_t a5) {
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
     extern uint64_t scheduler_get_ticks(void);
+    extern void sched_note_progress(void);
+    sched_note_progress();                       /* the freeze detective: this process is alive and finishing frames */
     return scheduler_get_ticks();
 }
 static uint64_t sys_mouseread(uint64_t buf, uint64_t a2, uint64_t a3,
