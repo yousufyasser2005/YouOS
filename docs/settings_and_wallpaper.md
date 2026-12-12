@@ -56,6 +56,9 @@ Memory: the desktop process grew by about 15.8 MB of BSS (file buffer 6 MiB + de
 store); the kernel allocates and zeroes all of it at spawn. A larger cap would cost more; a 4K picture needs downscaling
 while decoding (not implemented).
 
+BMP files are read through a 1 MiB buffer (about 4 read calls for a 2 MB picture); PNG and JPEG are read whole.
+Notification text that does not fit one line wraps onto a second line (`textwrap.h`; toast 30 columns, panel card 34).
+
 Decoder changes behind it: `png_decode_ex` / `jpeg_decode_ex` take the size limits from the caller (the old
 `png_decode` / `jpeg_decode` keep 1024 x 768 for the viewer and video, so their buffers stay safe). The PNG decoder no
 longer keeps two row buffers on the 64 KB user stack; it un-filters in place.

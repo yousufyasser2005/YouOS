@@ -71,6 +71,9 @@ ASAN_OPTIONS=detect_leaks=0 "$W/imgdec_test" "$ROOT/tests/host/data" > "$W/imgde
 gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/cfgstore_test" tests/host/cfgstore_test.c || { echo "cfgstore test build failed"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 "$W/cfgstore_test" > "$W/cfgstore.out" 2>&1; rc=$?; grep -c '^  ok' "$W/cfgstore.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "versioned settings store (key=value text, unknown keys kept, tolerant reader, migration from the old yos.cfg blob)" || { grep -E "FAIL|ERROR|runtime" "$W/cfgstore.out" | head; bad "versioned settings store"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/textwrap_test" tests/host/textwrap_test.c || { echo "textwrap test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/textwrap_test" > "$W/textwrap.out" 2>&1; rc=$?; grep -c '^  ok' "$W/textwrap.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "notification word wrap (examples, exact fits, truncation, 4000 random texts)" || { grep -E "FAIL|ERROR|runtime" "$W/textwrap.out" | head; bad "notification word wrap"; }
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libclass_test" tests/host/libclass_test.c || { echo "libclass test build failed"; exit 1; }
 "$W/libclass_test" > "$W/lc.out" 2>&1; rc=$?; grep -c '^  ok' "$W/lc.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "library classification (every extension of Pictures, Music, Videos, Documents, Archives, Code)" || { grep -E "FAIL|ERROR|runtime|missing|not in spec" "$W/lc.out" | head; bad "library classification"; }

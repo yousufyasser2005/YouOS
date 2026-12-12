@@ -19,6 +19,7 @@ typedef signed long    s64;
 #include "notiflist.h"          /* notification centre: which card is under the pointer, Copy / Copy All text (host-tested) */
 #include "cliphist.h"           /* clipboard history: the store, previews and the panel's keys / geometry (host-tested) */
 #include "fmtsize.h"            /* sizes and dates as text: 20 MB reads "20.0 MB" (host-tested) */
+#include "textwrap.h"           /* word wrap for notification text (host-tested) */
 #include "cfgstore.h"           /* versioned key=value settings store (host-tested) */
 #include "libindex.h"           /* library index (Pictures, Music, Videos ...), sorting and search (host-tested) */
 static u64 FB_W,FB_H;
@@ -2176,7 +2177,27 @@ static const char* wall_too_large(void){
     p=fmz_put_str(wall_why,p," x ");p=fmz_put_u64(wall_why,p,WALL_MAX_H);p=fmz_put_str(wall_why,p," pixels");wall_why[p]=0;
     return wall_why;
 }
-/* 24-bit uncompressed BMP, streamed row by row into buf[]. Closes fd. Returns 0 or the reason. */
+/* Buffered reader for the BMP pixel data: pulls WALL_RD_CHUNK bytes per read call into wall_file (idle while a BMP is
+ * decoded) instead of one tiny read per row. A short read is fine; 0 bytes means the file ended. */
+#define WALL_RD_CHUNK (1<<20)
+typedef struct{u64 fd;u32 pos,len;}WallRd;
+static int wall_rd_fill(WallRd*r){
+    s64 k=sys_fread(r->fd,wall_file,(u64)WALL_RD_CHUNK);
+    r->pos=0;
+    if(k<=0){r->len=0;return 0;}
+    r->len=(u32)k;return 1;
+}
+static int wall_rd_get(WallRd*r,u8*dst,u32 n){          /* 1 = got all n bytes, 0 = file ended first */
+    u32 got=0;
+    while(got<n){
+        if(r->pos>=r->len&&!wall_rd_fill(r))return 0;
+        u32 take=r->len-r->pos;if(take>n-got)take=n-got;
+        for(u32 k=0;k<take;k++)dst[got+k]=wall_file[r->pos+k];
+        r->pos+=take;got+=take;
+    }
+    return 1;
+}
+/* 24-bit uncompressed BMP, streamed into buf[]. Closes fd. Returns 0 or the reason. */
 static const char* wall_read_bmp(u64 fd,const u8*hdr,int*ow,int*oh){
     u32 pix_off  =(u32)hdr[10]|((u32)hdr[11]<<8)|((u32)hdr[12]<<16)|((u32)hdr[13]<<24);
     int width    =(int)((u32)hdr[18]|((u32)hdr[19]<<8)|((u32)hdr[20]<<16)|((u32)hdr[21]<<24));
@@ -2187,24 +2208,19 @@ static const char* wall_read_bmp(u64 fd,const u8*hdr,int*ow,int*oh){
     if(width<=0||height<=0){sys_close(fd);return "top-down or empty BMP is not supported";}
     if(width>WALL_MAX_W||height>WALL_MAX_H){sys_close(fd);return wall_too_large();}
     if(pix_off<54||pix_off>(1u<<20)){sys_close(fd);return "BMP header looks damaged";}
-    u64 skip=pix_off-54;
+    WallRd rd;rd.fd=fd;rd.pos=rd.len=0;
     u8 skipbuf[64];
-    while(skip>0){
-        u64 chunk=skip>64?64:skip;
-        if(sys_fread(fd,skipbuf,chunk)!=(s64)chunk){sys_close(fd);return "BMP is cut short";}
+    for(u32 skip=pix_off-54;skip>0;){
+        u32 chunk=skip>64?64:skip;
+        if(!wall_rd_get(&rd,skipbuf,chunk)){sys_close(fd);return "BMP is cut short";}
         skip-=chunk;
     }
     int row_bytes=width*3;
     int pad=(4-(row_bytes%4))%4;
     static u8 rowbuf[MAX_FB_W*3];
     for(int row=0;row<height;row++){
-        u64 got=0;
-        while(got<(u64)row_bytes){
-            s64 r=sys_fread(fd,rowbuf+got,row_bytes-got);
-            if(r<=0){sys_close(fd);return "BMP is cut short";}
-            got+=(u64)r;
-        }
-        if(pad){u8 padbuf[4];sys_fread(fd,padbuf,pad);}
+        if(!wall_rd_get(&rd,rowbuf,(u32)row_bytes)){sys_close(fd);return "BMP is cut short";}
+        if(pad){u8 padbuf[4];wall_rd_get(&rd,padbuf,(u32)pad);}   /* a missing pad after the very last row is tolerated */
         int sy=height-1-row;   /* BMP rows are stored bottom-up */
         for(int x=0;x<width;x++){
             u8 b=rowbuf[x*3+0],g=rowbuf[x*3+1],r=rowbuf[x*3+2];
@@ -2768,7 +2784,10 @@ static void draw_notif_popup(void){
     outline_round(x,y,NOTIF_POPUP_W,NOTIF_POPUP_H,14,cfg_accent);
     draw_bell_glyph(x+26,y+28,cfg_accent);
     text_bold(x+50,y+14,notif_title[idx],TEXT,PANEL_BG);
-    text(x+50,y+34,notif_msg[idx],DIM,PANEL_BG);
+    {   /* 30 columns fit between the bell and the close button; two lines fit the toast */
+        TwOut tw;tw_wrap(&tw,notif_msg[idx],30,2);
+        for(int li=0;li<tw.n;li++)text(x+50,y+34+li*16,tw.line[li],DIM,PANEL_BG);
+    }
     int cbx=x+NOTIF_POPUP_W-24,cby=y+8;
     int hovc=in_box(mouse_x,mouse_y,cbx,cby,16,16);
     rect_round(cbx,cby,16,16,6,hovc?0x21262D:PANEL_BG);
@@ -2807,8 +2826,12 @@ static void draw_notif_center(void){
             text(x+16,ry+4,numbuf,DIM,hovrow?0x21262D:0x161B22);
         }
         draw_bell_glyph(x+34,ry+28,cfg_accent);
-        text_bold(x+56,ry+10,notif_title[idx],TEXT,hovrow?0x21262D:0x161B22);
-        text(x+56,ry+30,notif_msg[idx],DIM,hovrow?0x21262D:0x161B22);
+        {   /* 34 columns fit between the bell and the remove button; a two-line message uses a tighter layout */
+            TwOut tw;tw_wrap(&tw,notif_msg[idx],34,2);
+            u32 cbg=hovrow?0x21262D:0x161B22;int two=tw.n>1;
+            text_bold(x+56,ry+(two?5:10),notif_title[idx],TEXT,cbg);
+            for(int li=0;li<tw.n;li++)text(x+56,ry+(two?22:30)+li*16,tw.line[li],DIM,cbg);
+        }
         int rbx=x+NC_W-44,rby=ry+(NC_ROW_H-8)/2-8;
         int hovr=in_box(mouse_x,mouse_y,rbx,rby,16,16);
         rect_round(rbx,rby,16,16,6,hovr?0x3A1212:(hovrow?0x21262D:0x161B22));
