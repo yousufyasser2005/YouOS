@@ -414,7 +414,7 @@ static inline void fmv_status(char* out, int cap, int count, int nsel, long long
 }
 
 /* ---------------------------------------------------------------- right-click menu */
-enum { FMX_OPEN = 1, FMX_OPENLOC, FMX_NEWFOLDER, FMX_COPY, FMX_CUT, FMX_PASTE, FMX_RENAME, FMX_DELETE, FMX_PROPS, FMX_SEP = 99 };
+enum { FMX_OPEN = 1, FMX_OPENLOC, FMX_NEWFOLDER, FMX_COPY, FMX_CUT, FMX_PASTE, FMX_RENAME, FMX_DELETE, FMX_PROPS, FMX_WALLPAPER, FMX_SEP = 99 };
 typedef struct { int id, enabled; } FmMenuItem;
 #define FMV_MENU_MAX 12
 #define FMV_MENU_W 184
@@ -424,7 +424,7 @@ static inline const char* fmv_menu_label(int id) {
     switch (id) {
         case FMX_OPEN: return "Open"; case FMX_OPENLOC: return "Open file location"; case FMX_NEWFOLDER: return "New Folder";
         case FMX_COPY: return "Copy"; case FMX_CUT: return "Cut"; case FMX_PASTE: return "Paste"; case FMX_RENAME: return "Rename";
-        case FMX_DELETE: return "Delete"; case FMX_PROPS: return "Properties"; default: return "";
+        case FMX_DELETE: return "Delete"; case FMX_PROPS: return "Properties"; case FMX_WALLPAPER: return "Set as wallpaper"; default: return "";
     }
 }
 /* The entries for the current situation. In library / search results there is no folder to create things in or paste
@@ -443,6 +443,14 @@ static inline int fmv_menu_build(FmMenuItem* m, int result_mode, int has_sel, in
     m[n].id = FMX_SEP; m[n].enabled = 0; n++;
     m[n].id = FMX_PROPS; m[n].enabled = has_sel; n++;
     return n;
+}
+/* Same, plus "Set as wallpaper" right under "Open" when the selected item is a picture (BMP / PNG / JPEG). */
+static inline int fmv_menu_build_ex(FmMenuItem* m, int result_mode, int has_sel, int has_clip, int sel_is_image) {
+    int n = fmv_menu_build(m, result_mode, has_sel, has_clip);
+    if (!(has_sel && sel_is_image)) return n;
+    for (int i = n; i > 1; i--) m[i] = m[i - 1];
+    m[1].id = FMX_WALLPAPER; m[1].enabled = 1;
+    return n + 1;
 }
 static inline int fmv_menu_h(const FmMenuItem* m, int n) { int h = 2; for (int i = 0; i < n; i++) h += m[i].id == FMX_SEP ? FMV_MENU_SEP_H : FMV_MENU_ITEM_H; return h; }
 /* y offset of entry i inside the menu */

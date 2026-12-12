@@ -232,6 +232,13 @@ int main(void) {
       mn = fmv_menu_build(m, 1, 1, 1);
       expect(mn == 10 && m[1].id == FMX_OPENLOC && m[1].enabled && !m[5].enabled && m[5].id == FMX_PASTE, "library / search results: 'Open file location' replaces New Folder, and Paste is off even with something copied");
       { int has_new = 0; for (int i = 0; i < mn; i++) if (m[i].id == FMX_NEWFOLDER) has_new = 1; expect(!has_new, "no New Folder in a library"); }
+      { FmMenuItem b[FMV_MENU_MAX], e[FMV_MENU_MAX]; int bn = fmv_menu_build(b, 0, 1, 1), en = fmv_menu_build_ex(e, 0, 1, 1, 1);
+        expect(en == bn + 1 && en <= FMV_MENU_MAX && e[0].id == FMX_OPEN && e[1].id == FMX_WALLPAPER && e[1].enabled && e[2].id == FMX_NEWFOLDER, "a selected picture: 'Set as wallpaper' sits right under Open, before New Folder, and the menu still fits FMV_MENU_MAX");
+        int same = 1; for (int i = 1; i < bn; i++) if (e[i + 1].id != b[i].id || e[i + 1].enabled != b[i].enabled) same = 0; expect(same && e[0].enabled == b[0].enabled, "everything else keeps its order and its enabled state");
+        expect(fmv_menu_build_ex(e, 0, 1, 1, 0) == bn, "a selected non-picture: the normal menu");
+        expect(fmv_menu_build_ex(e, 0, 0, 0, 1) == bn && e[1].id != FMX_WALLPAPER, "nothing selected: the normal menu, even if the picture flag is set");
+        en = fmv_menu_build_ex(e, 1, 1, 0, 1); expect(en == 11 && e[1].id == FMX_WALLPAPER && e[2].id == FMX_OPENLOC, "in library / search results a picture also gets it (before 'Open file location')");
+        expect(!strcmp(fmv_menu_label(FMX_WALLPAPER), "Set as wallpaper") && FMX_WALLPAPER != FMX_SEP, "its label"); }
       mn = fmv_menu_build(m, 0, 1, 1);
       expect(fmv_menu_h(m, mn) == 8 * 24 + 2 * 8 + 2, "menu height: 8 items of 24, 2 separators of 8, 2 border");
       expect(fmv_menu_y(m, 0) == 1 && fmv_menu_y(m, 2) == 1 + 48 && fmv_menu_y(m, 3) == 1 + 48 + 8, "entry offsets");

@@ -47,6 +47,9 @@
  * below is bounds-checked regardless, so any shortfall fails cleanly
  * with JPEG_ERR_NOMEM rather than overrunning the buffer. */
 #define JPEG_SCRATCH_BYTES (9 * JPEG_MAX_W * JPEG_MAX_H / 2 + 4096)
+/* Scratch needed by jpeg_decode_ex for images up to W x H: planes are
+ * allocated in whole 16x16 MCUs, so round both sides up (1080 -> 1088). */
+#define JPEG_SCRATCH_FOR(W, H) (9u * (((W) + 15u) & ~15u) * (((H) + 15u) & ~15u) / 2u + 4096u)
 
 typedef struct {
     u32 width, height;
@@ -105,6 +108,7 @@ typedef struct {
     u32 pos;
 
     u32 width, height;
+    u32 lim_w, lim_h;           /* caller's size limits */
     int ncomp;
     jpeg__comp_t comp[JPEG__MAXCOMP];
     int max_h, max_v;
@@ -354,7 +358,7 @@ static int jpeg__read_sof0(jpeg__ctx_t* c, int seglen) {
     int h = jpeg__u16(c);
     int w = jpeg__u16(c);
     if (h < 0 || w < 0) return JPEG_ERR_TRUNCATED;
-    if (w > JPEG_MAX_W || h > JPEG_MAX_H || w == 0 || h == 0) return JPEG_ERR_TOO_LARGE;
+    if (w == 0 || h == 0 || (u32)w > c->lim_w || (u32)h > c->lim_h) return JPEG_ERR_TOO_LARGE;
     c->height = (u32)h; c->width = (u32)w;
     int nc = jpeg__byte(c);
     if (nc != 1 && nc != 3) return JPEG_ERR_BAD_COMPONENTS;
@@ -604,14 +608,16 @@ static void jpeg__ycbcr_to_rgb(int Y, int Cb, int Cr, u8* out) {
  * component planes and upsampling intermediates; the caller reclaims
  * it in bulk (no per-allocation free()).
  */
-static jpeg_info_t jpeg_decode(const u8* data, u32 len, u8* out_rgba,
-                                u8* scratch, u32 scratch_cap) {
+static jpeg_info_t jpeg_decode_ex(const u8* data, u32 len, u8* out_rgba,
+                                u8* scratch, u32 scratch_cap,
+                                u32 max_w, u32 max_h) {
     jpeg_info_t info; info.width = 0; info.height = 0; info.error = JPEG_OK;
 
     jpeg__ctx_t ctx;
     ctx.data = data; ctx.len = len; ctx.pos = 0;
     ctx.scratch = scratch; ctx.scratch_cap = scratch_cap; ctx.scratch_used = 0;
     ctx.restart_interval = 0;
+    ctx.lim_w = max_w; ctx.lim_h = max_h;
     ctx.bitbuf = 0; ctx.bitcnt = 0; ctx.marker_hit = 0;
     ctx.width = 0; ctx.height = 0; ctx.ncomp = 0; ctx.max_h = 1; ctx.max_v = 1;
     for (int i = 0; i < 4; i++) { ctx.huff_dc_present[i] = 0; ctx.huff_ac_present[i] = 0; }
@@ -713,6 +719,12 @@ static jpeg_info_t jpeg_decode(const u8* data, u32 len, u8* out_rgba,
     info.width = ctx.width;
     info.height = ctx.height;
     return info;
+}
+
+/* Original entry point: the viewer/video limits (JPEG_MAX_W x JPEG_MAX_H). */
+static jpeg_info_t jpeg_decode(const u8* data, u32 len, u8* out_rgba,
+                                u8* scratch, u32 scratch_cap) {
+    return jpeg_decode_ex(data, len, out_rgba, scratch, scratch_cap, JPEG_MAX_W, JPEG_MAX_H);
 }
 
 #endif /* JPEG_DECODER_H */

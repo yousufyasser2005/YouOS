@@ -87,8 +87,9 @@ static u8 paeth_predictor(u8 a, u8 b, u8 c) {
  * this file needing its own huge static allocation on top of the
  * inflate output buffer.
  */
-static png_info_t png_decode(const u8* data, u32 len, u8* out_rgba,
-                              u8* inflate_scratch, u32 inflate_scratch_cap) {
+static png_info_t png_decode_ex(const u8* data, u32 len, u8* out_rgba,
+                              u8* inflate_scratch, u32 inflate_scratch_cap,
+                              u32 max_w, u32 max_h) {
     png_info_t info; info.width = 0; info.height = 0; info.error = PNG_OK;
 
     static const u8 SIG[8] = {0x89,'P','N','G','\r','\n',0x1A,'\n'};
@@ -138,7 +139,7 @@ static png_info_t png_decode(const u8* data, u32 len, u8* out_rgba,
     if (bitdepth != 8 || (colortype != 2 && colortype != 6)) {
         info.error = PNG_ERR_UNSUPPORTED_TYPE; return info;
     }
-    if (width == 0 || height == 0 || width > PNG_MAX_W || height > PNG_MAX_H) {
+    if (width == 0 || height == 0 || width > max_w || height > max_h) {
         info.error = PNG_ERR_TOO_LARGE; return info;
     }
     if (idat_total == 0) { info.error = PNG_ERR_NO_IDAT; return info; }
@@ -156,7 +157,7 @@ static png_info_t png_decode(const u8* data, u32 len, u8* out_rgba,
      * real pixel data afterward anyway — same "reuse the big buffer
      * as scratch before its final use" pattern the WAV code used for
      * wav_chunk. */
-    if (idat_total > (PNG_MAX_W * PNG_MAX_H * 4)) { info.error = PNG_ERR_TOO_LARGE; return info; }
+    if (idat_total > max_w * max_h * 4) { info.error = PNG_ERR_TOO_LARGE; return info; }
     if (filtered_len > inflate_scratch_cap) { info.error = PNG_ERR_TOO_LARGE; return info; }
 
     u8* idat_concat = out_rgba; /* temporary reuse, see comment above */
@@ -190,20 +191,22 @@ static png_info_t png_decode(const u8* data, u32 len, u8* out_rgba,
      * to write into out_rgba since we're done reading idat_concat
      * (which aliased the same memory) — inflate_scratch holds the
      * filtered bytes independently. */
-    u8 prevrow[PNG_MAX_W * 4];
-    for (u32 i = 0; i < stride; i++) prevrow[i] = 0;
-
+    /* Un-filter IN PLACE inside inflate_scratch: row y's reconstructed
+     * bytes overwrite its own filtered bytes (after the filter byte), and
+     * the previous reconstructed row is simply the row above. No row
+     * buffers on the stack, so the decoder works for any width the
+     * caller allows. */
     for (u32 y = 0; y < height; y++) {
-        const u8* rowsrc = inflate_scratch + y * (stride + 1);
-        u8 ftype = rowsrc[0];
-        const u8* fdata = rowsrc + 1;
-        u8 currow[PNG_MAX_W * 4];
+        u8* rowp = inflate_scratch + y * (stride + 1);
+        u8 ftype = rowp[0];
+        u8* cur = rowp + 1;
+        const u8* prev = (y > 0) ? (rowp - (stride + 1) + 1) : 0;
 
         for (u32 x = 0; x < stride; x++) {
-            u8 raw = fdata[x];
-            u8 a = (x >= (u32)channels) ? currow[x - channels] : 0;
-            u8 b = prevrow[x];
-            u8 c = (x >= (u32)channels) ? prevrow[x - channels] : 0;
+            u8 raw = cur[x];
+            u8 a = (x >= (u32)channels) ? cur[x - channels] : 0;
+            u8 b = prev ? prev[x] : 0;
+            u8 c = (prev && x >= (u32)channels) ? prev[x - channels] : 0;
             u8 recon;
             switch (ftype) {
                 case 0: recon = raw; break;                              /* None */
@@ -213,25 +216,29 @@ static png_info_t png_decode(const u8* data, u32 len, u8* out_rgba,
                 case 4: recon = (u8)(raw + paeth_predictor(a, b, c)); break;    /* Paeth */
                 default: info.error = PNG_ERR_BAD_FILTER; return info;
             }
-            currow[x] = recon;
+            cur[x] = recon;
         }
 
         /* Write this row into out_rgba as RGBA, top-to-bottom. */
         u8* dst = out_rgba + y * width * 4;
         for (u32 x = 0; x < width; x++) {
-            u8 r = currow[x*channels + 0];
-            u8 g = currow[x*channels + 1];
-            u8 b2 = currow[x*channels + 2];
-            u8 al = (channels == 4) ? currow[x*channels + 3] : 255;
-            dst[x*4 + 0] = r; dst[x*4 + 1] = g; dst[x*4 + 2] = b2; dst[x*4 + 3] = al;
+            dst[x*4 + 0] = cur[x*channels + 0];
+            dst[x*4 + 1] = cur[x*channels + 1];
+            dst[x*4 + 2] = cur[x*channels + 2];
+            dst[x*4 + 3] = (channels == 4) ? cur[x*channels + 3] : 255;
         }
-
-        for (u32 i = 0; i < stride; i++) prevrow[i] = currow[i];
     }
 
     info.width = width;
     info.height = height;
     return info;
+}
+
+/* Original entry point: the viewer/video limits (PNG_MAX_W x PNG_MAX_H). */
+static png_info_t png_decode(const u8* data, u32 len, u8* out_rgba,
+                              u8* inflate_scratch, u32 inflate_scratch_cap) {
+    return png_decode_ex(data, len, out_rgba, inflate_scratch, inflate_scratch_cap,
+                         PNG_MAX_W, PNG_MAX_H);
 }
 
 #endif /* PNG_DECODER_H */

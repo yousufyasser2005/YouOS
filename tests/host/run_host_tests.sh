@@ -65,6 +65,12 @@ gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=unde
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/fmtsize_test" tests/host/fmtsize_test.c || { echo "fmtsize test build failed"; exit 1; }
 "$W/fmtsize_test" > "$W/fz.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fz.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "file sizes and dates as text (20 MB reads 20.0 MB; 175,000 days of calendar arithmetic)" || { grep -E "FAIL|ERROR|runtime" "$W/fz.out" | head; bad "file sizes and dates as text"; }
+gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/imgdec_test" tests/host/imgdec_test.c -lm || { echo "imgdec test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/imgdec_test" "$ROOT/tests/host/data" > "$W/imgdec.out" 2>&1; rc=$?; grep -c '^  ok' "$W/imgdec.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "image decoders with caller limits (PNG all filters, JPEG 4:2:0/4:2:2/4:4:4 at 1920x1080, caps, scratch bounds)" || { grep -E "FAIL|ERROR|runtime" "$W/imgdec.out" | head; bad "image decoders with caller limits"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/cfgstore_test" tests/host/cfgstore_test.c || { echo "cfgstore test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/cfgstore_test" > "$W/cfgstore.out" 2>&1; rc=$?; grep -c '^  ok' "$W/cfgstore.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "versioned settings store (key=value text, unknown keys kept, tolerant reader, migration from the old yos.cfg blob)" || { grep -E "FAIL|ERROR|runtime" "$W/cfgstore.out" | head; bad "versioned settings store"; }
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libclass_test" tests/host/libclass_test.c || { echo "libclass test build failed"; exit 1; }
 "$W/libclass_test" > "$W/lc.out" 2>&1; rc=$?; grep -c '^  ok' "$W/lc.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "library classification (every extension of Pictures, Music, Videos, Documents, Archives, Code)" || { grep -E "FAIL|ERROR|runtime|missing|not in spec" "$W/lc.out" | head; bad "library classification"; }
@@ -128,7 +134,7 @@ check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manage
 check "desktop: every frame drives the library index and the pointer / drag state" "grep -aq 'fm_index_frame();' $D && grep -aq 'fm_frame_input();' $D"
 check "desktop: file operations take their paths from fm_entry_full / fm_entry_sibling (so they work on library and search results)" "[ \$(grep -ac 'fm_entry_full(fm_selected' $D) -ge 4 ] && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np2' $D && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np3' $D && ! grep -aq 'fm_build_path(op,sizeof(op),fm_path' $D && ! grep -aq 'fm_build_path(dpath,sizeof(dpath),fm_path,fm_entries' $D"
 check "desktop: the File Manager window opens 900x580 with a 600x360 minimum and a fresh view state" "grep -aq 'WIN_FILES,ox,oy,900,580' $D && grep -aq 'wins\[i\].min_w=600;wins\[i\].min_h=360;' $D && grep -aq 'zero_bytes(&fmv_states\[i\]' $D"
-check "desktop: the context menu is drawn from the tested menu model, over everything else in the window" "grep -aq 'fmv_menu_build(mi,result,sel>=0,fm_has_clip)' $D && grep -aq 'fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W' $D"
+check "desktop: the context menu is drawn from the tested menu model, over everything else in the window" "grep -aq 'fm_menu_build(mi,result,sel)' $D && grep -aq 'return fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img)' $D && grep -aq 'fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W' $D"
 check "desktop: the diagnostic commands fsseq / lsl / lib run before the built-in command chain" "grep -aq 'if(tcmd_fs(cmd))return;' $D && grep -aq 'tc_word(cmd,\"lib\")' $D && grep -aq 'sys_readdir3(path,ents,64,0)' $D && grep -aq 'li_run(&g_li,li_sys_list,0,100000)' $D"
 check "kernel: a program's stdout AND stdin use its terminal owner's queues" "[ \$(grep -c 'term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid)' kernel/arch/x86_64/syscall.c) -eq 2 ]"
 check "kernel: spawn mode 2 attaches the child to the caller's terminal" "grep -q 'if (a3 == 2)' kernel/arch/x86_64/syscall.c && grep -q 'child->tty_pid = tty_owner(me->pid, me->tty_pid)' kernel/arch/x86_64/syscall.c"
@@ -539,6 +545,18 @@ cp "$ROOT"/user/src/*.h "$ROOT"/user/src/desktop.c "$DW/user/src/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/fmr" "$DW/fm_render_test.c" && timeout 60 "$DW/fmr" > "$DW/fmr.out" 2>&1; rc=$?
 grep -c '^  ok' "$DW/fmr.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "file manager in the real desktop.c: libraries, search, sorting, history, grid, details, menu, paths, live updates ($(grep -c '^  ok' "$DW/fmr.out") checks)" || { grep -E "FAIL" "$DW/fmr.out" | head; bad "file manager in the real desktop.c"; }
+
+echo "== wallpaper (BMP / PNG / JPEG, any size up to 1920x1080) and the versioned settings file, in the real desktop.c"
+cp "$ROOT/tests/host/wall_cfg_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/wct" "$DW/wall_cfg_test.c" -lm && timeout 120 "$DW/wct" "$ROOT/tests/host/data" > "$DW/wct.out" 2>&1; rc=$?
+grep -c '^  ok' "$DW/wct.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "wallpaper loader and yos.conf in the real desktop.c: formats, size caps, refusals keep the old wallpaper, save/load/migration ($(grep -c '^  ok' "$DW/wct.out") checks)" || { grep -E "FAIL" "$DW/wct.out" | head; bad "wallpaper loader and settings file in the real desktop.c"; }
+# the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
+DSK="$ROOT/user/src/desktop.c"
+check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
+check "the Settings 'reset wallpaper' button calls wall_clear" "grep -q 'if(wall_path\\[0\\])wall_clear();' \"$DSK\""
+check "the old on/off wallpaper toggle and the fixed binary blob are gone" "! grep -q 'load_wallpaper_bmp\\|CfgBlob\\|wallpaper_on' \"$DSK\""
+check "do_restart and do_shutdown save the settings first (icon positions are saved then)" "python3 -c \"import re,sys; t=open(sys.argv[1],'rb').read().decode('latin-1'); sys.exit(0 if all(re.search(r'static void '+f+r'\\(void\\)\\{\\s*cfg_save\\(\\);',t) for f in ('do_restart','do_shutdown')) else 1)\" \"$DSK\"" 
 
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"

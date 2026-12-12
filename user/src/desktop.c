@@ -19,6 +19,7 @@ typedef signed long    s64;
 #include "notiflist.h"          /* notification centre: which card is under the pointer, Copy / Copy All text (host-tested) */
 #include "cliphist.h"           /* clipboard history: the store, previews and the panel's keys / geometry (host-tested) */
 #include "fmtsize.h"            /* sizes and dates as text: 20 MB reads "20.0 MB" (host-tested) */
+#include "cfgstore.h"           /* versioned key=value settings store (host-tested) */
 #include "libindex.h"           /* library index (Pictures, Music, Videos ...), sorting and search (host-tested) */
 static u64 FB_W,FB_H;
 /* UI scale, in percent. The framebuffer is now the display's native
@@ -979,6 +980,7 @@ static void units_load(void){
     char v=0;u64 n=sys_fread(fd,&v,1);sys_close(fd);
     if(n==1)fmz_set_binary(v=='b');
 }
+static void tc_wallpaper(const char*a);
 static int tcmd_fs(const char*cmd){
     char ln[128];int p;
     if(tc_word(cmd,"syslog")){tc_syslog(tc_arg(cmd));return 1;}
@@ -991,6 +993,7 @@ static int tcmd_fs(const char*cmd){
         if(!*a)tprint("change with: units dec   or   units bin");
         return 1;
     }
+    if(tc_word(cmd,"wallpaper")){tc_wallpaper(tc_arg(cmd));return 1;}
     if(tc_word(cmd,"fsseq")){
         p=fmz_put_str(ln,0,"file system change counter: ");p=fmz_put_u64(ln,p,sys_fsseq());ln[p]=0;tprint(ln);return 1;
     }
@@ -1080,7 +1083,7 @@ static void tcmd(const char*cmd){
     for(int k=0;mm[k]||cmd[k];k++)  if(mm[k]!=cmd[k])  {mmm=0;break;}
     for(int k=0;ii[k]||cmd[k];k++)  if(ii[k]!=cmd[k])  {mii=0;break;}
     for(int k=0;pc[k]||cmd[k];k++)  if(pc[k]!=cmd[k])  {mpc=0;break;}
-    if(mh)tprint("Commands: help date fsseq lsl lib units seektest schedtest clear about ls shutdown reboot shell yourun ipc crashlog syslog mousedbg wavdbg restartlog spawntest iotest newterm killtest meminfo ipcinfo proccount");
+    if(mh)tprint("Commands: help date fsseq lsl lib units wallpaper seektest schedtest clear about ls shutdown reboot shell yourun ipc crashlog syslog mousedbg wavdbg restartlog spawntest iotest newterm killtest meminfo ipcinfo proccount");
     else if(mc){trow=0;for(int r=0;r<32;r++)tlines[r][0]=0;ts_clear(&tsel);}
     else if(ma){tprint("YouOS v0.3");tprint("x86_64|FAT16|ELF|WM");}
     else if(ml)tprint("hello cat shell fbtest desktop mpy");
@@ -2149,30 +2152,46 @@ static void draw_about_content(int i){
 /* ═══ Wallpaper: BMP loader ═════════════════════════════════════ */
 static u32 wallpaper_pixels[MAX_FB_W*MAX_FB_H];
 static int wallpaper_loaded=0;
-/* Loads a 24-bit BMP of ANY size up to MAX_FB_W x MAX_FB_H and scales
- * it to fill the screen ("cover": uniform scale, centred, overflow
- * cropped), with bilinear filtering. It used to reject any bitmap whose
- * dimensions weren't EXACTLY the screen's, which meant changing the
- * display resolution silently threw the wallpaper away. The bitmap is
- * first decoded top-down into buf[] (the frame backbuffer, which is
- * fully repainted every frame anyway, so borrowing it as scratch space
- * is free), then resampled into wallpaper_pixels[]. */
-static int load_wallpaper_bmp(const char*path){
-    u64 fd=sys_open(path,0);
-    if((s64)fd<0)return 0;
-    u8 hdr[54];
-    u64 n=sys_fread(fd,hdr,54);
-    if(n!=54||hdr[0]!='B'||hdr[1]!='M'){sys_close(fd);return 0;}
+/* Wallpaper: any BMP, PNG or JPEG on the YCFS disk, found by its first bytes (not its name), scaled to fill the screen
+ * ("cover": uniform scale, centred, overflow cropped, bilinear). Limits, all checked BEFORE anything of the current
+ * wallpaper is touched, so a refused picture leaves the old one in place:
+ *   - at most WALL_MAX_W x WALL_MAX_H pixels (the largest framebuffer, 1920x1080),
+ *   - PNG / JPEG files at most WALL_MAX_FILE bytes (6 MiB); a BMP is read row by row and has no file limit,
+ *   - what the decoders support: baseline JPEG, 8-bit RGB/RGBA non-interlaced PNG, 24-bit uncompressed BMP.
+ * The picture is decoded into buf[] (the frame back buffer, repainted every frame anyway; 1920*1080*4 bytes is exactly
+ * its size), with wall_file / wall_scratch as file and decoder memory. Only the last step writes wallpaper_pixels[].
+ * Cost: about 15 MB of BSS, which the kernel allocates and zeroes at spawn. */
+#define WALL_MAX_W MAX_FB_W
+#define WALL_MAX_H MAX_FB_H
+#define WALL_MAX_FILE (6*1024*1024)
+#define WALL_SCRATCH_PNG ((u32)(MAX_FB_W*MAX_FB_H*4+MAX_FB_H))
+#define WALL_SCRATCH_JPG ((u32)JPEG_SCRATCH_FOR(MAX_FB_W,MAX_FB_H))
+static u8 wall_file[WALL_MAX_FILE+16];
+static u8 wall_scratch[WALL_SCRATCH_JPG>WALL_SCRATCH_PNG?WALL_SCRATCH_JPG:WALL_SCRATCH_PNG];
+static char wall_path[224];                 /* the chosen picture, "" = built-in default (kept even if it could not be loaded) */
+static char wall_why[128];
+static void cfg_save(void);
+static const char* wall_too_large(void){
+    int p=fmz_put_str(wall_why,0,"picture is larger than ");p=fmz_put_u64(wall_why,p,WALL_MAX_W);
+    p=fmz_put_str(wall_why,p," x ");p=fmz_put_u64(wall_why,p,WALL_MAX_H);p=fmz_put_str(wall_why,p," pixels");wall_why[p]=0;
+    return wall_why;
+}
+/* 24-bit uncompressed BMP, streamed row by row into buf[]. Closes fd. Returns 0 or the reason. */
+static const char* wall_read_bmp(u64 fd,const u8*hdr,int*ow,int*oh){
     u32 pix_off  =(u32)hdr[10]|((u32)hdr[11]<<8)|((u32)hdr[12]<<16)|((u32)hdr[13]<<24);
     int width    =(int)((u32)hdr[18]|((u32)hdr[19]<<8)|((u32)hdr[20]<<16)|((u32)hdr[21]<<24));
     int height   =(int)((u32)hdr[22]|((u32)hdr[23]<<8)|((u32)hdr[24]<<16)|((u32)hdr[25]<<24));
     u16 bpp      =(u16)hdr[28]|((u16)hdr[29]<<8);
-    if(bpp!=24||width<=0||height<=0||width>MAX_FB_W||height>MAX_FB_H||pix_off<54){sys_close(fd);return 0;}
+    u32 compr    =(u32)hdr[30]|((u32)hdr[31]<<8)|((u32)hdr[32]<<16)|((u32)hdr[33]<<24);
+    if(bpp!=24||compr!=0){sys_close(fd);return "BMP must be 24-bit and uncompressed";}
+    if(width<=0||height<=0){sys_close(fd);return "top-down or empty BMP is not supported";}
+    if(width>WALL_MAX_W||height>WALL_MAX_H){sys_close(fd);return wall_too_large();}
+    if(pix_off<54||pix_off>(1u<<20)){sys_close(fd);return "BMP header looks damaged";}
     u64 skip=pix_off-54;
     u8 skipbuf[64];
     while(skip>0){
         u64 chunk=skip>64?64:skip;
-        if(sys_fread(fd,skipbuf,chunk)!=(s64)chunk){sys_close(fd);return 0;}
+        if(sys_fread(fd,skipbuf,chunk)!=(s64)chunk){sys_close(fd);return "BMP is cut short";}
         skip-=chunk;
     }
     int row_bytes=width*3;
@@ -2182,7 +2201,7 @@ static int load_wallpaper_bmp(const char*path){
         u64 got=0;
         while(got<(u64)row_bytes){
             s64 r=sys_fread(fd,rowbuf+got,row_bytes-got);
-            if(r<=0){sys_close(fd);return 0;}
+            if(r<=0){sys_close(fd);return "BMP is cut short";}
             got+=(u64)r;
         }
         if(pad){u8 padbuf[4];sys_fread(fd,padbuf,pad);}
@@ -2193,7 +2212,51 @@ static int load_wallpaper_bmp(const char*path){
         }
     }
     sys_close(fd);
-
+    *ow=width;*oh=height;
+    return 0;
+}
+/* Decodes the picture at `path` into buf[] as 0x00RRGGBB. Returns 0 or the reason; wallpaper_pixels[] is not touched. */
+static const char* wall_load(const char*path,int*ow,int*oh){
+    u64 fd=sys_open(path,0);
+    if((s64)fd<0)return "cannot open the file";
+    u8 hdr[54];u64 n=0;
+    while(n<54){s64 r=sys_fread(fd,hdr+n,54-n);if(r<=0)break;n+=(u64)r;}
+    if(n<8){sys_close(fd);return "file is empty or too short";}
+    if(hdr[0]=='B'&&hdr[1]=='M'){
+        if(n<54){sys_close(fd);return "BMP is cut short";}
+        return wall_read_bmp(fd,hdr,ow,oh);
+    }
+    int is_png=hdr[0]==0x89&&hdr[1]=='P'&&hdr[2]=='N'&&hdr[3]=='G';
+    int is_jpg=hdr[0]==0xFF&&hdr[1]==0xD8;
+    if(!is_png&&!is_jpg){sys_close(fd);return "not a BMP, PNG or JPEG picture";}
+    for(u64 k=0;k<n;k++)wall_file[k]=hdr[k];
+    u32 got=(u32)n;
+    while(got<=WALL_MAX_FILE){
+        s64 r=sys_fread(fd,wall_file+got,(u64)(WALL_MAX_FILE+1-got));
+        if(r<=0)break;
+        got+=(u32)r;
+    }
+    sys_close(fd);
+    if(got>WALL_MAX_FILE)return "file is larger than 6 MiB";
+    int w,h;
+    if(is_png){
+        png_info_t i=png_decode_ex(wall_file,got,(u8*)buf,wall_scratch,(u32)sizeof wall_scratch,WALL_MAX_W,WALL_MAX_H);
+        if(i.error==PNG_ERR_TOO_LARGE)return wall_too_large();
+        if(i.error)return png_error_str(i.error);
+        w=(int)i.width;h=(int)i.height;
+    } else {
+        jpeg_info_t i=jpeg_decode_ex(wall_file,got,(u8*)buf,wall_scratch,(u32)sizeof wall_scratch,WALL_MAX_W,WALL_MAX_H);
+        if(i.error==JPEG_ERR_TOO_LARGE)return wall_too_large();
+        if(i.error)return jpeg_error_str(i.error);
+        w=(int)i.width;h=(int)i.height;
+    }
+    /* RGBA bytes -> 0x00RRGGBB words, in place: word i overwrites exactly the 4 bytes of pixel i, which were read first. */
+    for(int i=0;i<w*h;i++){const u8*q=(const u8*)buf+4*(u32)i;u32 v=((u32)q[0]<<16)|((u32)q[1]<<8)|q[2];buf[i]=v;}
+    *ow=w;*oh=h;
+    return 0;
+}
+/* Scales the width x height picture in buf[] (0x00RRGGBB) to the screen and stores it in wallpaper_pixels[]. */
+static int wall_resample(int width,int height){
     int fw=(int)FB_W, fh=(int)FB_H;
     if(width==fw&&height==fh){
         for(int i=0;i<fw*fh;i++)wallpaper_pixels[i]=buf[i];
@@ -2231,6 +2294,55 @@ static int load_wallpaper_bmp(const char*path){
         }
     }
     return 1;
+}
+
+/* Loads and applies `path`, timed and logged like the media files: "[wall] path: applied in N ms (WxH)" or
+ * "[wall] path: FAILED (reason) after N ms". Returns 0 or the reason; on failure the current wallpaper stays. */
+static const char* wall_try(const char*path){
+    u64 t0=sys_ticks();int w=0,h=0;
+    const char*why=wall_load(path,&w,&h);
+    if(!why)wall_resample(w,h);
+    u64 ms=(sys_ticks()-t0)*10;                          /* 100 ticks per second */
+    char ln[420];int p=fmz_put_str(ln,0,"[wall] ");
+    int k=0;while(path[k]&&k<223)ln[p++]=path[k++];
+    if(why){p=fmz_put_str(ln,p,": FAILED (");p=fmz_put_str(ln,p,why);p=fmz_put_str(ln,p,") after ");}
+    else{p=fmz_put_str(ln,p,": applied in ");}
+    p=fmz_put_u64(ln,p,ms);p=fmz_put_str(ln,p," ms");
+    if(!why){p=fmz_put_str(ln,p," (");p=fmz_put_u64(ln,p,(u64)w);p=fmz_put_str(ln,p,"x");p=fmz_put_u64(ln,p,(u64)h);p=fmz_put_str(ln,p,")");}
+    ln[p++]='\n';ln[p]=0;sys_dbglog(ln,(u64)p);
+    return why;
+}
+/* The user picked a picture: apply, remember, tell. Returns 1 when the wallpaper changed. */
+static int wall_set(const char*path){
+    const char*why=wall_try(path);
+    if(why){notif_add("Cannot use as wallpaper",why);return 0;}
+    int k=0;while(path[k]&&k<223){wall_path[k]=path[k];k++;}wall_path[k]=0;
+    wallpaper_loaded=1;cfg_save();
+    notif_add("Wallpaper","Wallpaper changed");
+    return 1;
+}
+static void wall_clear(void){
+    wallpaper_loaded=0;wall_path[0]=0;cfg_save();
+    notif_add("Wallpaper","Back to the default wallpaper");
+}
+/* Terminal: wallpaper [path | none]. A path without a leading '/' is taken relative to /ycfs. */
+static void tc_wallpaper(const char*a){
+    char ln[300];int p;
+    if(!*a){
+        p=fmz_put_str(ln,0,"wallpaper: ");p=fmz_put_str(ln,p,wall_path[0]?wall_path:"default (built-in)");
+        if(wall_path[0]&&!wallpaper_loaded)p=fmz_put_str(ln,p," (could not be loaded)");
+        ln[p]=0;tprint(ln);
+        tprint("set with: wallpaper /ycfs/pictures/lake.jpg  (BMP, PNG or JPEG, up to 1920x1080 and 6 MiB)");
+        tprint("back to the default: wallpaper none");
+    } else if(tc_ieq(a,"none",4)&&a[4]==0){wall_clear();tprint("wallpaper: default (built-in)");}
+    else{
+        char full[224];int q=0;
+        if(a[0]!='/')q=fmz_put_str(full,0,"/ycfs/");
+        for(int k=0;a[k]&&q<222;k++)full[q++]=a[k];
+        full[q]=0;
+        if(wall_set(full))tprint("wallpaper changed");
+        else tprint("wallpaper not changed (reason: notification and serial log)");
+    }
 }
 
 static void wallpaper(void){
@@ -2908,10 +3020,17 @@ static void draw_settings_content(int wi){
     {
         int wbw=cw-32,wbh=26,wbx=x+16,wby=cy;
         int whov=in_box(mouse_x,mouse_y,wbx,wby,wbw,wbh);
-        u32 wbg=wallpaper_loaded?cfg_accent:(whov?0x21262D:0x13161B);
+        int wset=wall_path[0]!=0;
+        u32 wbg=(whov&&wset)?0x21262D:0x13161B;
         rect(wbx,wby,wbw,wbh,wbg);outline(wbx,wby,wbw,wbh,BORDER);
-        text_center(wbx+wbw/2,wby+5,wallpaper_loaded?"Wallpaper: On":"Wallpaper: Off",
-                    wallpaper_loaded?BG:TEXT,wbg);
+        char wl[64];int wq;
+        if(wset){
+            const char*bn=wall_path;for(int k=0;wall_path[k];k++)if(wall_path[k]=='/')bn=wall_path+k+1;
+            wq=fmz_put_str(wl,0,"Reset wallpaper (");
+            for(int k=0;bn[k]&&k<16;k++)wl[wq++]=bn[k];
+            wl[wq++]=')';wl[wq]=0;
+        } else wq=fmz_put_str(wl,0,"Wallpaper: default (set in Files)");
+        text_center(wbx+wbw/2,wby+5,wl,wset?TEXT:DIM,wbg);
     }
     cy+=36;
     hline(x+12,cy,cw-24,0x21262D);
@@ -3922,15 +4041,36 @@ static void open_media_player(const char*path, const char*shortname){
 static void icons_apply_default_layout(void){
     for(int i=0;i<N_ICONS;i++){icons[i].x=SC(60);icons[i].y=SC(80)+i*SC(100);}
 }
-typedef struct{u32 magic;u32 accent;u32 h24;u32 secs;int icon_x[N_ICONS];int icon_y[N_ICONS];u32 wallpaper_on;}CfgBlob;
-#define CFG_MAGIC 0xC0DE5E17U
+/* Settings live in /ycfs/yos.conf as plain "key=value" lines (cfgstore.h): a key this build does not know is kept, a
+ * missing key means "default", so adding a setting never invalidates an existing file. The old fixed binary
+ * /ycfs/yos.cfg is imported once when yos.conf does not exist yet (and left untouched). */
+#define CFG_PATH "/ycfs/yos.conf"
+#define CFG_OLD_PATH "/ycfs/yos.cfg"
+static CfgStore g_cfg;
+static char cfg_text[CS_TEXT_MAX+16];
+static void cfg_icon_key(char*k,int i,char axis){
+    int q=fmz_put_str(k,0,"icon");q=fmz_put_u64(k,q,(u64)i);k[q++]='.';k[q++]=axis;k[q]=0;
+}
+static void cfg_sync_to_store(void){
+    cs_set_hex(&g_cfg,"accent",cfg_accent&0xFFFFFFu,6);
+    cs_set_int(&g_cfg,"clock24",cfg_24h?1:0);
+    cs_set_int(&g_cfg,"clock_secs",cfg_showsecs?1:0);
+    for(int i=0;i<N_ICONS;i++){char k[16];
+        cfg_icon_key(k,i,'x');cs_set_int(&g_cfg,k,icons[i].x);
+        cfg_icon_key(k,i,'y');cs_set_int(&g_cfg,k,icons[i].y);}
+    cs_set(&g_cfg,"wallpaper",wall_path);
+}
 static void cfg_save(void){
-    CfgBlob b;b.magic=CFG_MAGIC;b.accent=cfg_accent;
-    b.h24=(u32)cfg_24h;b.secs=(u32)cfg_showsecs;
-    for(int i=0;i<N_ICONS;i++){b.icon_x[i]=icons[i].x;b.icon_y[i]=icons[i].y;}
-    b.wallpaper_on=(u32)wallpaper_loaded;
-    const char*p="/ycfs/yos.cfg";
-    sys_save_file((u64)p,(u64)&b,(u64)sizeof(b));
+    cfg_sync_to_store();
+    if(!g_cfg.dirty)return;                                  /* nothing changed since the last write */
+    int n=cs_serialize(&g_cfg,cfg_text,(unsigned)sizeof cfg_text);
+    char ln[96];int p;
+    if(n<0){p=fmz_put_str(ln,0,"[cfg] cannot save: settings text too large\n");ln[p]=0;sys_dbglog(ln,(u64)p);return;}
+    const char*path=CFG_PATH;
+    long r=sys_save_file((u64)path,(u64)cfg_text,(u64)n);
+    if(r<0){p=fmz_put_str(ln,0,"[cfg] SAVE FAILED for yos.conf\n");ln[p]=0;sys_dbglog(ln,(u64)p);return;}
+    cs_clean(&g_cfg);
+    p=fmz_put_str(ln,0,"[cfg] saved yos.conf (");p=fmz_put_u64(ln,p,(u64)n);p=fmz_put_str(ln,p," bytes)\n");ln[p]=0;sys_dbglog(ln,(u64)p);
 }
 
 static void draw_shutdown_splash(int spin_deg){
@@ -4006,15 +4146,41 @@ static void do_shutdown(void){
     }
     sys_shutdown();
 }
-static void cfg_load(void){
-    CfgBlob b;
-    u64 fd=sys_open("/ycfs/yos.cfg",0);
-    if((s64)fd<0)return;
-    u64 n=sys_fread(fd,&b,sizeof(b));
+/* Reads up to `cap` bytes of a file; returns the length or -1 when it cannot be opened. */
+static s64 cfg_read_file(const char*path,u8*dst,u32 cap){
+    u64 fd=sys_open(path,0);
+    if((s64)fd<0)return -1;
+    u32 got=0;
+    while(got<cap){s64 r=sys_fread(fd,dst+got,(u64)(cap-got));if(r<=0)break;got+=(u32)r;}
     sys_close(fd);
-    if(n!=(u64)sizeof(b)||b.magic!=CFG_MAGIC)return;
-    cfg_accent=b.accent;cfg_24h=(int)b.h24;cfg_showsecs=(int)b.secs;
-    for(int i=0;i<N_ICONS;i++){icons[i].x=b.icon_x[i];icons[i].y=b.icon_y[i];}
+    return (s64)got;
+}
+static void cfg_load(void){
+    cs_init(&g_cfg);
+    char ln[160];int p;
+    s64 got=cfg_read_file(CFG_PATH,(u8*)cfg_text,(u32)sizeof cfg_text-1);
+    int have=got>=0,migrated=0;
+    if(have){
+        cs_parse(&g_cfg,cfg_text,(unsigned)got);
+        p=fmz_put_str(ln,0,"[cfg] yos.conf: ");p=fmz_put_u64(ln,p,(u64)g_cfg.n);p=fmz_put_str(ln,p," keys");
+        if(g_cfg.bad_lines){p=fmz_put_str(ln,p,", ");p=fmz_put_u64(ln,p,(u64)g_cfg.bad_lines);p=fmz_put_str(ln,p," unreadable line(s) skipped");}
+        if(g_cfg.dropped){p=fmz_put_str(ln,p,", ");p=fmz_put_u64(ln,p,(u64)g_cfg.dropped);p=fmz_put_str(ln,p," line(s) did not fit");}
+        if(!g_cfg.complete)p=fmz_put_str(ln,p,", NO #end line (cut short?)");
+        ln[p++]='\n';ln[p]=0;sys_dbglog(ln,(u64)p);
+    } else {
+        u8 blob[256];
+        s64 ob=cfg_read_file(CFG_OLD_PATH,blob,(u32)sizeof blob);
+        if(ob>0&&cs_import_v0(&g_cfg,blob,(unsigned)ob,N_ICONS)){
+            migrated=1;
+            p=fmz_put_str(ln,0,"[cfg] migrated yos.cfg to yos.conf\n");ln[p]=0;sys_dbglog(ln,(u64)p);
+        }
+    }
+    cfg_accent=cs_get_hex(&g_cfg,"accent",cfg_accent)&0xFFFFFFu;
+    cfg_24h=cs_get_int(&g_cfg,"clock24",cfg_24h,0,1);
+    cfg_showsecs=cs_get_int(&g_cfg,"clock_secs",cfg_showsecs,0,1);
+    for(int i=0;i<N_ICONS;i++){char k[16];
+        cfg_icon_key(k,i,'x');icons[i].x=cs_get_int(&g_cfg,k,icons[i].x,-32768,32767);
+        cfg_icon_key(k,i,'y');icons[i].y=cs_get_int(&g_cfg,k,icons[i].y,-32768,32767);}
     /* A saved layout that is still the untouched default grid (x=60,
      * y=80+100*i) was written when icons were 72px tiles; with larger
      * tiles it would overlap their labels, so move it to the scaled
@@ -4025,7 +4191,15 @@ static void cfg_load(void){
         for(int i=0;i<N_ICONS;i++)if(icons[i].x!=60||icons[i].y!=80+100*i)is_default=0;
         if(is_default)icons_apply_default_layout();
     }
-    wallpaper_loaded=(int)b.wallpaper_on&&load_wallpaper_bmp("/ycfs/wall.bmp");
+    const char*wp=cs_get(&g_cfg,"wallpaper");
+    wallpaper_loaded=0;
+    if(wp&&*wp){
+        int k=0;while(wp[k]&&k<223){wall_path[k]=wp[k];k++;}wall_path[k]=0;
+        const char*why=wall_try(wall_path);               /* a failure keeps the chosen path, so a temporary problem does not lose it */
+        if(why)notif_add("Wallpaper not loaded",why);else wallpaper_loaded=1;
+    }
+    /* a file we just created, migrated or healed (cut short / junk lines) is written out at the next cfg_save */
+    if(!have||migrated||!g_cfg.complete||g_cfg.bad_lines||g_cfg.dropped)g_cfg.dirty=1;else cs_clean(&g_cfg);
 }
 static void open_calc(void){
     int cnt=0;for(int k=0;k<win_count;k++)if(wins[k].id==WIN_CALC)cnt++;
@@ -5078,6 +5252,14 @@ static int fm_is_text_name(const char*n){
 static int fm_is_media_name(const char*n){
     return fm_name_has_ext(n,"wav")||fm_name_has_ext(n,"png")||fm_name_has_ext(n,"jpg")||fm_name_has_ext(n,"jpeg")||fm_name_has_ext(n,"ymjp");
 }
+static int fm_is_image_name(const char*n){
+    return fm_name_has_ext(n,"png")||fm_name_has_ext(n,"jpg")||fm_name_has_ext(n,"jpeg")||fm_name_has_ext(n,"bmp");
+}
+/* The right-click menu for the current selection (a picture also gets "Set as wallpaper"). */
+static int fm_menu_build(FmMenuItem*mi,int result,int sel){
+    int img=sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_image_name(fm_entries[sel].name);
+    return fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img);
+}
 static void fm_open_item(int i){
     if(i<0||i>=fm_count)return;
     char*n=fm_entries[i].name;
@@ -5106,6 +5288,12 @@ static void fm_do_action(int id){
     int sel=fm_selected;
     if(id==FMX_OPEN){fm_open_item(sel);return;}
     if(id==FMX_OPENLOC){fm_open_location(sel);return;}
+    if(id==FMX_WALLPAPER){
+        if(sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_image_name(fm_entries[sel].name)){
+            char full[220];fm_entry_full(sel,full,(int)sizeof full);wall_set(full);
+        }
+        return;
+    }
     if(id==FMX_NEWFOLDER){if(!fm_result_mode()){fm_dialog=3;fm_dlg_len=0;fm_dlg_buf[0]=0;fm_dlg_has_err=0;}return;}
     if((id==FMX_COPY||id==FMX_CUT)&&sel>=0){
         int ci=0;while(fm_entries[sel].name[ci]&&ci<31){fm_clip[ci]=fm_entries[sel].name[ci];ci++;}fm_clip[ci]=0;
@@ -5567,7 +5755,7 @@ static void draw_files_content(int wi){
         if(fm_dlg_has_err)text(ddx+8,ddy+dh-52,fm_dlg_err,RED,0x1C2128);
     }
     if(fm_ctx_open){
-        FmMenuItem mi[FMV_MENU_MAX];int mn=fmv_menu_build(mi,result,sel>=0,fm_has_clip);
+        FmMenuItem mi[FMV_MENU_MAX];int mn=fm_menu_build(mi,result,sel);
         int mh=fmv_menu_h(mi,mn),mx2,my2;
         fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W,mh,w->x,w->y,w->w,w->h,&mx2,&my2);
         rect(mx2+3,my2+3,FMV_MENU_W,mh,0x050810);rect(mx2,my2,FMV_MENU_W,mh,0x1C2128);outline(mx2,my2,FMV_MENU_W,mh,BORDER);hline(mx2+1,my2,FMV_MENU_W-2,cfg_accent);
@@ -5697,7 +5885,7 @@ static void fm_click(int hit){
                     
     /* FM context menu clicks */
     if(fm_ctx_open){
-        FmMenuItem mi[FMV_MENU_MAX];int mn=fmv_menu_build(mi,fm_result_mode(),fm_selected>=0,fm_has_clip);
+        FmMenuItem mi[FMV_MENU_MAX];int mn=fm_menu_build(mi,fm_result_mode(),fm_selected);
         int mh=fmv_menu_h(mi,mn),mx2,my2;
         fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W,mh,w->x,w->y,w->w,w->h,&mx2,&my2);
         int ci=fmv_menu_at(mi,mn,mx2,my2,mouse_x,mouse_y);
@@ -5832,7 +6020,7 @@ static void fm_frame_input(void){
         }
         fm_scroll=fmv_scroll_clamp(&L,fm_count,fm_scroll);                  /* the window may have been resized */
         if(fm_ctx_open){
-            FmMenuItem mi[FMV_MENU_MAX];int mn=fmv_menu_build(mi,fm_result_mode(),fm_selected>=0,fm_has_clip);
+            FmMenuItem mi[FMV_MENU_MAX];int mn=fm_menu_build(mi,fm_result_mode(),fm_selected);
             int mh=fmv_menu_h(mi,mn),mx2,my2;
             fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W,mh,wf->x,wf->y,wf->w,wf->h,&mx2,&my2);
             fm_ctx_hov=fmv_menu_at(mi,mn,mx2,my2,mouse_x,mouse_y);
@@ -6260,9 +6448,7 @@ int main(void){
                         goto click_done;
                     }
                     if(in_box(mouse_x,mouse_y,w->x+16,base+322,w->w-32,26)){
-                        if(wallpaper_loaded){wallpaper_loaded=0;}
-                        else{wallpaper_loaded=load_wallpaper_bmp("/ycfs/wall.bmp");}
-                        cfg_save();
+                        if(wall_path[0])wall_clear();
                         goto click_done;
                     }
                 }
