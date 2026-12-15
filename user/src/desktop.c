@@ -33,13 +33,18 @@ static int UIS=100;
 #define MAX_FB_W 1920
 #define MAX_FB_H 1080
 static u32 buf[MAX_FB_W*MAX_FB_H];
-static void px(int x,int y,u32 c){if((u64)x<FB_W&&(u64)y<FB_H)buf[y*(int)FB_W+x]=c;}
+/* Clip rectangle: every pixel goes through px() / px_alpha(), so one rectangle test keeps scrolled content inside its
+ * area. Default = no clip (the unsigned subtraction makes x < 0 fail and any x >= 0 pass). */
+static int clip_x=0,clip_y=0;static unsigned clip_w=0xFFFFFFFFu,clip_h=0xFFFFFFFFu;
+static void clip_set(int x,int y,int w,int h){clip_x=x;clip_y=y;clip_w=(unsigned)(w<0?0:w);clip_h=(unsigned)(h<0?0:h);}
+static void clip_reset(void){clip_x=0;clip_y=0;clip_w=0xFFFFFFFFu;clip_h=0xFFFFFFFFu;}
+static void px(int x,int y,u32 c){if((u64)x<FB_W&&(u64)y<FB_H&&(unsigned)(x-clip_x)<clip_w&&(unsigned)(y-clip_y)<clip_h)buf[y*(int)FB_W+x]=c;}
 static void rect(int x,int y,int w,int h,u32 c){for(int r=y;r<y+h;r++)for(int col=x;col<x+w;col++)px(col,r,c);}
 static void outline(int x,int y,int w,int h,u32 c){for(int i=x;i<x+w;i++){px(i,y,c);px(i,y+h-1,c);}for(int i=y;i<y+h;i++){px(x,i,c);px(x+w-1,i,c);}}
 static void hline(int x,int y,int w,u32 c){for(int i=0;i<w;i++)px(x+i,y,c);}
 static void vline(int x,int y,int h,u32 c){for(int i=0;i<h;i++)px(x,y+i,c);}
 static u32 ablend(u32 bg,u32 fg,int a){int br=(bg>>16)&0xFF,bgc=(bg>>8)&0xFF,bb=bg&0xFF;int fr=(fg>>16)&0xFF,fgc=(fg>>8)&0xFF,fbc=fg&0xFF;int r=(fr*a+br*(255-a))/255,g=(fgc*a+bgc*(255-a))/255,b=(fbc*a+bb*(255-a))/255;return (r<<16)|(g<<8)|b;}
-static void px_alpha(int x,int y,u32 c,int a){if((u64)x<FB_W&&(u64)y<FB_H)buf[y*(int)FB_W+x]=ablend(buf[y*(int)FB_W+x],c,a);}
+static void px_alpha(int x,int y,u32 c,int a){if((u64)x<FB_W&&(u64)y<FB_H&&(unsigned)(x-clip_x)<clip_w&&(unsigned)(y-clip_y)<clip_h)buf[y*(int)FB_W+x]=ablend(buf[y*(int)FB_W+x],c,a);}
 static void rect_alpha(int x,int y,int w,int h,u32 c,int a){for(int r=y;r<y+h;r++)for(int col=x;col<x+w;col++)px_alpha(col,r,c,a);}
 static void blit_rgba(int x,int y,int w,int h,const unsigned char*rgba){
     for(int row=0;row<h;row++)for(int col=0;col<w;col++){
@@ -490,7 +495,7 @@ static void line_aa(int x0,int y0,int x1,int y1,u32 c){
 #define BORDER   0x30363D
 #define TEXT     0xE6EDF3
 #define DIM      0x8B949E
-#define ACCENT   0x58A6FF
+#define ACCENT_BLUE 0x58A6FF          /* the default accent, and the fixed colour of app icons */
 #define GREEN    0x3FB950
 #define RED      0xF85149
 #define YELLOW   0xD29922
@@ -600,6 +605,7 @@ typedef struct {
     char title[40];
     u32 accent;
     int anim,anim_type,min_w,min_h;
+    int maxed,rx,ry,rw,rh;      /* maximized, and the geometry to go back to */
 } Win;
 
 static Win wins[MAX_WINDOWS];
@@ -612,6 +618,7 @@ static int resize_start_w=0,resize_start_h=0;
 static int resize_orig_x=0,resize_orig_y=0;
 static int mouse_x=512,mouse_y=384,mouse_btn=0,prev_btn=0;
 static u32  cfg_accent=0x58A6FF;
+#define ACCENT (cfg_accent)         /* the system accent: follows Settings -> Personalization */
 static int  cfg_24h=1,cfg_showsecs=1;
 static int  rctx_open=0,rctx_x=0,rctx_y=0,rctx_target=-1,rctx_hov=-1;
 /* Shared across all File Manager instances (real clipboard semantics —
@@ -711,9 +718,10 @@ static int wm_new(int id,int x,int y,int w,int h,const char*title,u32 accent){
     }
     int ztop=0;for(int k=0;k<win_count;k++)if(k!=i&&wins[k].z>=ztop)ztop=wins[k].z+1;
     wins[i].id=id;wins[i].x=x;wins[i].y=y;wins[i].w=w;wins[i].h=h;
-    wins[i].visible=1;wins[i].minimized=0;wins[i].z=ztop;wins[i].accent=accent;
+    wins[i].visible=1;wins[i].minimized=0;wins[i].z=ztop;wins[i].accent=cfg_accent;(void)accent;   /* every window follows the system accent */
     wins[i].anim=ANIM_TICKS;wins[i].anim_type=1;
     wins[i].min_w=200;wins[i].min_h=120;
+    wins[i].maxed=0;wins[i].rx=x;wins[i].ry=y;wins[i].rw=w;wins[i].rh=h;
     int k=0;while(title[k]&&k<39){wins[i].title[k]=title[k];k++;}wins[i].title[k]=0;
     focused=i;return i;
 }
@@ -750,8 +758,28 @@ static void btn_icon(int cx,int cy,int type,u32 col){
     else{outline(cx-3,cy-3,7,7,col);}
 }
 
+/* Maximize / restore. Restoring goes back to the geometry the window had before it was maximized (it used to jump to a
+ * fixed 560x420, smaller than some windows' minimum), never below the window's own minimum size, and fully on screen. */
+static void wm_toggle_max(Win*w){
+    if(!w->maxed){
+        w->rx=w->x;w->ry=w->y;w->rw=w->w;w->rh=w->h;w->maxed=1;
+        w->x=0;w->y=0;w->w=(int)FB_W;w->h=(int)FB_H-TBAR_H;
+    } else {
+        int nw=w->rw,nh=w->rh,nx=w->rx,ny=w->ry;
+        if(nw<w->min_w)nw=w->min_w;
+        if(nh<w->min_h)nh=w->min_h;
+        if(nw>(int)FB_W)nw=(int)FB_W;
+        if(nh>(int)FB_H-TBAR_H)nh=(int)FB_H-TBAR_H;
+        if(nx+nw>(int)FB_W)nx=(int)FB_W-nw;
+        if(ny+nh>(int)FB_H-TBAR_H)ny=(int)FB_H-TBAR_H-nh;
+        if(nx<0)nx=0;
+        if(ny<0)ny=0;
+        w->x=nx;w->y=ny;w->w=nw;w->h=nh;w->maxed=0;
+    }
+}
 static int wm_draw_frame(int i){
     Win*w=&wins[i];if(!w->visible)return 0;
+    if(!w->maxed){if(w->w<w->min_w)w->w=w->min_w;if(w->h<w->min_h)w->h=w->min_h;}   /* whatever changed the size, never below the minimum */
     int foc=(i==focused);
     int dx=w->x,dy=w->y,dw=w->w,dh=w->h;
     if(w->anim>0&&w->anim_type==1){
@@ -1544,6 +1572,7 @@ static long long np_clip_text(char*buf,int max){          /* the system clipboar
 #define LE_CLIP_GET(b,m) np_clip_text((char*)(b),(int)(m))
 /* #define NPX_TRACE 1 */   /* uncomment to log Open/Save dialog clicks and terminal click/selection details to the serial port ([npx] lines) */
 #include "notepad.h"
+#include "setview.h"            /* Settings window: layout, search, hit-testing, scrolling, keys (host-tested) */
 #include "fmview.h"             /* the File Manager window as pure geometry and logic (host-tested) */
 /* ═══ FILE MANAGER (v30) ═════════════════════════════════════════════════════════════════════════════════════
  * The window's geometry and logic live in fmview.h (host-tested); the data comes from the v29 extended listing
@@ -2541,7 +2570,7 @@ static void draw_stats(int x,int y,int w){
 
 /* ═══ ICONS ═════════════════════════════════════════════════════ */
 typedef struct{int x,y;const char*name;u32 color;}Icon;
-static Icon icons[]={{60,80,"Terminal",ACCENT},{60,180,"Files",GREEN},{60,280,"About",PURPLE},{60,380,"Notepad",YELLOW},{60,480,"Calc",0x58A6FF}};
+static Icon icons[]={{60,80,"Terminal",ACCENT_BLUE},{60,180,"Files",GREEN},{60,280,"About",PURPLE},{60,380,"Notepad",YELLOW},{60,480,"Calc",0x58A6FF}};
 #define N_ICONS 5
 static void resolve_icon_pos(int idx,int ax,int ay,int*oax,int*oay){
     int pad=SC(8);
@@ -2701,7 +2730,7 @@ static int menu_open=0,menu_sel=-1;
 static const char*menu_items[]={"Terminal","Files","About","Notepad","Calc","Settings","Shutdown"};
 #define N_MENU 7
 #define N_MENU_APPS 6
-static const u32 sm_colors[N_MENU_APPS]={ACCENT,GREEN,PURPLE,YELLOW,0x58A6FF,0x58A6FF};
+static const u32 sm_colors[N_MENU_APPS]={ACCENT_BLUE,GREEN,PURPLE,YELLOW,0x58A6FF,0x58A6FF};
 #define SM_W 480
 #define SM_H 560
 #define SM_X TBAR_SB_X
@@ -2985,7 +3014,7 @@ static void do_shutdown(void);
 static void do_restart(void);
 static void cfg_set_accent(u32 c){
     cfg_accent=c;
-    for(int i=0;i<win_count;i++)if(wins[i].id==WIN_TERMINAL)wins[i].accent=c;
+    for(int i=0;i<win_count;i++)if(wins[i].id!=WIN_FREE)wins[i].accent=c;
     cfg_save();
     notif_add("Settings","Accent color updated");
 }
@@ -2996,69 +3025,7 @@ static char youdo_err[64];
 static int  youdo_show=0;
 static int  session_elevated=0;
 
-static void draw_settings_content(int wi){
-    Win*w=&wins[wi];int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;
-    rect(x,y,cw,ch,0x0D1117);
-    int cy=y+16;
-    text(x+16,cy,"Accent Color",TEXT,0x0D1117);cy+=22;
-    hline(x+12,cy,cw-24,0x21262D);cy+=8;
-    for(int i=0;i<N_SW;i++){
-        int sx=x+16+i*44,sy=cy;
-        int sel=(sw_col[i]==cfg_accent),hov=in_box(mouse_x,mouse_y,sx,sy,36,36);
-        if(sel){rect(sx-3,sy-3,42,42,0xFFFFFF);}
-        else if(hov){rect(sx-2,sy-2,40,40,DIM);}
-        rect(sx,sy,36,36,sw_col[i]);
-        text_center(sx+18,sy+40,sw_lbl[i],DIM,0x0D1117);
-    }
-    cy+=66;
-    hline(x+12,cy,cw-24,0x21262D);cy+=10;
-    text(x+16,cy,"Clock Format",TEXT,0x0D1117);cy+=22;
-    {int bw=64,bh=24,bx1=x+16,bx2=x+88,by2=cy;
-     u32 b1=cfg_24h?cfg_accent:(in_box(mouse_x,mouse_y,bx1,by2,bw,bh)?0x21262D:0x13161B);
-     u32 b2=!cfg_24h?cfg_accent:(in_box(mouse_x,mouse_y,bx2,by2,bw,bh)?0x21262D:0x13161B);
-     rect(bx1,by2,bw,bh,b1);outline(bx1,by2,bw,bh,BORDER);
-     text_center(bx1+bw/2,by2+4,"24h",cfg_24h?BG:TEXT,b1);
-     rect(bx2,by2,bw,bh,b2);outline(bx2,by2,bw,bh,BORDER);
-     text_center(bx2+bw/2,by2+4,"12h",!cfg_24h?BG:TEXT,b2);}
-    cy+=34;
-    hline(x+12,cy,cw-24,0x21262D);cy+=10;
-    text(x+16,cy,"Clock Seconds",TEXT,0x0D1117);cy+=22;
-    {int bw=64,bh=24,bx1=x+16,bx2=x+88,by2=cy;
-     u32 b1=cfg_showsecs?cfg_accent:(in_box(mouse_x,mouse_y,bx1,by2,bw,bh)?0x21262D:0x13161B);
-     u32 b2=!cfg_showsecs?cfg_accent:(in_box(mouse_x,mouse_y,bx2,by2,bw,bh)?0x21262D:0x13161B);
-     rect(bx1,by2,bw,bh,b1);outline(bx1,by2,bw,bh,BORDER);
-     text_center(bx1+bw/2,by2+4,"Show",cfg_showsecs?BG:TEXT,b1);
-     rect(bx2,by2,bw,bh,b2);outline(bx2,by2,bw,bh,BORDER);
-     text_center(bx2+bw/2,by2+4,"Hide",!cfg_showsecs?BG:TEXT,b2);}
-    cy+=44;
-    hline(x+12,cy,cw-24,0x21262D);cy+=10;
-    text(x+16,cy,"Account",TEXT,0x0D1117);cy+=22;
-    {
-        int abw=cw-32,abh=26,abx=x+16,aby=cy;
-        int ahov=in_box(mouse_x,mouse_y,abx,aby,abw,abh);
-        rect(abx,aby,abw,abh,ahov?0x21262D:0x13161B);outline(abx,aby,abw,abh,BORDER);
-        text_center(abx+abw/2,aby+5,"Account Setup",TEXT,ahov?0x21262D:0x13161B);
-    }
-    cy+=36;
-    {
-        int wbw=cw-32,wbh=26,wbx=x+16,wby=cy;
-        int whov=in_box(mouse_x,mouse_y,wbx,wby,wbw,wbh);
-        int wset=wall_path[0]!=0;
-        u32 wbg=(whov&&wset)?0x21262D:0x13161B;
-        rect(wbx,wby,wbw,wbh,wbg);outline(wbx,wby,wbw,wbh,BORDER);
-        char wl[64];int wq;
-        if(wset){
-            const char*bn=wall_path;for(int k=0;wall_path[k];k++)if(wall_path[k]=='/')bn=wall_path+k+1;
-            wq=fmz_put_str(wl,0,"Reset wallpaper (");
-            for(int k=0;bn[k]&&k<16;k++)wl[wq++]=bn[k];
-            wl[wq++]=')';wl[wq]=0;
-        } else wq=fmz_put_str(wl,0,"Wallpaper: default (set in Files)");
-        text_center(wbx+wbw/2,wby+5,wl,wset?TEXT:DIM,wbg);
-    }
-    cy+=36;
-    hline(x+12,cy,cw-24,0x21262D);
-    text_center(x+cw/2,cy+16,"YouOS v0.3.0",DIM,0x0D1117);
-
+static void draw_youdo_overlay(int x,int y,int cw,int ch){
     if(youdo_open){
         int dw=280,dh=140,dx=x+(cw-dw)/2,dy2=y+(ch-dh)/2;
         rect(dx,dy2,dw,dh,0x161B22);outline(dx,dy2,dw,dh,cfg_accent);
@@ -3426,7 +3393,7 @@ static void xfer_open_window(const char*name,const char*title){
     if(i<0)i=wm_new(WIN_TRANSFER,(int)FB_W/2-210,(int)FB_H/2-110,420,190,title,GREEN);
     if(i>=0){
         wins[i].visible=1;wins[i].minimized=0;wins[i].w=420;wins[i].h=190;
-        wins[i].min_w=420;wins[i].min_h=190;wins[i].accent=GREEN;
+        wins[i].min_w=420;wins[i].min_h=190;
         wins[i].anim=ANIM_TICKS;wins[i].anim_type=1;
         {int k=0;while(title[k]&&k<30){wins[i].title[k]=title[k];k++;}wins[i].title[k]=0;}
         wm_focus(i);
@@ -4235,10 +4202,456 @@ static void open_calc(void){
     calc.error=0;calc.hist_count=0;
 }
 static int acct_setup_open=0,acct_setup_mode=0;
+/* ===== Settings window =====================================================================================
+ * Geometry, search, keys and scrolling are in setview.h (host-tested). Everything below is the drawing and the pages.
+ * Pages are written ONCE as immediate-mode functions that run in three modes with the same code, so what is drawn and
+ * what is clickable can never drift apart:  mode 0 = measure (only advance y: gives the page height for the
+ * scrollbar), mode 1 = draw, mode 2 = click (controls report a hit at the mouse position). */
+static char current_username[32];                 /* defined for real further down */
+static void settings_choose_picture(void);
+static SvState sv_st;
+static int sv_inited=0,sv_drag=0,sv_drag_off=0;
+static char sv_cpu_vendor[16],sv_cpu_brand[56],sv_hv_name[24];
+static int sv_cpu_done=0;
+static void sv_cpuid(u32 leaf,u32 sub,u32*a,u32*b,u32*c,u32*d){
+    __asm__ volatile("cpuid":"=a"(*a),"=b"(*b),"=c"(*c),"=d"(*d):"a"(leaf),"c"(sub));
+}
+static void sv_put4(char*o,int at,u32 v){for(int i=0;i<4;i++)o[at+i]=(char)((v>>(8*i))&0xFF);}
+/* Processor name and hypervisor, once, from CPUID (user mode may execute it; a hypervisor may answer it itself). */
+static void sv_cpu_probe(void){
+    if(sv_cpu_done)return;
+    sv_cpu_done=1;
+    u32 a,b,c,d;
+    sv_cpuid(0,0,&a,&b,&c,&d);
+    sv_put4(sv_cpu_vendor,0,b);sv_put4(sv_cpu_vendor,4,d);sv_put4(sv_cpu_vendor,8,c);sv_cpu_vendor[12]=0;
+    sv_cpu_brand[0]=0;
+    sv_cpuid(0x80000000u,0,&a,&b,&c,&d);
+    if(a>=0x80000004u){
+        char raw[49];
+        for(u32 l=0;l<3;l++){sv_cpuid(0x80000002u+l,0,&a,&b,&c,&d);sv_put4(raw,(int)l*16,a);sv_put4(raw,(int)l*16+4,b);sv_put4(raw,(int)l*16+8,c);sv_put4(raw,(int)l*16+12,d);}
+        raw[48]=0;
+        int s0=0,e=47;while(raw[s0]==' ')s0++;while(e>s0&&(raw[e]==' '||raw[e]==0))e--;
+        int n=0;for(int i=s0;i<=e&&n<55;i++){char ch=raw[i];sv_cpu_brand[n++]=(ch>=32&&ch<127)?ch:'?';}
+        sv_cpu_brand[n]=0;
+    }
+    if(!sv_cpu_brand[0]){int n=0;while(sv_cpu_vendor[n]&&n<55){sv_cpu_brand[n]=sv_cpu_vendor[n];n++;}sv_cpu_brand[n]=0;}
+    sv_cpuid(1,0,&a,&b,&c,&d);
+    if(c&(1u<<31)){
+        char v[13];
+        sv_cpuid(0x40000000u,0,&a,&b,&c,&d);
+        sv_put4(v,0,b);sv_put4(v,4,c);sv_put4(v,8,d);v[12]=0;
+        int is_kvm=v[0]=='K'&&v[1]=='V'&&v[2]=='M',is_tcg=v[0]=='T'&&v[1]=='C'&&v[2]=='G';
+        int p=0;
+        if(is_kvm)p=fmz_put_str(sv_hv_name,0,"KVM");
+        else if(is_tcg)p=fmz_put_str(sv_hv_name,0,"QEMU (TCG)");
+        else{for(int i=0;v[i]&&i<20;i++)sv_hv_name[p++]=(v[i]>=32&&v[i]<127)?v[i]:'?';}
+        sv_hv_name[p]=0;
+    } else fmz_put_str(sv_hv_name,0,"none (real hardware)");
+}
+
+typedef struct{int mode,x,w,y,oy,mx,my,top,bot,clicked;}SetUI;
+#define SU_CARD 0x161B22
+#define SU_SIDE 0x0B0F14
+static int su_in_body(const SetUI*u){return u->my>=u->top&&u->my<u->bot;}
+static int su_hit(const SetUI*u,int sx,int sy,int w,int h){return u->mode==2&&!u->clicked&&su_in_body(u)&&in_box(u->mx,u->my,sx,sy,w,h);}
+static int su_hover(const SetUI*u,int sx,int sy,int w,int h){return su_in_body(u)&&in_box(u->mx,u->my,sx,sy,w,h);}
+/* A card: rounded panel with a bold title and a one-line description. The caller adds controls inside and then
+ * advances u->y by su_end(). */
+static void su_card(SetUI*u,int h,const char*title,const char*desc){
+    if(u->mode!=1)return;
+    int sy=u->oy+u->y;
+    rect_round(u->x,sy,u->w,h,8,SU_CARD);outline_round(u->x,sy,u->w,h,8,BORDER);
+    text_bold(u->x+16,sy+12,title,TEXT,SU_CARD);
+    if(desc&&desc[0]){                                   /* one line; a longer description ends in "..." instead of leaving the card */
+        TwOut tw;tw_wrap(&tw,desc,(u->w-32)/8,1);
+        text(u->x+16,sy+32,tw.line[0],DIM,SU_CARD);
+    }
+}
+static void su_end(SetUI*u,int h){u->y+=h+12;}
+/* style: 0 normal, 1 primary (accent), 2 disabled. Returns 1 when clicked (click mode). */
+static int su_button(SetUI*u,int sx,int sy,int w,int h,const char*label,int style){
+    if(u->mode==1){
+        int hov=style!=2&&su_hover(u,sx,sy,w,h);
+        u32 bg=style==1?(hov?ablend(cfg_accent,0xFFFFFF,50):cfg_accent):(hov?0x2A313A:0x21262D);
+        u32 fg=style==1?BG:(style==2?0x565D66:TEXT);
+        rect_round(sx,sy,w,h,6,bg);
+        if(style!=1)outline_round(sx,sy,w,h,6,BORDER);
+        text_center(sx+w/2,sy+(h-16)/2,label,fg,bg);
+    }
+    if(style!=2&&su_hit(u,sx,sy,w,h)){u->clicked=1;return 1;}
+    return 0;
+}
+/* A row of n equal buttons, one selected (accent). Returns the clicked index or -1. */
+static int su_segment(SetUI*u,int sx,int sy,int bw,int h,const char*const*labels,int n,int sel){
+    int got=-1;
+    for(int i=0;i<n;i++){
+        int bx=sx+i*(bw+4);
+        if(u->mode==1){
+            int hov=su_hover(u,bx,sy,bw,h);
+            u32 bg=i==sel?cfg_accent:(hov?0x2A313A:0x21262D);
+            rect_round(bx,sy,bw,h,6,bg);
+            if(i!=sel)outline_round(bx,sy,bw,h,6,BORDER);
+            text_center(bx+bw/2,sy+(h-16)/2,labels[i],i==sel?BG:TEXT,bg);
+        }
+        if(su_hit(u,bx,sy,bw,h)){u->clicked=1;got=i;}
+    }
+    return got;
+}
+/* Wrapped text; returns its height in pixels. */
+static int su_note(SetUI*u,int sx,int sy,int wpx,const char*s,u32 col,int maxlines){
+    TwOut tw;tw_wrap(&tw,s,wpx/8,maxlines);
+    if(u->mode==1)for(int i=0;i<tw.n;i++)text(sx,sy+i*16,tw.line[i],col,SU_CARD);
+    return tw.n*16;
+}
+/* label on the left, wrapped value on the right; returns the row height */
+static int su_row(SetUI*u,int sx,int sy,const char*label,const char*val){
+    if(u->mode==1)text(sx,sy,label,DIM,SU_CARD);
+    int h=su_note(u,sx+150,sy,u->w-32-150,val,TEXT,2);
+    return h+6;
+}
+static void su_put2(char*o,int*p,int v){o[(*p)++]=(char)('0'+(v/10)%10);o[(*p)++]=(char)('0'+v%10);}
+
+static void sp_personal(SetUI*u){
+    int sy,cx=u->x+16;
+    /* accent colour */
+    su_card(u,124,"Accent color","Highlights, buttons and the active window");
+    sy=u->oy+u->y;
+    for(int i=0;i<N_SW;i++){
+        int bx=cx+i*56,by=sy+54;
+        if(u->mode==1){
+            int sel=sw_col[i]==cfg_accent,hov=su_hover(u,bx,by,40,40);
+            if(sel)rect_round(bx-3,by-3,46,46,8,0xFFFFFF);else if(hov)rect_round(bx-2,by-2,44,44,8,DIM);
+            rect_round(bx,by,40,40,6,sw_col[i]);
+            text_center(bx+20,by+44,sw_lbl[i],DIM,SU_CARD);
+        }
+        if(su_hit(u,bx,by,40,40)){u->clicked=1;cfg_set_accent(sw_col[i]);}
+    }
+    su_end(u,124);
+    /* wallpaper */
+    su_card(u,224,"Wallpaper","The picture behind the windows");
+    sy=u->oy+u->y;
+    {
+        int px0=cx,py0=sy+54,pw=192,ph=108;
+        if(u->mode==1){
+            if(wallpaper_loaded){
+                for(int yy=0;yy<ph;yy++){int sr=yy*(int)FB_H/ph;for(int xx=0;xx<pw;xx++)px(px0+xx,py0+yy,wallpaper_pixels[sr*(int)FB_W+xx*(int)FB_W/pw]);}
+            } else {
+                for(int yy=0;yy<ph;yy++)hline(px0,py0+yy,pw,ablend(0x0D1117,0x1F6FEB,yy*70/ph));
+                text_center(px0+pw/2,py0+ph/2-8,"Built-in",DIM,ablend(0x0D1117,0x1F6FEB,35));
+            }
+            outline_round(px0,py0,pw,ph,4,BORDER);
+        }
+        int rx=cx+208,rw=u->w-16-208-16;
+        const char*bn=wall_path;for(int k=0;wall_path[k];k++)if(wall_path[k]=='/')bn=wall_path+k+1;
+        if(u->mode==1){
+            char nm[40];int q=0;
+            if(wall_path[0]){for(int k=0;bn[k]&&q<(rw/8);k++)nm[q++]=bn[k];}else q=fmz_put_str(nm,0,"Default");
+            nm[q]=0;
+            text_bold(rx,sy+54,nm,TEXT,SU_CARD);
+            if(wall_path[0]){
+                char pth[64];int pq=0;int pl=0;while(wall_path[pl])pl++;int cols=rw/8;
+                if(pl<=cols){for(int k=0;k<pl;k++)pth[pq++]=wall_path[k];}
+                else{pq=fmz_put_str(pth,0,"...");for(int k=pl-(cols-3);k<pl&&pq<62;k++)pth[pq++]=wall_path[k];}
+                pth[pq]=0;text(rx,sy+74,pth,DIM,SU_CARD);
+                if(!wallpaper_loaded)text(rx,sy+92,"Could not load",RED,SU_CARD);
+            } else text(rx,sy+74,"Built-in picture",DIM,SU_CARD);
+        }
+        /* the buttons sit under the preview so the card also fits the minimum window width */
+        if(su_button(u,cx,sy+172,150,30,"Choose picture...",1))settings_choose_picture();
+        if(su_button(u,cx+158,sy+172,100,30,"Use default",wall_path[0]?0:2))wall_clear();
+        su_note(u,rx,sy+112,rw,"BMP, PNG or JPEG, up to 1920x1080 pixels and 6 MiB.",DIM,3);
+    }
+    su_end(u,224);
+    su_card(u,92,"Fonts","");
+    sy=u->oy+u->y;
+    su_note(u,cx,sy+34,u->w-32,"The built-in 8x16 bitmap font is the only font for now. More fonts arrive together with Unicode support.",DIM,3);
+    su_end(u,92);
+}
+static void sp_display(SetUI*u){
+    int sy,cx=u->x+16;
+    su_card(u,152,"Screen","Set by the boot loader (GRUB)");
+    sy=u->oy+u->y;
+    char s[64];int p;
+    p=fmz_put_u64(s,0,(u64)FB_W);p=fmz_put_str(s,p," x ");p=fmz_put_u64(s,p,(u64)FB_H);p=fmz_put_str(s,p,", 32-bit color");s[p]=0;
+    int yy=sy+56;yy+=su_row(u,cx,yy,"Resolution",s);
+    p=fmz_put_u64(s,0,(u64)UIS);p=fmz_put_str(s,p,"%");s[p]=0;
+    yy+=su_row(u,cx,yy,"Interface scale",s);
+    su_note(u,cx,yy+4,u->w-32,"Changing the resolution while running is not supported yet.",DIM,2);
+    su_end(u,152);
+}
+static void sp_sound(SetUI*u){
+    int sy,cx=u->x+16;
+    su_card(u,96,"Output and volume","Audio devices and loudness");
+    sy=u->oy+u->y;
+    su_note(u,cx,sy+54,u->w-32,"Sound settings are not implemented yet. The Music player can play WAV files through the AC97 driver.",DIM,3);
+    su_end(u,96);
+}
+static void sp_network(SetUI*u){
+    static const char*const names[4]={"Wi-Fi","Bluetooth","Ethernet (LAN)","VPN"};
+    static const char*const errs[4]={"Cannot find Wi-Fi hardware","Cannot find Bluetooth hardware","Cannot find LAN hardware","Cannot find VPN hardware"};
+    static const char*const sub[4]={"Wireless networks","Wireless devices","Wired network","Private network tunnels"};
+    for(int i=0;i<4;i++){
+        su_card(u,i==2?124:84,names[i],sub[i]);
+        int sy=u->oy+u->y,cx=u->x+16;
+        if(u->mode==1){
+            rect_round(cx,sy+56,6,16,2,RED);
+            text(cx+16,sy+56,errs[i],RED,SU_CARD);
+        }
+        if(i==2)su_note(u,cx,sy+78,u->w-32,"The kernel has a network driver, but there is no settings interface for it yet.",DIM,2);
+        su_end(u,i==2?124:84);
+    }
+}
+static void sp_datetime(SetUI*u){
+    int sy,cx=u->x+16;
+    su_card(u,92,"Current date and time","From the hardware clock (read as UTC)");
+    sy=u->oy+u->y;
+    if(u->mode==1){
+        char s[40];int p=0;
+        p=fmz_put_u64(s,p,(u64)g_yr);s[p++]='-';su_put2(s,&p,g_mo);s[p++]='-';su_put2(s,&p,g_dy);s[p++]=' ';s[p++]=' ';
+        su_put2(s,&p,g_hh);s[p++]=':';su_put2(s,&p,g_mi);s[p++]=':';su_put2(s,&p,g_ss);s[p]=0;
+        text_big(cx,sy+54,s,TEXT,SU_CARD);
+    }
+    su_end(u,92);
+    su_card(u,92,"Clock format","Taskbar and clock widget");
+    sy=u->oy+u->y;
+    { static const char*const l[2]={"24-hour","12-hour"};
+      int g=su_segment(u,cx,sy+52,110,28,l,2,cfg_24h?0:1);
+      if(g>=0){cfg_24h=g==0;cfg_save();} }
+    su_end(u,92);
+    su_card(u,92,"Show seconds","In the taskbar and the clock widget");
+    sy=u->oy+u->y;
+    { static const char*const l[2]={"Show","Hide"};
+      int g=su_segment(u,cx,sy+52,110,28,l,2,cfg_showsecs?0:1);
+      if(g>=0){cfg_showsecs=g==0;cfg_save();} }
+    su_end(u,92);
+    su_card(u,92,"Set date and time","Change the clock by hand");
+    sy=u->oy+u->y;
+    su_button(u,cx,sy+52,120,28,"Change...",2);
+    su_note(u,cx+132,sy+54,u->w-32-132,"Coming next.",DIM,1);
+    su_end(u,92);
+    su_card(u,92,"Set time automatically","From a network time server");
+    sy=u->oy+u->y;
+    su_note(u,cx,sy+54,u->w-32,"Needs a network time source, which YouOS does not have yet.",DIM,2);
+    su_end(u,92);
+    su_card(u,92,"Time zone","Adapts the clock to your location");
+    sy=u->oy+u->y;
+    su_note(u,cx,sy+54,u->w-32,"The clock shows UTC. Time zones come next.",DIM,2);
+    su_end(u,92);
+}
+static void sp_language(SetUI*u){
+    static const char*const t[3]={"System language","Keyboard layout","Input languages"};
+    static const char*const d[3]={"Language of menus and messages","How keys map to characters","Languages you can type in"};
+    static const char*const v[3]={"English","US (QWERTY)","English (US)"};
+    for(int i=0;i<3;i++){
+        su_card(u,96,t[i],d[i]);
+        int sy=u->oy+u->y,cx=u->x+16;
+        if(u->mode==1)text(cx,sy+56,v[i],TEXT,SU_CARD);
+        su_end(u,96);
+    }
+    su_card(u,80,"More languages","");
+    su_note(u,u->x+16,u->oy+u->y+34,u->w-32,"Other languages, including right-to-left scripts such as Arabic, need Unicode support in the text engine and the font. That is planned.",DIM,3);
+    su_end(u,80);
+}
+static void settings_account_setup(void);
+static void sp_users(SetUI*u){
+    int sy,cx=u->x+16;
+    su_card(u,116,"Account","The user signed in on this computer");
+    sy=u->oy+u->y;
+    if(u->mode==1){
+        char s[64];int p=fmz_put_str(s,0,"Signed in as ");
+        if(current_username[0])p=fmz_put_str(s,p,current_username);else p=fmz_put_str(s,p,"(unknown)");
+        s[p]=0;text(cx,sy+54,s,TEXT,SU_CARD);
+    }
+    if(su_button(u,cx,sy+78,150,28,"Account setup...",1))settings_account_setup();
+    su_end(u,116);
+}
+static void sp_storage(SetUI*u){
+    int sy,cx=u->x+16;
+    su_card(u,96,"Disk usage","How much of the disk is used");
+    sy=u->oy+u->y;
+    su_note(u,cx,sy+54,u->w-32,"A usage bar needs a file system call that does not exist yet. Coming next.",DIM,3);
+    su_end(u,96);
+}
+static void sp_files(SetUI*u){
+    int sy,cx=u->x+16;
+    su_card(u,132,"File size units","How the File Manager shows sizes");
+    sy=u->oy+u->y;
+    { static const char*const l[2]={"Decimal (KB = 1000)","Binary (KiB = 1024)"};
+      int bw=(u->w-36)/2;if(bw>184)bw=184;                /* two buttons side by side; they shrink in a narrow window */
+      int g=su_segment(u,cx,sy+52,bw,28,l,2,fmz_is_binary()?1:0);
+      if(g>=0)units_set(g==1,1); }
+    su_note(u,cx,sy+92,u->w-32,"A 20,000,000-byte file is 20.0 MB in decimal and 19.0 MiB in binary.",DIM,2);
+    su_end(u,132);
+}
+static void sp_updates(SetUI*u){
+    int sy,cx=u->x+16;
+    su_card(u,124,"YouOS updates","You are running YouOS v0.3.0");
+    sy=u->oy+u->y;
+    if(u->mode==1){char s[64];int p=fmz_put_str(s,0,"Build ");p=fmz_put_str(s,p,__DATE__);s[p++]=' ';p=fmz_put_str(s,p,__TIME__);s[p]=0;text(cx,sy+54,s,DIM,SU_CARD);}
+    if(su_button(u,cx,sy+80,170,28,"Check for updates",1))notif_add("YouOS updates","No update server is available yet");
+    su_end(u,124);
+    su_card(u,108,"Driver updates","Drivers for your hardware");
+    sy=u->oy+u->y;
+    if(su_button(u,cx,sy+56,170,28,"Check for drivers",0))notif_add("Driver updates","No update server is available yet");
+    su_end(u,108);
+}
+static void sp_info(SetUI*u){
+    int sy,cx=u->x+16;
+    sv_cpu_probe();
+    su_card(u,156,"About this device","");
+    sy=u->oy+u->y;
+    char s[96];int p;
+    int yy=sy+40;
+    yy+=su_row(u,cx,yy,"System","YouOS");
+    yy+=su_row(u,cx,yy,"Version","v0.3.0");
+    p=fmz_put_str(s,0,__DATE__);s[p++]=' ';p=fmz_put_str(s,p,__TIME__);s[p]=0;
+    yy+=su_row(u,cx,yy,"Build",s);
+    p=fmz_put_u64(s,0,(u64)FB_W);p=fmz_put_str(s,p," x ");p=fmz_put_u64(s,p,(u64)FB_H);s[p]=0;
+    yy+=su_row(u,cx,yy,"Display",s);
+    { u64 tot=sys_mem_total()*4/1024,fr=sys_meminfo()*4/1024;
+      p=fmz_put_u64(s,0,tot);p=fmz_put_str(s,p," MB, ");p=fmz_put_u64(s,p,fr);p=fmz_put_str(s,p," MB free");s[p]=0; }
+    yy+=su_row(u,cx,yy,"Memory",s);
+    su_end(u,156);
+    su_card(u,128,"Processor","From CPUID");
+    sy=u->oy+u->y;
+    yy=sy+56;
+    yy+=su_row(u,cx,yy,"Model",sv_cpu_brand);
+    yy+=su_row(u,cx,yy,"Vendor",sv_cpu_vendor);
+    su_end(u,128);
+    su_card(u,84,"Virtual machine","");
+    sy=u->oy+u->y;
+    su_row(u,cx,sy+40,"Hypervisor",sv_hv_name);
+    su_end(u,84);
+}
+/* Runs a page in the given mode (see above). Afterwards u->y is the page's content height. */
+static void settings_page(SetUI*u,int page){
+    u->y=16;
+    switch(page){
+        case SV_P_PERSONAL:sp_personal(u);break;
+        case SV_P_DISPLAY:sp_display(u);break;
+        case SV_P_SOUND:sp_sound(u);break;
+        case SV_P_NETWORK:sp_network(u);break;
+        case SV_P_DATETIME:sp_datetime(u);break;
+        case SV_P_LANGUAGE:sp_language(u);break;
+        case SV_P_USERS:sp_users(u);break;
+        case SV_P_STORAGE:sp_storage(u);break;
+        case SV_P_FILES:sp_files(u);break;
+        case SV_P_UPDATES:sp_updates(u);break;
+        case SV_P_INFO:sp_info(u);break;
+        default:break;
+    }
+    u->y+=8;
+}
+static void settings_ui_init(SetUI*u,const Win*w,const SvLayout*L,int mode,int scroll){
+    int x=w->x,y=w->y+TITLEBAR_H;
+    u->mode=mode;u->x=x+L->body.x+24;u->w=L->body.w-48;u->y=0;
+    u->oy=y+L->body.y-scroll;u->mx=mouse_x;u->my=mouse_y;
+    u->top=y+L->body.y;u->bot=y+L->body.y+L->body.h;u->clicked=0;
+}
+static int settings_page_height(const Win*w,const SvLayout*L,int page){
+    SetUI u;settings_ui_init(&u,w,L,0,0);
+    settings_page(&u,page);
+    return u.y;
+}
+static const u32 sv_page_col[SV_P_COUNT]={0xBC8CFF,0x58A6FF,0xF78166,0x3FB950,0xD29922,0x39C5CF,0xF85149,0x8B949E,0xDB61A2,0x2EA043,0x79C0FF};
+static void sv_draw_search(int x,int y,const SvLayout*L){
+    const SvRect*s=&L->search;int sx=x+s->x,sy=y+s->y;
+    rect_round(sx,sy,s->w,s->h,8,SU_CARD);
+    outline_round(sx,sy,s->w,s->h,8,sv_st.q_focus?cfg_accent:BORDER);
+    circle(sx+17,sy+13,6,DIM);circle(sx+17,sy+13,4,SU_CARD);          /* magnifier */
+    for(int k=0;k<5;k++){px(sx+21+k,sy+17+k,DIM);px(sx+22+k,sy+17+k,DIM);}
+    int tx=sx+32;
+    if(sv_st.q.len==0){if(!sv_st.q_focus)text(tx,sy+7,"Search settings",DIM,SU_CARD);}
+    else{
+        int vs=sv_st.q.cursor>14?sv_st.q.cursor-14:0;
+        int a,b;le_sel(&sv_st.q,&a,&b);
+        for(int i=vs;i<sv_st.q.len&&i-vs<15;i++){
+            int hl=i>=a&&i<b;
+            glyph(tx+(i-vs)*8,sy+7,sv_st.qbuf[i],hl?BG:TEXT,hl?cfg_accent:SU_CARD);
+        }
+    }
+    if(sv_st.q_focus&&((g_now_ticks/50)&1)==0){int cxp=tx+(sv_st.q.cursor-(sv_st.q.cursor>14?sv_st.q.cursor-14:0))*8;vline(cxp,sy+6,18,TEXT);}
+    if(sv_st.q.len>0){
+        const SvRect*c=&L->clear;int hov=in_box(mouse_x,mouse_y,x+c->x,y+c->y,c->w,c->h);
+        text_center(x+c->x+c->w/2,y+c->y+(c->h-16)/2,"x",hov?TEXT:DIM,SU_CARD);
+    }
+}
+static void draw_youdo_overlay(int x,int y,int cw,int ch);
+static void draw_settings_content(int wi){
+    Win*w=&wins[wi];int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;
+    if(!sv_inited){sv_init(&sv_st);sv_inited=1;}
+    SvLayout L;sv_layout(cw,ch,&L);
+    int searching=sv_searching(&sv_st);
+    int ph=settings_page_height(w,&L,sv_st.page);
+    int content_h=sv_cur_content_h(&sv_st,ph);
+    sv_set_scroll(&sv_st,sv_clamp_scroll(&L,content_h,sv_cur_scroll(&sv_st)));
+    int scroll=sv_cur_scroll(&sv_st);
+    rect(x,y,cw,ch,BG);
+    /* sidebar */
+    rect(x,y,L.side.w,ch,SU_SIDE);vline(x+L.side.w-1,y,ch,BORDER);
+    sv_draw_search(x,y,&L);
+    for(int i=0;i<SV_P_COUNT;i++){
+        SvRect r=sv_page_rect(&L,i);int rx=x+r.x,ry=y+r.y;
+        int sel=!searching&&i==sv_st.page,hov=in_box(mouse_x,mouse_y,rx,ry,r.w,r.h);
+        if(sel){rect_round(rx,ry,r.w,r.h,6,ablend(SU_SIDE,cfg_accent,50));rect_round(rx,ry+7,3,r.h-14,1,cfg_accent);}
+        else if(hov)rect_round(rx,ry,r.w,r.h,6,SU_CARD);
+        u32 rowbg=sel?ablend(SU_SIDE,cfg_accent,50):(hov?SU_CARD:SU_SIDE);
+        rect_round(rx+10,ry+4,22,22,5,sv_page_col[i]);
+        { char ini[2];ini[0]=sv_page_label(i)[0];ini[1]=0;text_bold(rx+10+7,ry+4+3,ini,BG,sv_page_col[i]); }
+        text(rx+42,ry+(r.h-16)/2,sv_page_label(i),sel?TEXT:ablend(TEXT,DIM,60),rowbg);
+    }
+    /* header */
+    rect(x+L.head.x,y+L.head.y,L.head.w,L.head.h,BG);
+    if(searching){
+        text_big(x+L.head.x+24,y+6,"Search results",TEXT,BG);
+        char s[80];int p=fmz_put_u64(s,0,(u64)sv_st.nres);p=fmz_put_str(s,p,sv_st.nres==1?" setting matches \"":" settings match \"");
+        for(int k=0;sv_st.qbuf[k]&&p<70;k++)s[p++]=sv_st.qbuf[k];
+        s[p++]='"';s[p]=0;text(x+L.head.x+24,y+42,s,DIM,BG);
+    } else {
+        text_big(x+L.head.x+24,y+6,sv_page_label(sv_st.page),TEXT,BG);
+        text(x+L.head.x+24,y+42,sv_page_blurb(sv_st.page),DIM,BG);
+    }
+    hline(x+L.head.x,y+L.head.h-1,L.head.w,BORDER);
+    /* body, clipped so scrolled content cannot spill over the header, the sidebar or the desktop */
+    clip_set(x+L.body.x,y+L.body.y,L.body.w+SV_SCROLL_W,L.body.h);
+    if(searching){
+        if(sv_st.nres==0){
+            text_center(x+L.body.x+L.body.w/2,y+L.body.y+48,"No settings match your search",DIM,BG);
+            text_center(x+L.body.x+L.body.w/2,y+L.body.y+72,"Try a different word, for example \"wallpaper\" or \"clock\"",DIM,BG);
+        }
+        for(int i=0;i<sv_st.nres;i++){
+            SvRect r=sv_result_rect(&L,i,scroll);int rx=x+r.x,ry=y+r.y;
+            int hov=in_box(mouse_x,mouse_y,rx,ry,r.w,r.h)&&mouse_y>=y+L.body.y;
+            int sel=i==sv_st.sel_res;
+            u32 bg=sel?ablend(SU_CARD,cfg_accent,40):(hov?0x1C2128:SU_CARD);
+            rect_round(rx,ry,r.w,r.h,8,bg);outline_round(rx,ry,r.w,r.h,8,sel?cfg_accent:BORDER);
+            int pg=sv_st.res[i].page;
+            rect_round(rx+12,ry+13,22,22,5,sv_page_col[pg]);
+            { char ini[2];ini[0]=sv_page_label(pg)[0];ini[1]=0;text_bold(rx+12+7,ry+13+3,ini,BG,sv_page_col[pg]); }
+            text_bold(rx+48,ry+7,SV_ITEMS[sv_st.res[i].item].title,TEXT,bg);
+            text(rx+48,ry+26,sv_page_label(pg),DIM,bg);
+        }
+    } else {
+        SetUI u;settings_ui_init(&u,w,&L,1,scroll);
+        settings_page(&u,sv_st.page);
+    }
+    clip_reset();
+    /* scrollbar */
+    { SvRect t;
+      if(sv_thumb(&L,content_h,scroll,&t)){
+          int hov=in_box(mouse_x,mouse_y,x+t.x,y+t.y,t.w,t.h)||sv_drag;
+          rect_round(x+t.x+2,y+t.y,t.w-4,t.h,3,hov?DIM:BORDER);
+      } }
+    if(youdo_open)draw_youdo_overlay(x,y,cw,ch);
+}
+
 static void open_settings(void){
     int i=find_win(WIN_SETTINGS);
     if(i>=0){wins[i].visible=1;wins[i].minimized=0;wm_focus(i);settings_win_idx=i;}
-    else settings_win_idx=wm_new(WIN_SETTINGS,200,120,320,440,"Settings",0x58A6FF);
+    else{
+        settings_win_idx=wm_new(WIN_SETTINGS,160,90,SV_DEF_W,SV_DEF_H+TITLEBAR_H,"Settings",0x58A6FF);
+        if(settings_win_idx>=0){wins[settings_win_idx].min_w=SV_MIN_W;wins[settings_win_idx].min_h=SV_MIN_H+TITLEBAR_H;}
+    }
 }
 /* ═══ SHA-256 ═══════════════════════════════════════════════════ */
 static const u32 sha256_k[64]={
@@ -6052,6 +6465,92 @@ static void fm_frame_input(void){
     fm_current=sv;
 }
 
+/* ---- Settings: actions and input (placed here because they need the account and File Manager code above) ---- */
+static void settings_account_setup(void){
+    if(current_uid!=0&&!session_elevated){youdo_open=1;youdo_pw_len=0;youdo_pw[0]=0;youdo_err[0]=0;youdo_show=0;}
+    else acct_setup_run(0);
+}
+/* TEMPORARY: a proper picture chooser (the Open dialog with an image filter) comes next; until then the File Manager
+ * does the choosing, with its "Set as wallpaper" menu entry. */
+static void settings_choose_picture(void){
+    open_files();
+    notif_add("Choose a picture","Right-click it, then Set as wallpaper");
+}
+static void settings_layout(const Win*w,SvLayout*L){sv_layout(w->w,w->h-TITLEBAR_H,L);}
+static void settings_click(Win*w){
+    if(!sv_inited){sv_init(&sv_st);sv_inited=1;}
+    SvLayout L;settings_layout(w,&L);
+    int x=w->x,y=w->y+TITLEBAR_H,rx=mouse_x-x,ry=mouse_y-y;
+    int ph=settings_page_height(w,&L,sv_st.page);
+    int ch2=sv_cur_content_h(&sv_st,ph);
+    SvHit h=sv_hit(&L,&sv_st,ph,rx,ry);
+    if(h.kind==SV_H_THUMB){SvRect t;sv_thumb(&L,ch2,sv_cur_scroll(&sv_st),&t);sv_drag=1;sv_drag_off=ry-t.y;return;}
+    if(h.kind==SV_H_SEARCH){
+        sv_click(&sv_st,&L,ph,rx,ry);                                   /* focus */
+        int vs=sv_st.q.cursor>14?sv_st.q.cursor-14:0;
+        int col=vs+(rx-(L.search.x+32)+4)/8;
+        if(col<0)col=0;if(col>sv_st.q.len)col=sv_st.q.len;
+        le_click(&sv_st.q,col,0);
+        return;
+    }
+    if(h.kind==SV_H_BODY&&!sv_searching(&sv_st)){
+        sv_st.q_focus=0;
+        SetUI u;settings_ui_init(&u,w,&L,2,sv_cur_scroll(&sv_st));
+        settings_page(&u,sv_st.page);
+        return;
+    }
+    sv_click(&sv_st,&L,ph,rx,ry);
+}
+static void settings_key(int wi,int ch,int shift,int ctrl){
+    if(!sv_inited){sv_init(&sv_st);sv_inited=1;}
+    SvLayout L;settings_layout(&wins[wi],&L);
+    sv_key(&sv_st,&L,ch,shift,ctrl);
+}
+static void settings_wheel(int wi,int delta){
+    if(!sv_inited)return;
+    Win*w=&wins[wi];SvLayout L;settings_layout(w,&L);
+    int ph=settings_page_height(w,&L,sv_st.page);
+    sv_wheel(&sv_st,&L,ph,-delta);                                      /* the wheel reports + for "up" */
+}
+static void settings_drag_update(int held){
+    if(!sv_drag)return;
+    if(!held||settings_win_idx<0){sv_drag=0;return;}
+    Win*w=&wins[settings_win_idx];SvLayout L;settings_layout(w,&L);
+    int ph=settings_page_height(w,&L,sv_st.page),ch2=sv_cur_content_h(&sv_st,ph);
+    SvRect t;sv_thumb(&L,ch2,sv_cur_scroll(&sv_st),&t);
+    int ry=mouse_y-(w->y+TITLEBAR_H);
+    sv_set_scroll(&sv_st,sv_scroll_from_y(&L,ch2,ry-sv_drag_off+t.h/2));
+}
+
+/* One wheel report (+ = up) to whatever is under the pointer. Pulled out of main() so it can be tested on the host. */
+static int wheel_logs=0;                              /* the first 40 wheel reports are logged: "[wheel] ..." */
+static void wheel_log(long wdelta,int top,int before,int after){
+    if(wheel_logs>=40)return;
+    wheel_logs++;
+    char ln[120];int p=fmz_put_str(ln,0,"[wheel] ");
+    if(wdelta<0){ln[p++]='-';p=fmz_put_u64(ln,p,(u64)(-wdelta));}else p=fmz_put_u64(ln,p,(u64)wdelta);
+    p=fmz_put_str(ln,p," at ");p=fmz_put_u64(ln,p,(u64)(mouse_x<0?0:mouse_x));ln[p++]=',';p=fmz_put_u64(ln,p,(u64)(mouse_y<0?0:mouse_y));
+    if(top<0)p=fmz_put_str(ln,p," no window under the pointer");
+    else{p=fmz_put_str(ln,p," window id ");p=fmz_put_u64(ln,p,(u64)(wins[top].id<0?0:wins[top].id));p=fmz_put_str(ln,p," scroll ");p=fmz_put_u64(ln,p,(u64)(before<0?0:before));p=fmz_put_str(ln,p," -> ");p=fmz_put_u64(ln,p,(u64)(after<0?0:after));}
+    ln[p++]='\n';ln[p]=0;sys_dbglog(ln,(u64)p);
+}
+static void wheel_dispatch(long wdelta){
+    if(!wdelta)return;
+                if(g_cbp_open){cbp_wheel(&g_cbp,cbh_count(&g_cbh),-(int)wdelta);}
+                else if(notif_center_open&&in_box(mouse_x,mouse_y,NC_X,NC_Y,NC_W,NC_H)){
+                    if(wdelta<0&&notif_scroll+NC_MAX_VISIBLE<notif_count)notif_scroll++;
+                    else if(wdelta>0&&notif_scroll>0)notif_scroll--;
+                } else if(!notif_center_open){
+                    int top=-1,bz=-1;
+                    for(int k=0;k<win_count;k++)
+                        if(wins[k].visible&&!wins[k].minimized&&in_box(mouse_x,mouse_y,wins[k].x,wins[k].y,wins[k].w,wins[k].h)&&wins[k].z>=bz){bz=wins[k].z;top=k;}
+                    if(top>=0&&wins[top].id==WIN_NOTEPAD)npx_wheel(top,(int)wdelta);
+                    else if(top>=0&&wins[top].id==WIN_FILES)fm_wheel(top,(int)wdelta);
+                    else if(top>=0&&wins[top].id==WIN_SETTINGS){int b0=sv_cur_scroll(&sv_st);settings_wheel(top,(int)wdelta);wheel_log(wdelta,top,b0,sv_cur_scroll(&sv_st));}
+                    else wheel_log(wdelta,top,0,0);
+                }
+}
+
 int main(void){
     u64 info[5];
     {const char*bl="[desktop] build " YOUOS_BUILD "\n";int n=0;while(bl[n])n++;sys_write(1,bl,(u64)n);}
@@ -6356,8 +6855,7 @@ int main(void){
                 }
                 /* maximize */
                 if(in_box(mouse_x,mouse_y,w->x+40,w->y+7,14,14)){
-                    if(w->w<700){w->x=0;w->y=0;w->w=(int)FB_W;w->h=(int)FB_H-TBAR_H;}
-                    else{w->x=100;w->y=60;w->w=560;w->h=420;}
+                    wm_toggle_max(w);
                     goto click_done;
                 }
                 /* resize edges */
@@ -6375,7 +6873,7 @@ int main(void){
                     if(on_r)edge=1;if(on_b)edge=2;if(on_l)edge=4;if(on_t)edge=5;
                     if(on_br)edge=3;if(on_tl)edge=6;if(on_tr)edge=7;if(on_bl)edge=8;
                     if(edge){
-                        resize_win=hit;resize_edge=edge;
+                        resize_win=hit;resize_edge=edge;w->maxed=0;
                         resize_start_x=mouse_x;resize_start_y=mouse_y;
                         resize_start_w=w->w;resize_start_h=w->h;
                         resize_orig_x=w->x;resize_orig_y=w->y;
@@ -6384,7 +6882,7 @@ int main(void){
                 }
                 /* drag titlebar */
                 if(in_box(mouse_x,mouse_y,w->x+60,w->y,w->w-60,TITLEBAR_H)){
-                    drag_win=hit;drag_ox=mouse_x-w->x;drag_oy=mouse_y-w->y;goto click_done;
+                    drag_win=hit;drag_ox=mouse_x-w->x;drag_oy=mouse_y-w->y;w->maxed=0;goto click_done;
                 }
                 /* notepad toolbar */
                     /* error dialog click — checked first (only meaningful
@@ -6451,30 +6949,7 @@ int main(void){
                     }
                     goto click_done;
                 }
-                if(w->id==WIN_SETTINGS&&!w->minimized){
-                    int base=w->y+TITLEBAR_H;
-                    for(int si=0;si<N_SW;si++){
-                        if(in_box(mouse_x,mouse_y,w->x+16+si*44,base+46,36,36)){
-                            cfg_set_accent(sw_col[si]);goto click_done;
-                        }
-                    }
-                    if(in_box(mouse_x,mouse_y,w->x+16,base+144,64,24)){cfg_24h=1;cfg_save();goto click_done;}
-                    if(in_box(mouse_x,mouse_y,w->x+88,base+144,64,24)){cfg_24h=0;cfg_save();goto click_done;}
-                    if(in_box(mouse_x,mouse_y,w->x+16,base+210,64,24)){cfg_showsecs=1;cfg_save();goto click_done;}
-                    if(in_box(mouse_x,mouse_y,w->x+88,base+210,64,24)){cfg_showsecs=0;cfg_save();goto click_done;}
-                    if(in_box(mouse_x,mouse_y,w->x+16,base+286,w->w-32,26)){
-                        if(current_uid!=0&&!session_elevated){
-                            youdo_open=1;youdo_pw_len=0;youdo_pw[0]=0;youdo_err[0]=0;youdo_show=0;
-                        } else {
-                            acct_setup_run(0);
-                        }
-                        goto click_done;
-                    }
-                    if(in_box(mouse_x,mouse_y,w->x+16,base+322,w->w-32,26)){
-                        if(wall_path[0])wall_clear();
-                        goto click_done;
-                    }
-                }
+                if(w->id==WIN_SETTINGS&&!w->minimized){settings_click(w);goto click_done;}
                 /* file manager interactions */
                 if(w->id==WIN_FILES&&!w->minimized){fm_click(hit);goto click_done;}
                 goto click_done;
@@ -6528,6 +7003,8 @@ int main(void){
                 fm_key(focused,(int)ch,key_shift,1);
             else if(!youdo_open&&!menu_open&&focused>=0&&(wins[focused].id==WIN_TERMINAL||wins[focused].id==WIN_PTERM)&&wins[focused].visible&&!wins[focused].minimized)
                 term_ctrl_key(focused,(int)ch,key_shift);
+            else if(!youdo_open&&!menu_open&&focused>=0&&wins[focused].id==WIN_SETTINGS&&wins[focused].visible&&!wins[focused].minimized)
+                settings_key(focused,(int)ch,key_shift,1);
             ch=0;
         }
         if(ch!=0&&menu_open){
@@ -6538,6 +7015,7 @@ int main(void){
                 else if(sc==27)menu_open=0;
             }
         }else if(ch!=0&&focused>=0){
+            if(wins[focused].id==WIN_SETTINGS&&!youdo_open&&wins[focused].visible&&!wins[focused].minimized)settings_key(focused,(int)ch,key_shift,0);
             if(wins[focused].id==WIN_TERMINAL&&ch>0&&ch<256){
                 ts_clear(&tsel);                               /* typing drops the selection */
                 term_type_char((char)ch);
@@ -6604,21 +7082,9 @@ int main(void){
         /* hover updates */
         if(notif_popup_active&&g_now_ticks>=notif_popup_expire)notif_popup_active=0;
         {
-            long wdelta=sys_mousewheel();
-            if(wdelta){
-                if(g_cbp_open){cbp_wheel(&g_cbp,cbh_count(&g_cbh),-(int)wdelta);}
-                else if(notif_center_open&&in_box(mouse_x,mouse_y,NC_X,NC_Y,NC_W,NC_H)){
-                    if(wdelta<0&&notif_scroll+NC_MAX_VISIBLE<notif_count)notif_scroll++;
-                    else if(wdelta>0&&notif_scroll>0)notif_scroll--;
-                } else if(!notif_center_open){
-                    int top=-1,bz=-1;
-                    for(int k=0;k<win_count;k++)
-                        if(wins[k].visible&&!wins[k].minimized&&in_box(mouse_x,mouse_y,wins[k].x,wins[k].y,wins[k].w,wins[k].h)&&wins[k].z>=bz){bz=wins[k].z;top=k;}
-                    if(top>=0&&wins[top].id==WIN_NOTEPAD)npx_wheel(top,(int)wdelta);
-                    else if(top>=0&&wins[top].id==WIN_FILES)fm_wheel(top,(int)wdelta);
-                }
-            }
+            wheel_dispatch(sys_mousewheel());
         }
+        settings_drag_update(mouse_btn&1);                  /* the Settings scrollbar thumb follows the mouse while held */
         term_mouse_follow();
         for(int k=0;k<win_count;k++)                       /* Notepad: selection / scrollbar drags follow the mouse until it is released */
             if(wins[k].id==WIN_NOTEPAD&&npx[k].used&&npx[k].drag){

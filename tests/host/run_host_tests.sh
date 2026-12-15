@@ -74,6 +74,9 @@ ASAN_OPTIONS=detect_leaks=0 "$W/cfgstore_test" > "$W/cfgstore.out" 2>&1; rc=$?; 
 gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/textwrap_test" tests/host/textwrap_test.c || { echo "textwrap test build failed"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 "$W/textwrap_test" > "$W/textwrap.out" 2>&1; rc=$?; grep -c '^  ok' "$W/textwrap.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "notification word wrap (examples, exact fits, truncation, 4000 random texts)" || { grep -E "FAIL|ERROR|runtime" "$W/textwrap.out" | head; bad "notification word wrap"; }
+gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/setview_test" tests/host/setview_test.c || { echo "setview test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/setview_test" > "$W/setview.out" 2>&1; rc=$?; grep -c '^  ok' "$W/setview.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "settings window view model (layout, page search, hit-testing, scrolling, keys, 20000 random steps)" || { grep -E "FAIL|ERROR|runtime" "$W/setview.out" | head; bad "settings window view model"; }
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libclass_test" tests/host/libclass_test.c || { echo "libclass test build failed"; exit 1; }
 "$W/libclass_test" > "$W/lc.out" 2>&1; rc=$?; grep -c '^  ok' "$W/lc.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "library classification (every extension of Pictures, Music, Videos, Documents, Archives, Code)" || { grep -E "FAIL|ERROR|runtime|missing|not in spec" "$W/lc.out" | head; bad "library classification"; }
@@ -554,11 +557,24 @@ cp "$ROOT/tests/host/wall_cfg_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/wct" "$DW/wall_cfg_test.c" -lm && timeout 120 "$DW/wct" "$ROOT/tests/host/data" > "$DW/wct.out" 2>&1; rc=$?
 grep -c '^  ok' "$DW/wct.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "wallpaper loader and yos.conf in the real desktop.c: formats, size caps, refusals keep the old wallpaper, save/load/migration ($(grep -c '^  ok' "$DW/wct.out") checks)" || { grep -E "FAIL" "$DW/wct.out" | head; bad "wallpaper loader and settings file in the real desktop.c"; }
+echo "== Settings window in the real desktop.c: every page, clipping, drawn controls are the clickable ones, search, scrolling"
+cp "$ROOT/tests/host/settings_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/sut" "$DW/settings_ui_test.c" -lm && timeout 120 "$DW/sut" > "$DW/sut.out" 2>&1; rc=$?
+grep -c '^  ok' "$DW/sut.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "Settings window in the real desktop.c: 11 pages, clip rectangle, click targets, search, keys, wheel and thumb drag ($(grep -c '^  ok' "$DW/sut.out") checks)" || { grep -E "FAIL" "$DW/sut.out" | head; bad "Settings window in the real desktop.c"; }
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
-check "the Settings 'reset wallpaper' button calls wall_clear" "grep -q 'if(wall_path\\[0\\])wall_clear();' \"$DSK\""
+check "the Settings wallpaper card's 'Use default' button calls wall_clear" "grep -q 'wall_path\\[0\\]?0:2))wall_clear();' \"$DSK\""
 check "the old on/off wallpaper toggle and the fixed binary blob are gone" "! grep -q 'load_wallpaper_bmp\\|CfgBlob\\|wallpaper_on' \"$DSK\""
+check "main loop: a click inside the Settings window goes to settings_click" "grep -v '^ *//' \"$DSK\" | grep -qF 'if(w->id==WIN_SETTINGS&&!w->minimized){settings_click(w);goto click_done;}'"
+check "main loop: keys reach the Settings window (plain keys and Ctrl keys)" "grep -v '^ *//' \"$DSK\" | grep -qF 'settings_key(focused,(int)ch,key_shift,0)' && grep -v '^ *//' \"$DSK\" | grep -qF 'settings_key(focused,(int)ch,key_shift,1)'"
+check "wheel_dispatch: the wheel over the Settings window scrolls it (and logs it)" "grep -v '^ *//' \"$DSK\" | grep -qF 'wins[top].id==WIN_SETTINGS){int b0=sv_cur_scroll(&sv_st);settings_wheel(top,(int)wdelta);'"
+check "main loop: the scrollbar thumb follows the mouse while the button is held" "grep -v '^ *//' \"$DSK\" | grep -qF 'settings_drag_update(mouse_btn&1);'"
+check "main loop: the maximize button calls wm_toggle_max (restore goes back to the saved geometry)" "grep -v '^ *//' \"$DSK\" | grep -qF 'wm_toggle_max(w);'"
+check "main loop: starting a move or a resize ends the maximized state" "[ \$(grep -v '^ *//' \"$DSK\" | grep -cF 'drag_oy=mouse_y-w->y;w->maxed=0;') -eq 1 ] && [ \$(grep -v '^ *//' \"$DSK\" | grep -cF 'resize_win=hit;resize_edge=edge;w->maxed=0;') -eq 1 ]"
+check "main loop: wheel reports go through wheel_dispatch" "grep -v '^ *//' \"$DSK\" | grep -qF 'wheel_dispatch(sys_mousewheel());'"
+check "the accent macro is the system accent (cfg_accent), not a fixed blue" "grep -qF '#define ACCENT (cfg_accent)' \"$DSK\""
 check "do_restart and do_shutdown save the settings first (icon positions are saved then)" "python3 -c \"import re,sys; t=open(sys.argv[1],'rb').read().decode('latin-1'); sys.exit(0 if all(re.search(r'static void '+f+r'\\(void\\)\\{\\s*cfg_save\\(\\);',t) for f in ('do_restart','do_shutdown')) else 1)\" \"$DSK\"" 
 
 echo
