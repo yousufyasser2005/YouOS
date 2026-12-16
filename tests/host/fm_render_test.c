@@ -362,20 +362,20 @@ int main(void) {
         expect(trow == 2 && strstr(TLINE(0), "decimal") != 0 && strstr(TLINE(1), "units dec   or   units bin") != 0, "'units' says which system is in use and how to change it");
         fmz_size(20000000ULL, sz); expect(!strcmp(sz, "20.0 MB"), "20,000,000 bytes shows 20.0 MB");
         n_saved = 0; trow = 0; tcmd_fs("units bin");
-        expect(fmz_is_binary() && n_saved == 1 && !strcmp(saved_path, "/ycfs/yos.units") && saved_byte == 'b', "'units bin' switches to binary and saves 'b' to /ycfs/yos.units");
+        expect(fmz_is_binary() && n_saved == 1 && !strcmp(saved_path, "/ycfs/yos.conf") && strstr(cfg_text, "\nunits=bin\n"), "'units bin' switches to binary and saves units=bin in /ycfs/yos.conf");
         expect(trow == 1 && strstr(TLINE(0), "binary") != 0 && strstr(TLINE(0), "KiB") != 0, "and confirms it");
         fmz_size(20000000ULL, sz); expect(!strcmp(sz, "19.0 MiB"), "the same file now shows 19.0 MiB");
         { char t[32]; fmt_bytes(t, 20000000ULL); expect(!strcmp(t, "19.0 MiB"), "the transfer window's progress text follows the same choice"); }
         { int bi = -1; fm_goto(FMV_FOLDER, 0, "", 1); for (int i = 0; i < fm_count; i++) if (name_is(i, "big.bin")) bi = i; tick(200); click_item(bi);
           tick(1); paint("11_units_binary"); fm_selected = -1; }
         n_saved = 0; trow = 0; tcmd_fs("units DEC");
-        expect(!fmz_is_binary() && n_saved == 1 && saved_byte == 'd', "'units DEC' (any case) switches back and saves 'd'");
+        expect(!fmz_is_binary() && n_saved == 1 && !strcmp(saved_path, "/ycfs/yos.conf") && strstr(cfg_text, "\nunits=dec\n"), "'units DEC' (any case) switches back and saves units=dec");
         n_saved = 0; trow = 0; tcmd_fs("units banana");
         expect(n_saved == 0 && !fmz_is_binary() && trow == 1 && strstr(TLINE(0), "usage") != 0, "an unknown word changes and saves nothing, and shows the usage");
         trow = 0; tcmd_fs("units binary"); expect(n_saved == 0 && !fmz_is_binary(), "'binary' spelled out is not accepted either: only 'bin' and 'dec'");
-        fake_units_file = 2; units_load(); expect(fmz_is_binary(), "on start-up a saved 'b' selects binary");
-        fake_units_file = 1; units_load(); expect(!fmz_is_binary(), "a saved 'd' selects decimal");
-        fake_units_file = 2; units_load(); fake_units_file = 0; units_load(); expect(fmz_is_binary(), "no saved file: the current choice stays");
+        fake_units_file = 2; expect(units_read_old() == 1, "the old yos.units file saying 'b' reads as binary (used once, by the migration in cfg_load)");
+        fake_units_file = 1; expect(units_read_old() == 0, "an old file saying 'd' reads as decimal");
+        fake_units_file = 0; expect(units_read_old() == -1 && !fmz_is_binary(), "no old file: -1, and reading it changes nothing");
         units_set(0, 0); expect(!fmz_is_binary(), "(back to the default)");
         n_saved = 0; units_set(1, 0); units_set(0, 0); expect(n_saved == 0, "units_set without 'save' writes nothing"); }
     printf("== opening pictures and sounds: timed, logged, and a visible message when it fails\n");

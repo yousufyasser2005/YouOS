@@ -190,8 +190,8 @@ int main(int argc, char** argv) {
     { int by = scy(16 + 52, 28, 0), lx = scx(16, 184) - 80, rx = scx(16 + 188, 184) - 80;
       expect(at(lx, by - 10) == cfg_accent && at(rx, by - 10) != cfg_accent, "decimal units: the Decimal button is drawn selected (accent), Binary is not");
       fmz_set_binary(1); redraw(); expect(at(rx, by - 10) == cfg_accent && at(lx, by - 10) != cfg_accent, "binary units: the Binary button is drawn selected, Decimal is not"); fmz_set_binary(0); redraw(); }
-    { int by = scy(16 + 52, 28, 0); click(scx(16 + 188, 184), by); expect(fmz_is_binary() == 1, "Binary units button"); expect(get("/ycfs/yos.units") && get("/ycfs/yos.units")->data[0] == 'b', "...saved to yos.units");
-      click(scx(16, 184), by); expect(fmz_is_binary() == 0 && get("/ycfs/yos.units")->data[0] == 'd', "Decimal units button"); }
+    { int by = scy(16 + 52, 28, 0); click(scx(16 + 188, 184), by); expect(fmz_is_binary() == 1, "Binary units button"); expect(conf() && strstr(conf(), "\nunits=bin\n"), "...saved as units=bin in yos.conf");
+      click(scx(16, 184), by); expect(fmz_is_binary() == 0 && conf() && strstr(conf(), "\nunits=dec\n"), "Decimal units button (units=dec in yos.conf)"); }
 
     /* ---- Users ---- */
     goto_page(SV_P_USERS); redraw(); current_uid = 1000; session_elevated = 0; youdo_open = 0; snprintf(current_username, sizeof current_username, "yousuf"); redraw();

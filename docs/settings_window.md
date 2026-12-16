@@ -24,7 +24,7 @@ Opens at 760 x 520 (content area), minimum 640 x 420, resizable like the other w
 | Language | system language, keyboard layout, input languages: read-only (English / US) |
 | Users & accounts | signed-in user; **Account setup...** (asks for the root password first, as before) |
 | Storage | stub (needs a file-system usage call) |
-| Files | decimal / binary file sizes (also `units`); saved in `yos.units` |
+| Files | decimal / binary file sizes (also `units`); saved as `units=dec\|bin` in `yos.conf` |
 | Updates | version and build; the two buttons say that no update server exists yet |
 | Info | system, version, build, display, memory; processor model and vendor and the hypervisor, from CPUID |
 

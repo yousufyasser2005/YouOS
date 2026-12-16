@@ -324,6 +324,33 @@ int main(int argc, char** argv) {
           notif_center_open = 0; notif_popup_active = 0; FB_W = 1280; FB_H = 720; }
         char path[300]; snprintf(path, sizeof path, "%s/menu.ppm", dir); FILE* f = fopen(path, "wb"); if (f) { fprintf(f, "P6\n%d %d\n255\n", 1280, 720); for (int i = 0; i < 1280 * 720; i++) { u32 c = buf[i]; fputc((c >> 16) & 255, f); fputc((c >> 8) & 255, f); fputc(c & 255, f); } fclose(f); }
       } }
+    /* ---- file-size units live in yos.conf (v40) ---- */
+    printf("== file-size units in yos.conf\n");
+#define FRESH() do { drop("/ycfs/yos.conf"); drop("/ycfs/yos.cfg"); drop("/ycfs/yos.units"); reset_globals(); cs_init(&g_cfg); fmz_set_binary(0); dbg_len = 0; dbg_all[0] = 0; } while (0)
+    { FRESH(); cfg_load(); expect(!fmz_is_binary(), "no files at all: decimal");
+      cfg_save(); expect(conf() && strstr(conf(), "\nunits=dec\n"), "the first save writes units=dec");
+      FRESH(); put("/ycfs/yos.conf", "version=1\nunits=bin\n#end\n", 25); cfg_load();
+      expect(fmz_is_binary() && !strstr(dbg_all, "migrated yos.units"), "units=bin in yos.conf: binary, nothing migrated");
+      FRESH(); put("/ycfs/yos.conf", "version=1\nunits=BIN\n#end\n", 25); cfg_load(); expect(fmz_is_binary(), "units=BIN (any case) is binary");
+      FRESH(); put("/ycfs/yos.conf", "version=1\nunits=dec\n#end\n", 25); put("/ycfs/yos.units", "b", 1); cfg_load();
+      expect(!fmz_is_binary() && !strstr(dbg_all, "migrated yos.units"), "the key wins: units=dec with an old yos.units saying binary stays decimal, no migration");
+      FRESH(); put("/ycfs/yos.conf", "version=1\nunits=banana\n#end\n", 28); cfg_load(); expect(!fmz_is_binary(), "an unreadable value falls back to decimal (and the old file is not consulted: the key exists)");
+      cfg_save(); expect(conf() && strstr(conf(), "\nunits=dec\n") && !strstr(conf(), "banana"), "...and the next save repairs it to units=dec");
+      FRESH(); put("/ycfs/yos.conf", "version=1\naccent=444444\n#end\n", 29); put("/ycfs/yos.units", "b", 1); cfg_load();
+      expect(fmz_is_binary() && cfg_accent == 0x444444 && strstr(dbg_all, "[cfg] migrated yos.units to yos.conf"), "yos.conf without a units key + old yos.units 'b': binary, migration logged, other keys intact");
+      { int ns = n_saved; cfg_save(); expect(n_saved == ns + 1 && strstr(conf(), "\nunits=bin\n") && strstr(conf(), "\naccent=444444\n"), "the migration is written at the next save (units=bin next to the old keys)"); }
+      expect(get("/ycfs/yos.units") && get("/ycfs/yos.units")->len == 1 && get("/ycfs/yos.units")->data[0] == 'b', "the old file is left untouched");
+      drop("/ycfs/yos.units"); reset_globals(); cs_init(&g_cfg); fmz_set_binary(0); cfg_load(); expect(fmz_is_binary(), "with the old file gone the choice still comes back from yos.conf");
+      FRESH(); put("/ycfs/yos.units", "d", 1); cfg_load(); expect(!fmz_is_binary() && strstr(dbg_all, "migrated yos.units"), "no yos.conf, old yos.units 'd': decimal, migrated");
+      FRESH(); put("/ycfs/yos.units", "", 0); cfg_load(); expect(!fmz_is_binary() && !strstr(dbg_all, "migrated yos.units"), "an empty old file is ignored (not migrated)");
+      FRESH(); cfg_load(); cfg_save(); put("/ycfs/yos.units", "d", 1);
+      { int ns = n_saved; units_set(1, 1); expect(fmz_is_binary() && n_saved == ns + 1 && strstr(conf(), "\nunits=bin\n"), "units_set(binary, save) writes yos.conf with units=bin (one write)");
+        expect(get("/ycfs/yos.units")->len == 1 && get("/ycfs/yos.units")->data[0] == 'd', "...and never touches the old yos.units file");
+        units_set(1, 1); expect(n_saved == ns + 1, "choosing the same units again writes nothing");
+        units_set(0, 1); expect(!fmz_is_binary() && n_saved == ns + 2 && strstr(conf(), "\nunits=dec\n"), "switching back is one more write: units=dec");
+        units_set(1, 0); expect(fmz_is_binary() && n_saved == ns + 2, "units_set(.., 0) changes the state without writing"); }
+      units_set(1, 1); reset_globals(); cs_init(&g_cfg); fmz_set_binary(0); cfg_load(); expect(fmz_is_binary(), "units chosen in this session come back after a restart (key beats the stale old file 'd')"); }
+#undef FRESH
     printf("%d checks\n", checks);
     return failures != 0;
 }

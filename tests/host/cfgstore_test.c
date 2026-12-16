@@ -158,6 +158,14 @@ int main(void) {
       b[0] ^= 1; unsigned char big[sizeof b + 4]; memcpy(big, b, sizeof b); ck(cs_import_v0(&A, big, sizeof big, NI) == 0, "a blob one word too long is refused");
       cs_init(&A); cs_import_v0(&A, b, sizeof b, NI); n = cs_serialize(&A, txt, sizeof txt); cs_init(&B); P(&B, txt);
       ck(B.n == A.n + 1 && B.bad_lines == 0, "a migrated store serialises and reloads cleanly"); }
+    /* ---- the units key ---- */
+    ck(cs_units_parse("bin", 0) == 1 && cs_units_parse("dec", 1) == 0, "units: bin is binary (1), dec is decimal (0), whatever the default");
+    ck(cs_units_parse("BIN", 0) == 1 && cs_units_parse("Dec", 1) == 0 && cs_units_parse("bIn", 0) == 1 && cs_units_parse("dEC", 1) == 0, "units: any letter case");
+    ck(cs_units_parse(0, 1) == 1 && cs_units_parse(0, 0) == 0, "units: a missing key keeps the default");
+    { static const char *bad[] = { "", "b", "bi", "bina", "binary", "decimal", "de", "dex", "bix", "xin", "0", "1", "true", " bin", "bin ", "b1n", "d3c", "ben", "dac" };
+      int ok = 1; for (unsigned i = 0; i < sizeof bad / sizeof *bad; i++) if (cs_units_parse(bad[i], 0) != 0 || cs_units_parse(bad[i], 1) != 1) ok = 0;
+      ck(ok, "units: anything else (empty, short, long, near misses, digits) keeps the default - never guesses"); }
+    { cs_init(&A); cs_set(&A, "units", "bin"); n = cs_serialize(&A, txt, sizeof txt); cs_init(&B); P(&B, txt); ck(cs_units_parse(cs_get(&B, "units"), 0) == 1, "units=bin survives a save and a reload"); }
     printf("%d checks\n", checks);
     return fails != 0;
 }

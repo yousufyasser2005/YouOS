@@ -134,6 +134,18 @@ static int cs_get_int(const CfgStore *s, const char *key, int def, int lo, int h
     if (!v || !cs__dec(v, &x) || x < lo || x > hi) return def;
     return x;
 }
+/* The "units" key: "dec" (decimal sizes, KB = 1000) or "bin" (binary, KiB = 1024), any letter case.
+ * Returns 1 for bin, 0 for dec, and def for a missing (NULL) or unreadable value, so a hand-edited file never breaks anything. */
+static int cs_units_parse(const char *v, int def) {
+    if (!v || !v[0] || !v[1] || !v[2] || v[3]) return def;
+    char a = v[0], b = v[1], c = v[2];
+    if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+    if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+    if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+    if (a == 'b' && b == 'i' && c == 'n') return 1;
+    if (a == 'd' && b == 'e' && c == 'c') return 0;
+    return def;
+}
 static int cs_set_int(CfgStore *s, const char *key, int x) {
     char t[16]; int n = 0; long long a = x; char r[16]; int rn = 0;
     if (a < 0) { t[n++] = '-'; a = -a; }

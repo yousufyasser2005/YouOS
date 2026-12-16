@@ -28,7 +28,10 @@ Rules (implemented and tested in `user/src/cfgstore.h`, `tests/host/cfgstore_tes
 * Saving writes only when something changed (`[cfg] saved yos.conf (N bytes)`).
 * **Migration:** if `yos.conf` does not exist but the old binary `yos.cfg` does, its accent, clock, icon positions and
   wallpaper on/off are imported once (`[cfg] migrated yos.cfg to yos.conf`). `yos.cfg` is left untouched.
-* The file-size units choice is still in its own file `/ycfs/yos.units` (planned to move here with the Settings redesign).
+* **File-size units (v40):** the key `units=dec|bin` (any letter case; anything else means decimal and is repaired at the next
+  save). Changing it in Settings -> Files or with the `units` command saves `yos.conf` (one write, only when it changed).
+  If `yos.conf` has no `units` key yet, the old one-byte file `/ycfs/yos.units` is read **once** (log line
+  `[cfg] migrated yos.units to yos.conf`) and left untouched; it is never written again, and once the key exists it is ignored.
 
 ## Wallpaper
 

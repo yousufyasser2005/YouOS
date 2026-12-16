@@ -998,18 +998,22 @@ static void tc_syslog(const char*filter){
         }
     }
 }
-/* File-size units: decimal (KB = 1000, the default, like the host) or binary (KiB = 1024). Remembered in a tiny file of
- * its own so the settings blob keeps its format. */
-#define UNITS_PATH "/ycfs/yos.units"
+/* File-size units: decimal (KB = 1000, the default, like the host) or binary (KiB = 1024). Since v40 the choice is the
+ * key units=dec|bin in yos.conf (saved with the other settings). The old one-byte file below is only read, once, by
+ * cfg_load when yos.conf has no units key yet; it is never written or deleted any more. */
+#define UNITS_OLD_PATH "/ycfs/yos.units"
+static void cfg_save(void);
 static void units_set(int binary,int save){
     fmz_set_binary(binary);
-    if(save){const char*p=UNITS_PATH;char v=binary?'b':'d';sys_save_file((u64)p,(u64)&v,1);}
+    if(save)cfg_save();
 }
-static void units_load(void){
-    u64 fd=sys_open(UNITS_PATH,0);
-    if((s64)fd<0)return;
+/* The old file: 1 = binary, 0 = decimal, -1 = missing or unreadable. */
+static int units_read_old(void){
+    u64 fd=sys_open(UNITS_OLD_PATH,0);
+    if((s64)fd<0)return -1;
     char v=0;u64 n=sys_fread(fd,&v,1);sys_close(fd);
-    if(n==1)fmz_set_binary(v=='b');
+    if(n!=1)return -1;
+    return v=='b'?1:0;
 }
 static void tc_wallpaper(const char*a);
 static int tcmd_fs(const char*cmd){
@@ -4066,6 +4070,7 @@ static void cfg_sync_to_store(void){
         cfg_icon_key(k,i,'x');cs_set_int(&g_cfg,k,icons[i].x);
         cfg_icon_key(k,i,'y');cs_set_int(&g_cfg,k,icons[i].y);}
     cs_set(&g_cfg,"wallpaper",wall_path);
+    cs_set(&g_cfg,"units",fmz_is_binary()?"bin":"dec");
 }
 static void cfg_save(void){
     cfg_sync_to_store();
@@ -4182,6 +4187,11 @@ static void cfg_load(void){
             p=fmz_put_str(ln,0,"[cfg] migrated yos.cfg to yos.conf\n");ln[p]=0;sys_dbglog(ln,(u64)p);
         }
     }
+    /* units: the key wins; without it the old yos.units file is imported once (and left untouched) */
+    { const char*uv=cs_get(&g_cfg,"units");
+      if(uv)fmz_set_binary(cs_units_parse(uv,0));                /* an unreadable value means decimal (the next save repairs it) */
+      else{int ob=units_read_old();
+        if(ob>=0){fmz_set_binary(ob);migrated=1;p=fmz_put_str(ln,0,"[cfg] migrated yos.units to yos.conf\n");ln[p]=0;sys_dbglog(ln,(u64)p);}} }
     cfg_accent=cs_get_hex(&g_cfg,"accent",cfg_accent)&0xFFFFFFu;
     cfg_24h=cs_get_int(&g_cfg,"clock24",cfg_24h,0,1);
     cfg_showsecs=cs_get_int(&g_cfg,"clock_secs",cfg_showsecs,0,1);
@@ -6648,7 +6658,6 @@ int main(void){
     hmac_sha256_self_test();pbkdf2_self_test();auth_self_test();
     draw_loading_splash(90);
     cfg_load();
-    units_load();
     draw_loading_splash(200);
     if(!auth_exists(AUTH_PATH)){acct_setup_run(1);}
     if(auth_exists(AUTH_PATH)){lock_screen_run(LOCK_MODE_BOOT);}
