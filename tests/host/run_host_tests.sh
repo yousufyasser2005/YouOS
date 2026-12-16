@@ -77,6 +77,9 @@ ASAN_OPTIONS=detect_leaks=0 "$W/textwrap_test" > "$W/textwrap.out" 2>&1; rc=$?; 
 gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/setview_test" tests/host/setview_test.c || { echo "setview test build failed"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 "$W/setview_test" > "$W/setview.out" 2>&1; rc=$?; grep -c '^  ok' "$W/setview.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "settings window view model (layout, page search, hit-testing, scrolling, keys, 20000 random steps)" || { grep -E "FAIL|ERROR|runtime" "$W/setview.out" | head; bad "settings window view model"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/chooser_test" tests/host/chooser_test.c || { echo "chooser test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/chooser_test" > "$W/chooser.out" 2>&1; rc=$?; grep -c '^  ok' "$W/chooser.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "picture chooser view model (footer layout, image filter, pick rules, label fitting, keys, start folder)" || { grep -E "FAIL|ERROR|runtime" "$W/chooser.out" | head; bad "picture chooser view model"; }
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libclass_test" tests/host/libclass_test.c || { echo "libclass test build failed"; exit 1; }
 "$W/libclass_test" > "$W/lc.out" 2>&1; rc=$?; grep -c '^  ok' "$W/lc.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "library classification (every extension of Pictures, Music, Videos, Documents, Archives, Code)" || { grep -E "FAIL|ERROR|runtime|missing|not in spec" "$W/lc.out" | head; bad "library classification"; }
@@ -139,7 +142,7 @@ check "desktop: a click in a File Manager window goes to fm_click" "grep -aq 'if
 check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manager" "grep -aq 'fm_rclick(fmi);' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,1)' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,0)' $D && grep -aq 'fm_wheel(top,(int)wdelta)' $D"
 check "desktop: every frame drives the library index and the pointer / drag state" "grep -aq 'fm_index_frame();' $D && grep -aq 'fm_frame_input();' $D"
 check "desktop: file operations take their paths from fm_entry_full / fm_entry_sibling (so they work on library and search results)" "[ \$(grep -ac 'fm_entry_full(fm_selected' $D) -ge 4 ] && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np2' $D && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np3' $D && ! grep -aq 'fm_build_path(op,sizeof(op),fm_path' $D && ! grep -aq 'fm_build_path(dpath,sizeof(dpath),fm_path,fm_entries' $D"
-check "desktop: the File Manager window opens 900x580 with a 600x360 minimum and a fresh view state" "grep -aq 'WIN_FILES,ox,oy,900,580' $D && grep -aq 'wins\[i\].min_w=600;wins\[i\].min_h=360;' $D && grep -aq 'zero_bytes(&fmv_states\[i\]' $D"
+check "desktop: the File Manager window opens 900x580 with a 600x360 minimum and a fresh view state" "grep -aq 'open_files_ex(CH_F_NONE,\"File Manager\",900,580,0)' $D && grep -aq 'wm_new(WIN_FILES,ox,oy,ww,wh,title' $D && grep -aq 'wins\[i\].min_w=600;wins\[i\].min_h=360;' $D && grep -aq 'zero_bytes(&fmv_states\[i\]' $D"
 check "desktop: the context menu is drawn from the tested menu model, over everything else in the window" "grep -aq 'fm_menu_build(mi,result,sel)' $D && grep -aq 'return fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img)' $D && grep -aq 'fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W' $D"
 check "desktop: the diagnostic commands fsseq / lsl / lib run before the built-in command chain" "grep -aq 'if(tcmd_fs(cmd))return;' $D && grep -aq 'tc_word(cmd,\"lib\")' $D && grep -aq 'sys_readdir3(path,ents,64,0)' $D && grep -aq 'li_run(&g_li,li_sys_list,0,100000)' $D"
 check "kernel: a program's stdout AND stdin use its terminal owner's queues" "[ \$(grep -c 'term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid)' kernel/arch/x86_64/syscall.c) -eq 2 ]"
@@ -562,6 +565,11 @@ cp "$ROOT/tests/host/settings_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/sut" "$DW/settings_ui_test.c" -lm && timeout 120 "$DW/sut" > "$DW/sut.out" 2>&1; rc=$?
 grep -c '^  ok' "$DW/sut.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "Settings window in the real desktop.c: 11 pages, clip rectangle, click targets, search, keys, wheel and thumb drag ($(grep -c '^  ok' "$DW/sut.out") checks)" || { grep -E "FAIL" "$DW/sut.out" | head; bad "Settings window in the real desktop.c"; }
+echo "== picture chooser in the real desktop.c: filter, footer drawn where it is clickable, Select / Cancel / double-click / Enter / Esc, no file changes"
+cp "$ROOT/tests/host/chooser_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/cut" "$DW/chooser_ui_test.c" -lm && timeout 120 "$DW/cut" > "$DW/cut.out" 2>&1; rc=$?
+grep -c '^  ok' "$DW/cut.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "picture chooser in the real desktop.c: image filter, footer, Select / Cancel / double-click / Enter / Esc, nothing can change files, normal File Manager untouched ($(grep -c '^  ok' "$DW/cut.out") checks)" || { grep -E "FAIL" "$DW/cut.out" | head; bad "picture chooser in the real desktop.c"; }
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
@@ -576,6 +584,11 @@ check "main loop: starting a move or a resize ends the maximized state" "[ \$(gr
 check "main loop: wheel reports go through wheel_dispatch" "grep -v '^ *//' \"$DSK\" | grep -qF 'wheel_dispatch(sys_mousewheel());'"
 check "the accent macro is the system accent (cfg_accent), not a fixed blue" "grep -qF '#define ACCENT (cfg_accent)' \"$DSK\""
 check "do_restart and do_shutdown save the settings first (icon positions are saved then)" "python3 -c \"import re,sys; t=open(sys.argv[1],'rb').read().decode('latin-1'); sys.exit(0 if all(re.search(r'static void '+f+r'\\(void\\)\\{\\s*cfg_save\\(\\);',t) for f in ('do_restart','do_shutdown')) else 1)\" \"$DSK\"" 
+
+check "Settings' 'Choose picture...' opens the picture chooser" "grep -v '^ *//' \"$DSK\" | grep -qF 'static void settings_choose_picture(void){open_picture_chooser();}'"
+check "both File Manager loaders (folder and library / search results) apply the chooser filter" "[ \$(grep -v '^ *//' \"$DSK\" | grep -cF 'fm_filter_chooser();') -eq 2 ]"
+check "the File Manager's picture test is the chooser's (one definition of 'image')" "grep -v '^ *//' \"$DSK\" | grep -qF 'static int fm_is_image_name(const char*n){return ch_is_image_name(n);}'"
+check "the chooser view model is included and the stop-gap is gone" "grep -v '^ *//' \"$DSK\" | grep -qF '#include \"chooser.h\"' && ! grep -q 'Right-click it, then Set as wallpaper' \"$DSK\""
 
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"

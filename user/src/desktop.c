@@ -638,6 +638,7 @@ typedef struct{
     unsigned int prop_uid,prop_gid;
     unsigned short prop_perm;
     int  prop_field; /* 0=perm digits (dlg_buf), 1=owner username (prop_owner_buf) */
+    int  chooser;    /* CH_F_NONE = a normal File Manager; CH_F_IMAGE = the picture chooser (footer, filter, no file changes) */
 }FMState;
 static FMState fm_states[MAX_WINDOWS];
 static int fm_current=-1;
@@ -659,6 +660,7 @@ static int fm_current=-1;
 #define fm_paste_err     (fm_states[fm_current].paste_err)
 #define fm_path          (fm_states[fm_current].path)
 #define fm_path_len      (fm_states[fm_current].path_len)
+#define fm_chooser       (fm_states[fm_current].chooser)
 static int  settings_win_idx=-1;
 /* Calculator state */
 typedef struct{
@@ -1573,6 +1575,7 @@ static long long np_clip_text(char*buf,int max){          /* the system clipboar
 /* #define NPX_TRACE 1 */   /* uncomment to log Open/Save dialog clicks and terminal click/selection details to the serial port ([npx] lines) */
 #include "notepad.h"
 #include "setview.h"            /* Settings window: layout, search, hit-testing, scrolling, keys (host-tested) */
+#include "chooser.h"            /* the File Manager as a picture chooser: footer, filter, keys (host-tested) */
 #include "fmview.h"             /* the File Manager window as pure geometry and logic (host-tested) */
 /* ═══ FILE MANAGER (v30) ═════════════════════════════════════════════════════════════════════════════════════
  * The window's geometry and logic live in fmview.h (host-tested); the data comes from the v29 extended listing
@@ -3335,20 +3338,34 @@ static void open_new_pterm_arg(const char* prog,const char* arg){
     }
 }
 static void open_about(void){int i=find_win(WIN_ABOUT);if(i>=0){wins[i].visible=1;wins[i].minimized=0;wm_focus(i);}else wm_new(WIN_ABOUT,280,150,420,280,"About YouOS",PURPLE);}
-static void open_files(void){
+static int open_files_ex(int filter,const char*title,int ww,int wh,const char*start){
     int cnt=0;for(int k=0;k<win_count;k++)if(wins[k].id==WIN_FILES)cnt++;
     int ox=100+(cnt%6)*24,oy=80+(cnt%6)*24;
-    int i=wm_new(WIN_FILES,ox,oy,900,580,"File Manager",GREEN);
-    if(i<0)return;
+    int i=wm_new(WIN_FILES,ox,oy,ww,wh,title,GREEN);
+    if(i<0)return -1;
     wins[i].min_w=600;wins[i].min_h=360;                 /* the sidebar (libraries) never disappears */
     fm_current=i;
     zero_bytes(&fm_states[i],sizeof(fm_states[i]));   /* slots are reused: no leftovers from a closed window */
-    fm_states[i].use_fat16=0;
-    fm_loaded=0;fm_path_len=0;fm_path[0]=0;
+    fm_states[i].use_fat16=0;fm_states[i].chooser=filter;
+    fm_loaded=0;fm_path[0]=0;if(start)fmv_pcopy(fm_path,start,200);fm_path_len=slen(fm_path);
     zero_bytes(&fmv_states[i],sizeof(fmv_states[i]));
     fmv_states[i].view=FMV_LIST;fmv_states[i].mode=FMV_FOLDER;fmv_states[i].sort_key=FMS_NAME;fmv_states[i].details=0;fmv_states[i].det_auto=1;
     le_init(&fmv_states[i].le,fmv_states[i].sbuf,(int)sizeof fmv_states[i].sbuf,0);
-    fmh_init(&fmv_states[i].hist);{FmPlace p0;fmv_place_set(&p0,FMV_FOLDER,0,"");fmh_push(&fmv_states[i].hist,&p0);}
+    fmh_init(&fmv_states[i].hist);{FmPlace p0;fmv_place_set(&p0,FMV_FOLDER,0,fm_path);fmh_push(&fmv_states[i].hist,&p0);}
+    return i;
+}
+static void open_files(void){open_files_ex(CH_F_NONE,"File Manager",900,580,0);}
+/* The picture chooser: a File Manager window that lists folders and pictures only and has a Select / Cancel footer.
+ * It opens in the folder of the current wallpaper; asking again just brings the open one forward. */
+static void open_picture_chooser(void){
+    for(int k=0;k<win_count;k++)
+        if(wins[k].id==WIN_FILES&&wins[k].visible&&fm_states[k].chooser!=CH_F_NONE){wins[k].minimized=0;wm_focus(k);return;}
+    char start[200];ch_start_dir(wall_path,start,(int)sizeof start);
+    int i=open_files_ex(CH_F_IMAGE,"Choose a picture",760,520,start);
+    if(i<0)return;
+    FmLayout t;fmv_layout(&t,600,1000,FMV_LIST,0);FmRect last;fmv_side_rect(&t,FMV_SIDE_COUNT-1,&last);
+    wins[i].min_w=600;
+    wins[i].min_h=last.y+last.h+FMV_STATUS_H+CH_FOOTER_H+TITLEBAR_H;      /* the whole sidebar (to "Recent") must fit above the status line and the footer */
 }
 /* open_notepad / open_notepad_p now live in notepad.h */
 
@@ -5536,7 +5553,8 @@ static unsigned long long fm_index_stamp(void){return ((unsigned long long)g_li.
  * stays (so the grid does not reflow under the pointer on every click) until the (i) button closes it. */
 static void fm_layout(int wi,FmLayout*L){
     Win*w=&wins[wi];
-    fmv_layout(L,w->w,w->h-TITLEBAR_H,fmv_states[wi].view,fmv_states[wi].details);
+    int ch=w->h-TITLEBAR_H;if(fm_states[wi].chooser!=CH_F_NONE)ch=ch_body_h(ch);          /* the chooser footer takes the bottom rows */
+    fmv_layout(L,w->w,ch,fmv_states[wi].view,fmv_states[wi].details);
 }
 
 /* ---- paths: every file operation asks these two, never builds a path itself ---- */
@@ -5562,6 +5580,18 @@ static void fm_sort_current(void){
     for(int i=0;i<n;i++){fm_ecopy(&fm_perm[i],&fm_entries[fm_ord[i]]);fm_org_tmp[i]=fm_origin[fm_ord[i]];}
     for(int i=0;i<n;i++){fm_ecopy(&fm_entries[i],&fm_perm[i]);fm_origin[i]=fm_org_tmp[i];}
 }
+/* A chooser lists folders and the files its filter accepts; everything else is dropped right after loading (so sorting,
+ * the scrollbar, the status line and keyboard navigation all see only what can be seen). */
+static void fm_filter_chooser(void){
+    int f=fm_chooser;if(f==CH_F_NONE)return;
+    int c=0;
+    for(int i=0;i<fm_count;i++){
+        if(!ch_keep(f,fm_entries[i].is_dir,fm_entries[i].name))continue;
+        if(c!=i){fm_ecopy(&fm_entries[c],&fm_entries[i]);fm_origin[c]=fm_origin[i];}
+        c++;
+    }
+    fm_count=c;
+}
 static void fm_load_folder(void){
     char full[220];fm_build_path(full,sizeof(full),fm_path,"");
     int fl=slen(full);if(fl>0&&full[fl-1]=='/')full[fl-1]=0;
@@ -5577,6 +5607,7 @@ static void fm_load_folder(void){
     }
     fm_count=(int)n;FV.trunc=(n>=FM_MAX);
     for(int i=0;i<fm_count;i++)fm_origin[i]=0;
+    fm_filter_chooser();
 }
 static void fm_load_results(void){
     int lib=FV.mode==FMV_LIBRARY?FV.lib:LIB_RECENT,scoped=(FV.mode==FMV_FOLDER);
@@ -5596,6 +5627,7 @@ static void fm_load_results(void){
         fm_entries[c].is_dir=0;fm_origin[c]=(unsigned short)f;c++;
     }
     fm_count=c;FV.trunc=(!scoped&&total>c);
+    fm_filter_chooser();
 }
 /* Rebuilds the list. keep_view = the user did not navigate (an index update, a change on disk, a re-sort): the
  * selection and the scroll position are kept. */
@@ -5688,9 +5720,7 @@ static int fm_is_text_name(const char*n){
 static int fm_is_media_name(const char*n){
     return fm_name_has_ext(n,"wav")||fm_name_has_ext(n,"png")||fm_name_has_ext(n,"jpg")||fm_name_has_ext(n,"jpeg")||fm_name_has_ext(n,"ymjp");
 }
-static int fm_is_image_name(const char*n){
-    return fm_name_has_ext(n,"png")||fm_name_has_ext(n,"jpg")||fm_name_has_ext(n,"jpeg")||fm_name_has_ext(n,"bmp");
-}
+static int fm_is_image_name(const char*n){return ch_is_image_name(n);}
 /* The right-click menu for the current selection (a picture also gets "Set as wallpaper"). */
 static int fm_menu_build(FmMenuItem*mi,int result,int sel){
     int img=sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_image_name(fm_entries[sel].name);
@@ -5710,6 +5740,30 @@ static void fm_open_item(int i){
     if(fm_is_text_name(n))open_notepad_p(n,full);
     else if(fm_is_media_name(n))open_media_player(full,n);
     else{char t[40];int q=fmz_put_str(t,0,"Cannot open ");int k=0;while(n[k]&&q<39)t[q++]=n[k++];t[q]=0;notif_add(t,"No program can open this kind of file yet.");}
+}
+/* ---- chooser: what Select, Enter and a double-click do ---- */
+static int fm_chooser_can_pick(void){
+    int sel=fm_selected,has=(sel>=0&&sel<fm_count);
+    return ch_can_pick(fm_chooser,has,has?fm_entries[sel].is_dir:0,has?fm_entries[sel].name:"");
+}
+/* Applies the selected picture as the wallpaper. The window closes only when that worked: a refused picture (too big,
+ * an unsupported type) leaves the chooser open with the reason shown as a notification, so another one can be tried. */
+static void fm_chooser_pick(int wi){
+    fm_current=wi;
+    if(!fm_chooser_can_pick())return;
+    char full[220];fm_entry_full(fm_selected,full,(int)sizeof full);
+    if(wall_set(full))wm_close(wi);
+}
+/* Open the entry: in a chooser a double-click / Enter picks a picture, in a normal window it opens the file or folder. */
+static void fm_activate(int i){
+    if(fm_chooser!=CH_F_NONE){
+        if(i<0||i>=fm_count)return;
+        if(fm_entries[i].is_dir){fm_open_item(i);return;}
+        fm_selected=i;
+        if(ch_dblclick(fm_chooser,fm_chooser_can_pick())==CH_A_PICK)fm_chooser_pick(fm_current);
+        return;                                           /* never hand a file to the viewer from a chooser */
+    }
+    fm_open_item(i);
 }
 /* "Open file location": go to the folder the entry lives in, with the file selected. */
 static void fm_open_location(int i){
@@ -5956,6 +6010,24 @@ static void fm_draw_details(int wi,const FmLayout*L,int ox,int oy){
     fm_detail_row(rx,ry,rw,"Location",loc,bg);
 }
 
+static void fm_chooser_footer(int x,int y,int cw,int ch){
+    ChLayout CL;ch_layout(cw,ch,&CL);
+    int fy=y+CL.footer.y;
+    rect(x,fy,cw,CL.footer.h,0x161B22);hline(x,fy,cw,BORDER);
+    int sel=fm_selected,has=(sel>=0&&sel<fm_count);
+    const char*nm=has?fm_entries[sel].name:"";
+    int can=fm_chooser_can_pick();
+    char lb[CH_LABEL_MAX+1];ch_label(lb,(int)sizeof lb,fm_chooser,has,has?fm_entries[sel].is_dir:0,nm,CL.label_cols);
+    text(x+CL.label.x,fy+(CH_FOOTER_H-16)/2,lb,can?TEXT:DIM,0x161B22);
+    int px=x+CL.pick.x,py=y+CL.pick.y,hp=in_box(mouse_x,mouse_y,px,py,CL.pick.w,CL.pick.h);
+    u32 pbg=can?(hp?0x79B8FF:cfg_accent):0x21262D;
+    rect(px,py,CL.pick.w,CL.pick.h,pbg);
+    text_center(px+CL.pick.w/2,py+(CL.pick.h-16)/2,"Select",can?BG:0x484F58,pbg);
+    int qx=x+CL.cancel.x,qy=y+CL.cancel.y,hq=in_box(mouse_x,mouse_y,qx,qy,CL.cancel.w,CL.cancel.h);
+    u32 qbg=hq?0x30363D:0x21262D;
+    rect(qx,qy,CL.cancel.w,CL.cancel.h,qbg);outline(qx,qy,CL.cancel.w,CL.cancel.h,BORDER);
+    text_center(qx+CL.cancel.w/2,qy+(CL.cancel.h-16)/2,"Cancel",TEXT,qbg);
+}
 static void draw_files_content(int wi){
     Win*w=&wins[wi];
     int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;
@@ -5963,6 +6035,7 @@ static void draw_files_content(int wi){
     FmLayout L;fm_layout(wi,&L);
     int result=fm_result_mode();
     rect(x,y,cw,ch,0x0D1117);
+    if(fm_chooser!=CH_F_NONE)fm_chooser_footer(x,y,cw,ch);
 
     /* ---- toolbar ---- */
     rect(x,y,cw,FMV_TOOLBAR_H,0x161B22);hline(x,y+FMV_TOOLBAR_H-1,cw,BORDER);
@@ -6215,6 +6288,13 @@ static void fm_click(int hit){
     fm_current=hit;
     int cw2=w->w;
     int fy=w->y+TITLEBAR_H;
+    if(fm_chooser!=CH_F_NONE){                                          /* the chooser footer: Select, Cancel, or nothing */
+        ChLayout CL;ch_layout(w->w,w->h-TITLEBAR_H,&CL);
+        int chit=ch_hit(&CL,mouse_x-w->x,mouse_y-fy);
+        if(chit==CH_H_PICK){fm_chooser_pick(hit);return;}
+        if(chit==CH_H_CANCEL){wm_close(hit);return;}
+        if(chit==CH_H_FOOTER)return;
+    }
 /* dialog: delete confirm */
                     if(fm_dialog==1&&fm_selected>=0){
                         int dw=300,dh=88;
@@ -6380,7 +6460,7 @@ static void fm_click(int hit){
     if(fmv_in(&L.body,rx,ry)){
         int it=fmv_item_at(&L,fm_count,fm_scroll,rx,ry);
         if(it<0){fm_selected=-1;fm_last_fi=-1;fm_dialog=0;fm_ctx_open=0;return;}
-        if(it==fm_last_fi&&(g_now_ticks-fm_last_tick)<FM_DBLCLICK_TICKS){fm_last_fi=-1;fm_last_tick=0;fm_open_item(it);return;}
+        if(it==fm_last_fi&&(g_now_ticks-fm_last_tick)<FM_DBLCLICK_TICKS){fm_last_fi=-1;fm_last_tick=0;fm_activate(it);return;}
         fm_selected=it;fm_last_fi=it;fm_last_tick=g_now_ticks;fm_dialog=0;fm_ctx_open=0;
         if(FV.det_auto)FV.details=1;
         {FmLayout L2;fm_layout(hit,&L2);fm_scroll=fmv_reveal(&L2,fm_count,fm_scroll,it);}      /* the details panel opening can change the width */
@@ -6390,6 +6470,7 @@ static void fm_click(int hit){
 /* Right click inside a File Manager window: select what is under the pointer and open the menu. */
 static void fm_rclick(int wi){
     fm_current=wi;Win*w=&wins[wi];
+    if(fm_chooser!=CH_F_NONE)return;                      /* a chooser has no menu: nothing in it can change files */
     FmLayout L;fm_layout(wi,&L);
     int rx=mouse_x-w->x,ry=mouse_y-(w->y+TITLEBAR_H);
     if(!fmv_in(&L.body,rx,ry))return;                     /* only the file area has a menu */
@@ -6411,6 +6492,12 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
         if(!fmv_pstreq(before,FV.sbuf))fm_search_changed();
         return used;
     }
+    if(fm_chooser!=CH_F_NONE){                            /* Esc closes (after clearing a search), Enter picks, file-changing keys do nothing */
+        int a=ch_key(fm_chooser,ch,ctrl,fm_chooser_can_pick(),FMK_DELETE);
+        if(a==CH_A_CANCEL&&!fm_search_active()){wm_close(wi);return 1;}
+        if(a==CH_A_PICK){fm_chooser_pick(wi);return 1;}
+        if(a==CH_A_SWALLOW)return 1;
+    }
     if(ctrl){
         if(ch=='f'||ch=='F'){FV.search_focus=1;return 1;}
         if(ch=='c'||ch=='C'){fm_do_action(FMX_COPY);return 1;}
@@ -6425,7 +6512,7 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
         {FmLayout L2;fm_layout(wi,&L2);fm_scroll=fmv_reveal(&L2,fm_count,fm_scroll,fm_selected);}
         return 1;
     }
-    if(ch=='\n'||ch=='\r'){fm_open_item(fm_selected);return 1;}
+    if(ch=='\n'||ch=='\r'){fm_activate(fm_selected);return 1;}
     if(ch==8||ch==127){fm_go_up();return 1;}
     if(ch==FMK_DELETE){fm_do_action(FMX_DELETE);return 1;}
     if(ch==27){if(fm_ctx_open)fm_ctx_open=0;else if(fm_search_active())fm_search_clear();else fm_selected=-1;return 1;}
@@ -6470,12 +6557,8 @@ static void settings_account_setup(void){
     if(current_uid!=0&&!session_elevated){youdo_open=1;youdo_pw_len=0;youdo_pw[0]=0;youdo_err[0]=0;youdo_show=0;}
     else acct_setup_run(0);
 }
-/* TEMPORARY: a proper picture chooser (the Open dialog with an image filter) comes next; until then the File Manager
- * does the choosing, with its "Set as wallpaper" menu entry. */
-static void settings_choose_picture(void){
-    open_files();
-    notif_add("Choose a picture","Right-click it, then Set as wallpaper");
-}
+/* Settings -> Personalization -> Choose picture...: the picture chooser (a File Manager window in chooser mode). */
+static void settings_choose_picture(void){open_picture_chooser();}
 static void settings_layout(const Win*w,SvLayout*L){sv_layout(w->w,w->h-TITLEBAR_H,L);}
 static void settings_click(Win*w){
     if(!sv_inited){sv_init(&sv_st);sv_inited=1;}

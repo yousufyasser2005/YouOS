@@ -172,14 +172,16 @@ int main(int argc, char** argv) {
     snprintf(wall_path, sizeof wall_path, "/ycfs/x.png"); wallpaper_loaded = 0; redraw();
     { int bx = scx(16 + 158, 100), by = scy(152 + 172, 30, 0); click(bx, by); expect(wall_path[0] == 0 && notif_count >= 1 && !strcmp(notif_title[notif_count - 1], "Wallpaper"), "'Use default' with a wallpaper set resets it (and says so)"); }
     notif_count = 0; { int w0 = win_count; int bx = scx(16, 150), by = scy(152 + 172, 30, 0); redraw(); expect(at(bx - 60, by) != SENT, "(the 'Choose picture...' button is drawn)"); click(bx, by);
-      expect(win_count > w0 && notif_count == 1 && !strcmp(notif_title[0], "Choose a picture"), "'Choose picture...' opens the File Manager and tells what to do (temporary)"); }
+      int cw = 0, wi = -1; for (int k = 0; k < win_count; k++) if (wins[k].id == WIN_FILES && wins[k].visible && fm_states[k].chooser == CH_F_IMAGE) { cw++; wi = k; }
+      expect(win_count == w0 + 1 && cw == 1 && !strcmp(wins[wi].title, "Choose a picture") && notif_count == 0, "'Choose picture...' opens the picture chooser (one window, titled 'Choose a picture'; no stop-gap notification)");
+      click(bx, by); cw = 0; for (int k = 0; k < win_count; k++) if (wins[k].id == WIN_FILES && wins[k].visible && fm_states[k].chooser == CH_F_IMAGE) cw++; expect(cw == 1 && win_count == w0 + 1, "clicking it again does not open a second chooser"); }
 
     /* ---- Date & time ---- */
     goto_page(SV_P_DATETIME); redraw(); cfg_24h = 1; cfg_showsecs = 1;
     { int y = 120 + 52; int bx0 = scx(16, 110), bx1 = scx(16 + 114, 110), by = scy(y, 28, 0); redraw();
       expect(at(bx0 - 40, by - 10) == cfg_accent || at(bx0, by - 12) == cfg_accent, "24-hour is drawn selected (accent)"); click(bx1, by); expect(cfg_24h == 0 && strstr(conf(), "clock24=0") != 0, "clicking 12-hour switches the clock format (and saves it)"); click(bx0, by); expect(cfg_24h == 1, "clicking 24-hour switches back"); }
     { int y = 224 + 52; int bx0 = scx(16, 110), bx1 = scx(16 + 114, 110), by = scy(y, 28, 0); click(bx1, by); expect(cfg_showsecs == 0 && strstr(conf(), "clock_secs=0") != 0, "Hide seconds (saved)"); click(bx0, by); expect(cfg_showsecs == 1, "Show seconds"); }
-    { int bx = scx(16, 120), by = scy(328 + 52, 28, 0); int ns = n_saved; click(bx, by); expect(n_saved == ns && notif_count == 1, "the disabled 'Change...' button does nothing"); }
+    { int bx = scx(16, 120), by = scy(328 + 52, 28, 0); int ns = n_saved; click(bx, by); expect(n_saved == ns && notif_count == 0, "the disabled 'Change...' button does nothing"); }
     { g_yr = 2026; g_mo = 12; g_dy = 13; g_hh = 0; g_mi = 57; g_ss = 39; redraw();
       int found = 0; for (int y = scy(54, 32, 0) - 20; y < scy(54, 32, 0) + 20 && !found; y++) for (int x = scx(16, 0); x < scx(16, 0) + 330 && !found; x++) if (at(x, y) == TEXT) found = 1; expect(found, "the current time is drawn in big letters"); }
 
