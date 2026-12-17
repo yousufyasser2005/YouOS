@@ -610,6 +610,7 @@ static int free_bit(uint32_t bitmap_start, uint32_t idx) {
 #define POOL_MAX 256   /* one 1MB write can claim all its blocks in a single bitmap write */
 static uint32_t pool[POOL_MAX];
 static uint32_t pool_n = 0, pool_i = 0;
+static uint32_t pool_acct = 0;          /* how many of the pooled blocks are already subtracted from sb.free_blocks (ycfs_get_stats) */
 static uint32_t pool_want = 0;          /* blocks the running write still expects to need */
 static int pool_fill(uint32_t n);       /* defined after the free helpers */
 static void pool_release(void);
@@ -1236,6 +1237,13 @@ int ycfs_recovery_summary(char* out, int cap) {
     return 1;
 }
 uint32_t ycfs_state(void) { return sb.state; }
+void ycfs_get_stats(FsStat* o) {
+    uint64_t pooled = pool_acct > pool_i ? (uint64_t)(pool_acct - pool_i) : 0;   /* claimed by a running write and already subtracted, not used yet: still free */
+    uint64_t fr = (uint64_t)sb.free_blocks + pooled;     /* (corrupt counters are not hidden here: fss_valid rejects them in the caller) */
+    o->block_size = YCFS_BLOCK_SIZE; o->total_blocks = sb.total_blocks; o->free_blocks = fr;
+    o->total_inodes = sb.total_inodes; o->free_inodes = sb.free_inodes; o->data_start = sb.data_start_block;
+    o->reserved[0] = o->reserved[1] = 0;
+}
 uint32_t ycfs_mount_count(void) { return sb.mount_count; }
 uint32_t ycfs_recovered_total(void) { return sb.recovered_blocks; }
 
@@ -1253,7 +1261,7 @@ void ycfs_shutdown_prepare(void) {
 static int pool_fill(uint32_t n) {
     if (n > POOL_MAX) n = POOL_MAX;
     if (n > sb.free_blocks) n = sb.free_blocks;
-    pool_n = pool_i = 0;
+    pool_n = pool_i = pool_acct = 0;
     for (uint32_t k = 0; k < n; k++) {
         uint32_t b;
         if (alloc_bit(sb.block_bitmap_block, bbm_blocks(), sb.total_blocks,
@@ -1261,9 +1269,10 @@ static int pool_fill(uint32_t n) {
         pool[pool_n++] = b;
         sb.block_hint = b + 1;
     }
-    if (bm_flush() != 0) { pool_n = pool_i = 0; return -1; }
+    if (bm_flush() != 0) { pool_n = pool_i = pool_acct = 0; return -1; }
     if (pool_n == 0) return -1;
     sb.free_blocks -= pool_n;
+    pool_acct = pool_n;                 /* (no wait between these two stores: a reader never sees one without the other) */
     write_superblock();
     return 0;
 }
@@ -1271,7 +1280,7 @@ static int pool_fill(uint32_t n) {
 /* Give back claimed blocks that the write did not end up using. */
 static void pool_release(void) {
     for (uint32_t i = pool_i; i < pool_n; i++) free_block_num(pool[i]);
-    pool_n = pool_i = 0;
+    pool_n = pool_i = pool_acct = 0;
     pool_want = 0;
     free_flush();
 }

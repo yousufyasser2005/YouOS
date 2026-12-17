@@ -133,8 +133,11 @@
 /* SYS_FSSEQ() -> the /ycfs change counter (starts at 1, grows on every create / write / delete / rename). A program
  * that keeps a listing or an index compares it with the value it saw to know when to re-read. */
 #define SYS_FSSEQ         63
+/* SYS_FSSTAT(FsStat* out) -> 0, or -1 when out is NULL. Fills in how full /ycfs is (fsstat.h: block size, total and free
+ * blocks, total and free inodes). Takes no lock and does no disk access, so it is safe to call every frame. */
+#define SYS_FSSTAT        64
 
-#define SYSCALL_COUNT  64
+#define SYSCALL_COUNT  65
 
 void syscall_init(void);
 #endif

@@ -241,12 +241,18 @@ static inline int64_t sys_tty_fg(int64_t owner) {
  * time, leaving out the first `skip` entries (read big folders in pages). Returns the entry count, or -1 (not /ycfs, no such folder, no permission): then use sys_readdir2. */
 #define SYS_READDIR3 62
 #define SYS_FSSEQ    63
+#define SYS_FSSTAT   64
 static inline long sys_readdir3(const char* path, void* buf, long max, long skip) {
     return (long)_sc(SYS_READDIR3, (uint64_t)path, (uint64_t)buf, (uint64_t)max, (uint64_t)skip, 0);
 }
 /* The /ycfs change counter: it moves whenever anything is created, written, deleted or renamed. */
 static inline uint64_t sys_fsseq(void) {
     return _sc(SYS_FSSEQ, 0, 0, 0, 0, 0);
+}
+/* How full /ycfs is: fills the 64-byte FsStat of include/kernel/fsstat.h. Returns 0, or -1 on failure (an older kernel
+ * answers -1 for the unknown call number too). No lock, no disk access. */
+static inline long sys_fsstat(void* out) {
+    return (long)_sc(SYS_FSSTAT, (uint64_t)out, 0, 0, 0, 0);
 }
 
 /* Forcibly terminates another process. Returns 0 on success, -1 if no

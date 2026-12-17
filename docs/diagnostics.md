@@ -45,4 +45,4 @@ a transfer chunk, up to 0.1-0.2 s), 6 = open, 8 = read.
 
 ## Terminal commands
 `syslog [word]` (the real last 24 lines, or only lines containing `word`), `units [dec|bin]` (file sizes in KB = 1000 or
-KiB = 1024; remembered), `fsseq`, `lsl [path]`, `lib <name> [search]`.
+KiB = 1024; remembered), `fsseq`, `lsl [path]`, `lib <name> [search]`. Settings -> Storage shows the disk usage bar (`docs/storage_stats.md`).

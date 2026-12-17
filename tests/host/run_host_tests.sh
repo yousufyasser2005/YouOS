@@ -80,6 +80,9 @@ ASAN_OPTIONS=detect_leaks=0 "$W/setview_test" > "$W/setview.out" 2>&1; rc=$?; gr
 gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/chooser_test" tests/host/chooser_test.c || { echo "chooser test build failed"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 "$W/chooser_test" > "$W/chooser.out" 2>&1; rc=$?; grep -c '^  ok' "$W/chooser.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "picture chooser view model (footer layout, image filter, pick rules, label fitting, keys, start folder)" || { grep -E "FAIL|ERROR|runtime" "$W/chooser.out" | head; bad "picture chooser view model"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/fsstat_test" tests/host/fsstat_test.c || { echo "fsstat test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/fsstat_test" > "$W/fsstat.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fsstat.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "disk usage numbers (FsStat layout, validity, percent, bar width, warning levels, text)" || { grep -E "FAIL|ERROR|runtime" "$W/fsstat.out" | head; bad "disk usage numbers"; }
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libclass_test" tests/host/libclass_test.c || { echo "libclass test build failed"; exit 1; }
 "$W/libclass_test" > "$W/lc.out" 2>&1; rc=$?; grep -c '^  ok' "$W/lc.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "library classification (every extension of Pictures, Music, Videos, Documents, Archives, Code)" || { grep -E "FAIL|ERROR|runtime|missing|not in spec" "$W/lc.out" | head; bad "library classification"; }
@@ -120,18 +123,18 @@ check "desktop: the right-click menus open the panel and dim the entry while it 
 check "desktop: a pick becomes the clipboard first, then is pasted into the window it came from" "grep -aq 'sys_clip_set(t,(uint64_t)n,1);' $D && grep -aq 'npx_ctx_do(wi,CM_PASTE);pasted=1;' $D"
 UF="-ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -O2 -nostdlib -fno-pic -mcmodel=large"
 check "kernel: scheduler.c and syscall.c compile" "gcc -fsyntax-only -ffreestanding -I include kernel/proc/scheduler.c && gcc -fsyntax-only -ffreestanding -I include kernel/arch/x86_64/syscall.c"
-check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3 and FSSEQ point at their handlers" "python3 - <<'PY'
+check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3, FSSEQ and FSSTAT point at their handlers" "python3 - <<'PY'
 import re,sys
 s=open('kernel/arch/x86_64/syscall.c').read(); h=open('include/kernel/syscall.h').read()
 i=s.index('static syscall_fn_t syscall_table[SYSCALL_COUNT] = {'); j=s.index('};',i)
 e=[x.strip() for x in s[i:j].split('{',1)[1].split(',') if x.strip()]
 c=int(re.search(r'#define SYSCALL_COUNT\\s+(\\d+)',h).group(1)); n=int(re.search(r'#define SYS_TTYFG\\s+(\\d+)',h).group(1))
 w=int(re.search(r'#define SYS_WAIT_NONBLOCK\\s+(\\d+)',h).group(1))
-r3=int(re.search(r'#define SYS_READDIR3\\s+(\\d+)',h).group(1)); fq=int(re.search(r'#define SYS_FSSEQ\\s+(\\d+)',h).group(1))
-sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and r3==n+1 and fq==c-1 and c==64 else 1)
+r3=int(re.search(r'#define SYS_READDIR3\\s+(\\d+)',h).group(1)); fq=int(re.search(r'#define SYS_FSSEQ\\s+(\\d+)',h).group(1)); fs=int(re.search(r'#define SYS_FSSTAT\\s+(\\d+)',h).group(1))
+sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and e[fs]=='sys_fsstat' and r3==n+1 and fq==c-2 and fs==c-1 and c==65 else 1)
 PY"
 check "user library and kernel agree on the SYS_TTYFG number" "[ \"\$(grep -o '#define SYS_TTYFG *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_TTYFG *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
-check "user library and kernel agree on the SYS_READDIR3 and SYS_FSSEQ numbers" "[ \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
+check "user library and kernel agree on the SYS_READDIR3, SYS_FSSEQ and SYS_FSSTAT numbers" "[ \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
 check "kernel: READDIR3 only serves /ycfs, bounds max and skip, and passes skip on" "grep -q '!path_is_ycfs(p)) return' kernel/arch/x86_64/syscall.c && grep -q 'max > 4096' kernel/arch/x86_64/syscall.c && grep -q 'skip > 1000000' kernel/arch/x86_64/syscall.c && grep -q 'ycfs_list_dir3(p, (void\*)buf, (int)max, (int)skip)' kernel/arch/x86_64/syscall.c"
 check "kernel: every change goes through write_inode, which moves the change counter" "grep -A2 'static int write_inode' kernel/fs/ycfs.c | grep -q 'fs_change_seq++'"
 check "kernel: a new file gets created AND modified time, a write and a truncate set the modified time" "grep -q 'ni.ctime = fs_now();' kernel/fs/ycfs.c && grep -q 'ni.mtime = ni.ctime;' kernel/fs/ycfs.c && [ \$(grep -c 'inode.mtime = now' kernel/fs/ycfs.c) -eq 2 ]"
@@ -288,6 +291,12 @@ $Y fsck disk.img | tail -1 | grep -q OK && ok "fsck after kernel unlinks (no lea
 "$W/kh" disk.img journaltest 2>&1 | grep -q PASS && ok "journal self-test" || bad "journal self-test"
 "$W/kh" disk.img fstest > fst.out 2>&1; grep -q "fstest: PASS" fst.out && ok "kernel: time stamps, change counter and extended listing ($(grep -c '^PASS' fst.out) checks)" || { grep FAIL fst.out | head; bad "kernel time stamps / change counter / extended listing"; }
 $Y fsck disk.img | tail -1 | grep -q OK && ok "fsck after the time-stamp test (new inode field is clean)" || bad "fsck after time-stamp test"
+truncate -s 64M fss.img; $Y mkfs fss.img --size 1G --yes >/dev/null 2>&1
+"$W/kh" fss.img fsstat > fss.out 2>&1; grep -q "fsstat: PASS" fss.out && ok "kernel: how-full numbers (SYS_FSSTAT) follow creates, writes and deletes, and stay sane while a write is running ($(grep -c '^PASS' fss.out) checks)" || { grep FAIL fss.out | head; bad "kernel how-full numbers"; }
+FSS=$(grep '^FSSTAT' fss.out); INFO=$($Y info fss.img)
+[ "$(echo "$FSS" | sed 's/^FSSTAT total=\([0-9]*\) .*/\1/')" = "$(echo "$INFO" | sed -n 's/.*(\([0-9]*\) blocks of 4096.*/\1/p')" ] && [ "$(echo "$FSS" | sed 's/.* free=\([0-9]*\) .*/\1/')" = "$(echo "$INFO" | sed -n 's/^ *free .*(\([0-9]*\) blocks).*/\1/p')" ] && [ "$(echo "$FSS" | sed 's/.*itotal=\([0-9]*\) .*/\1/') $(echo "$FSS" | sed 's/.*ifree=//')" = "$(echo "$INFO" | sed -n 's/^ *inodes *\([0-9]*\) total, \([0-9]*\) free.*/\1 \2/p')" ] && ok "kernel numbers equal what tools/ycfs.py reads from the disk (blocks total / free, inodes total / free)" || bad "kernel numbers differ from tools/ycfs.py info ($FSS)"
+$Y fsck fss.img | tail -1 | grep -q OK && ok "fsck after the how-full test" || bad "fsck after how-full test"
+rm -f fss.img
 $Y put disk.img src/f_1.bin /stamped.bin >/dev/null; "$W/kh" disk.img list3 /ycfs 2>/dev/null | awk '$1=="stamped.bin"{ if ($2==1 && $3>1700000000 && $3==$4 && $5==0) ok=1 } END{exit ok?0:1}' && ok "extended listing shows what tools/ycfs.py wrote (size, modified = created, 1 byte)" || bad "extended listing of a tool-written file"
 $Y rm disk.img /stamped.bin
 echo "== crash safety: power cut at every disk write, then boot (the kernel's own recovery) and fsck"
@@ -530,7 +539,7 @@ $Y fsck job.img | tail -1 | grep -q OK && ok "fsck after every delete scenario" 
 
 echo "== desktop window slots (real desktop.c with stubbed syscalls)"
 DW="$W/deskhost"; mkdir -p "$DW/user/lib" "$DW/user/src"; cp "$ROOT"/user/src/*.h "$ROOT"/user/src/desktop.c "$DW/user/src/"
-mkdir -p "$DW/include/kernel"; cp "$ROOT/include/kernel/fstime.h" "$ROOT/include/kernel/fsent.h" "$DW/include/kernel/"   # user headers include these two shared kernel headers
+mkdir -p "$DW/include/kernel"; cp "$ROOT/include/kernel/fstime.h" "$ROOT/include/kernel/fsent.h" "$ROOT/include/kernel/fsstat.h" "$DW/include/kernel/"   # user headers include these shared kernel headers
 python3 - "$ROOT" "$DW" << 'PY'
 import sys
 root, w = sys.argv[1:3]
@@ -570,6 +579,11 @@ cp "$ROOT/tests/host/chooser_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/cut" "$DW/chooser_ui_test.c" -lm && timeout 120 "$DW/cut" > "$DW/cut.out" 2>&1; rc=$?
 grep -c '^  ok' "$DW/cut.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "picture chooser in the real desktop.c: image filter, footer, Select / Cancel / double-click / Enter / Esc, nothing can change files, normal File Manager untouched ($(grep -c '^  ok' "$DW/cut.out") checks)" || { grep -E "FAIL" "$DW/cut.out" | head; bad "picture chooser in the real desktop.c"; }
+echo "== Settings -> Storage in the real desktop.c: bar, colours, texts, units, unavailable state, narrowest window"
+cp "$ROOT/tests/host/storage_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/sgt" "$DW/storage_ui_test.c" -lm && timeout 120 "$DW/sgt" > "$DW/sgt.out" 2>&1; rc=$?
+grep -c '^  ok' "$DW/sgt.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "Settings -> Storage in the real desktop.c: usage bar (pixel-exact), colour levels, every text line, units, live updates, unavailable state, minimum width ($(grep -c '^  ok' "$DW/sgt.out") checks)" || { grep -E "FAIL" "$DW/sgt.out" | head; bad "Settings -> Storage in the real desktop.c"; }
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
@@ -591,6 +605,8 @@ check "the File Manager's picture test is the chooser's (one definition of 'imag
 check "the chooser view model is included and the stop-gap is gone" "grep -v '^ *//' \"$DSK\" | grep -qF '#include \"chooser.h\"' && ! grep -q 'Right-click it, then Set as wallpaper' \"$DSK\""
 check "the old yos.units file is only read (two mentions: the define and the one read); main has no separate units loader any more" "[ \$(grep -v '^ *//' \"$DSK\" | grep -cF 'UNITS_OLD_PATH') -eq 2 ] && ! grep -v '^ *//' \"$DSK\" | grep -q 'units_load' && ! grep -v '^ *//' \"$DSK\" | grep -F 'UNITS_OLD_PATH' | grep -q 'save_file'"
 check "units_set saves through the settings file (cfg_save), not a file of its own" "grep -v '^ *//' \"$DSK\" | grep -qF 'if(save)cfg_save();'"
+check "Settings -> Storage asks the kernel and shows nothing it cannot believe" "grep -v '^ *//' \"$DSK\" | grep -qF 'int have=(sys_fsstat(&fs)==0&&fss_valid(&fs));'"
+check "kernel: SYS_FSSTAT hands the user's buffer to ycfs_get_stats and refuses a NULL pointer" "grep -v '^ *//' \"$ROOT/kernel/arch/x86_64/syscall.c\" | grep -qF 'ycfs_get_stats((FsStat*)a1);' && grep -v '^ *//' \"$ROOT/kernel/arch/x86_64/syscall.c\" | grep -qF 'if (!a1) return (uint64_t)(int64_t)-1;'"
 
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"

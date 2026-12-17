@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <kernel/fsent.h>
+#include <kernel/fsstat.h>
 
 /*
  * YCFS — Yousuf-Claude File System
@@ -197,6 +198,9 @@ int ycfs_list_dir3(const char* path, ycfs_entry3_t* entries, int max_entries, in
 /* Counts every change to the file system (create, write, delete, rename ...). Starts at 1 and only grows; a
  * program that cached a listing re-reads it when this number moved (SYS_FSSEQ). */
 uint64_t ycfs_change_seq(void);
+/* How full the file system is (SYS_FSSTAT). A snapshot taken without the storage lock, so it never blocks behind a long
+ * write: blocks a running write has set aside count as free, and the numbers may be off by a few blocks of that write. */
+void ycfs_get_stats(FsStat* out);
 int64_t ycfs_savefile(const char* path, const void* buf, uint32_t size);
 /* Piecewise write: offset 0 creates/empties the file, later offsets append. */
 int64_t ycfs_write_chunk(const char* path, uint64_t offset, const void* buf, uint32_t len);

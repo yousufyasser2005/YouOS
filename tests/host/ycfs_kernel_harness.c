@@ -16,7 +16,9 @@ int ata_read_sectors(uint64_t lba, uint8_t count, void* buf) {
     if (lba + count > max_lba) max_lba = lba + count;
     n_r++; return pread(fd, buf, (size_t)count * 512, (off_t)(lba * 512)) == (ssize_t)count * 512 ? 0 : -1;
 }
+static int probe_on = 0, probe_n = 0; static unsigned long long probe_free[8192];   /* fsstat test: free blocks as a reader would see them DURING a write */
 int ata_write_sectors(uint64_t lba, uint8_t count, const void* buf) {
+    if (probe_on && probe_n < 8192) { FsStat pr; ycfs_get_stats(&pr); probe_free[probe_n++] = pr.free_blocks; }
     if (crash_left == 0) _exit(0);
     if (crash_left > 0) crash_left--;
     if (lba + count > max_lba) max_lba = lba + count;
@@ -221,6 +223,52 @@ int main(int argc, char** argv) {
           EXPECT(ycfs_list_dir3("/ycfs", pg, 3, na) == 0 && ycfs_list_dir3("/ycfs", pg, 3, na + 50) == 0, "skipping past the end returns no entries");
           for (int i = 0; i < 7; i++) { snprintf(nm, sizeof nm, "/ycfs/pg%d", i); ycfs_unlink(nm); } }
         printf("fstest: %s\n", bad ? "FAIL" : "PASS"); if (bad) return 1;
+    } else if (!strcmp(cmd, "fsstat")) {        /* ycfs_get_stats against what the file system really does (run on a fresh mkfs image) */
+        int bad = 0;
+#define EXPECT(c, msg) do { if (c) printf("PASS %s\n", msg); else { printf("FAIL %s\n", msg); bad++; } } while (0)
+        FsStat a0, a1, a2, a3; memset(&a0, 0xFF, sizeof a0); memset(&a1, 0xFF, sizeof a1); memset(&a2, 0xFF, sizeof a2); memset(&a3, 0xFF, sizeof a3);   /* so "reserved is zero" really is the kernel's doing */
+        ycfs_get_stats(&a0);
+        EXPECT(fss_valid(&a0), "a fresh file system gives believable numbers");
+        EXPECT(a0.block_size == 4096 && a0.reserved[0] == 0 && a0.reserved[1] == 0, "block size 4096, reserved fields zero");
+        EXPECT(a0.data_start > 0 && a0.data_start < a0.total_blocks && a0.free_blocks <= a0.total_blocks - a0.data_start, "metadata comes first, free never exceeds the data area");
+        EXPECT(a0.free_blocks > a0.total_blocks / 2 && fss_used_permille(&a0) < 500, "a fresh file system is mostly free");
+        EXPECT(fss_items(&a0) == 0, "a fresh file system holds no files or folders (slot 0 and the root are not counted)");
+        uint32_t ino; static uint8_t big[3 << 20]; for (size_t i = 0; i < sizeof big; i++) big[i] = (uint8_t)(i * 7);
+        EXPECT(ycfs_create(root_ino(), "empty", YCFS_TYPE_FILE, &ino) == 0, "create an empty file");
+        ycfs_get_stats(&a1); FsStat base = a1;      /* the first entry in the root folder gets the folder its first data block; that block stays for good */
+        EXPECT(a0.free_blocks - a1.free_blocks <= 1 && a1.free_inodes == a0.free_inodes - 1 && fss_items(&a1) == 1, "an empty file uses one inode and at most the root folder's first block");
+        EXPECT(ycfs_create(root_ino(), "small", YCFS_TYPE_FILE, &ino) == 0 && ycfs_write(ino, 0, 5000, big) == 5000, "create and write 5000 bytes");
+        ycfs_get_stats(&a2);
+        EXPECT(base.free_blocks - a2.free_blocks == 2 && fss_items(&a2) == 2, "5000 bytes use exactly 2 blocks (and one more item)");
+        EXPECT(ycfs_mkdir("/ycfs/folder") == 0, "make a folder");
+        ycfs_get_stats(&a3);
+        EXPECT(fss_items(&a3) == 3 && a2.free_blocks - a3.free_blocks <= 1, "a folder is one more item and at most one block");
+        /* a big write, watching what a reader would see in the middle of it */
+        EXPECT(ycfs_create(root_ino(), "big", YCFS_TYPE_FILE, &ino) == 0, "create the big file");
+        ycfs_get_stats(&a1); unsigned long long before = a1.free_blocks;
+        probe_on = 1; probe_n = 0;
+        EXPECT(ycfs_write(ino, 0, sizeof big, big) == (int64_t)sizeof big, "write 3 MiB");
+        probe_on = 0; ycfs_get_stats(&a2);
+        unsigned long long drop = before - a2.free_blocks;
+        EXPECT(drop >= 768 && drop <= 768 + 4, "3 MiB use 768 data blocks plus a few for indexing");
+        { int inrange = 1, distinct = 0; unsigned long long prev = ~0ULL, lo = ~0ULL, hi = 0;
+          for (int i = 0; i < probe_n; i++) { unsigned long long f = probe_free[i]; if (f > before || f < a2.free_blocks) inrange = 0; if (f != prev) distinct++; prev = f; if (f < lo) lo = f; if (f > hi) hi = f; }
+          printf("     (%d probes during the write; free went %llu .. %llu, before %llu, after %llu)\n", probe_n, hi, lo, before, a2.free_blocks);
+          { int up = 0, maxstep = 0; for (int i = 1; i < probe_n; i++) { if (probe_free[i] > probe_free[i - 1]) up++; else if ((int)(probe_free[i - 1] - probe_free[i]) > maxstep) maxstep = (int)(probe_free[i - 1] - probe_free[i]); }
+            printf("     (largest drop between two looks: %d blocks)\n", maxstep);
+            EXPECT(up == 0, "while the write runs, free never goes UP between two looks (no block is counted twice)");
+            EXPECT(maxstep <= 64, "...and never drops by more than one disk write can use: blocks set aside for the write count as free until they are used (a pool refill claims up to 256 at once)"); }
+          EXPECT(probe_n >= 8, "the write made several disk writes to watch");
+          EXPECT(inrange, "while the write runs, free is never above what it was before and never below what it ends at");
+          EXPECT(distinct >= 4, "...and it goes down gradually as blocks are used (blocks set aside but unused still count as free)");
+          EXPECT(before - lo >= 1 && hi - a2.free_blocks >= 1, "the first look sees nearly all blocks free, the last nearly none"); }
+        EXPECT(ycfs_unlink("/ycfs/big") == 0 && ycfs_unlink("/ycfs/small") == 0 && ycfs_unlink("/ycfs/empty") == 0 && ycfs_unlink("/ycfs/folder") == 0, "delete everything again");
+        ycfs_get_stats(&a3);
+        EXPECT(a3.free_blocks == base.free_blocks && a3.free_inodes == a0.free_inodes && fss_items(&a3) == 0, "after deleting, every data block and inode is back (only the root folder's own block stays)");
+        { FsStat g; int ok = ycfs_unlink("/ycfs/nothing") != 0; ycfs_get_stats(&g); EXPECT(ok && g.free_blocks == base.free_blocks && g.free_inodes == a0.free_inodes, "a failed delete changes nothing"); }
+        ycfs_get_stats(&a3);
+        printf("FSSTAT total=%llu free=%llu itotal=%llu ifree=%llu\n", a3.total_blocks, a3.free_blocks, a3.total_inodes, a3.free_inodes);
+        printf("fsstat: %s\n", bad ? "FAIL" : "PASS"); if (bad) return 1;
     } else if (!strcmp(cmd, "recover")) {       /* the mount above already ran the boot-time recovery if the disk was not clean: report it */
         const ycfs_recovery_t* r = ycfs_recovery_info();
         { char sbf[320]; if (ycfs_recovery_summary(sbf, sizeof sbf)) printf("summary: %s\n", sbf); }

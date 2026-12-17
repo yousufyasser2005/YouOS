@@ -17,6 +17,7 @@
 #include <kernel/ata.h>
 #include <kernel/clipboard.h>
 #include <kernel/keyev.h>
+#include <kernel/fsstat.h>
 uint64_t kernel_stack_top  = 0;
 uint64_t kernel_return_rsp = 0;
 static uint8_t syscall_kernel_stack[262144];
@@ -440,6 +441,15 @@ static uint64_t sys_fsseq(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
     extern uint64_t ycfs_change_seq(void);
     return ycfs_change_seq();
+}
+
+/* How full /ycfs is (see ycfs_get_stats). */
+static uint64_t sys_fsstat(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2;(void)a3;(void)a4;(void)a5;
+    if (!a1) return (uint64_t)(int64_t)-1;
+    extern void ycfs_get_stats(FsStat*);
+    ycfs_get_stats((FsStat*)a1);
+    return 0;
 }
 
 static uint64_t sys_meminfo(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
@@ -976,7 +986,8 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     sys_clipinfo,
     sys_ttyfg,
     sys_readdir3,
-    sys_fsseq
+    sys_fsseq,
+    sys_fsstat
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

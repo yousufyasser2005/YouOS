@@ -22,6 +22,7 @@ typedef signed long    s64;
 #include "textwrap.h"           /* word wrap for notification text (host-tested) */
 #include "cfgstore.h"           /* versioned key=value settings store (host-tested) */
 #include "libindex.h"           /* library index (Pictures, Music, Videos ...), sorting and search (host-tested) */
+#include "../../include/kernel/fsstat.h"   /* how full /ycfs is: the 64-byte answer of SYS_FSSTAT and the pure helpers around it (host-tested) */
 static u64 FB_W,FB_H;
 /* UI scale, in percent. The framebuffer is now the display's native
  * resolution (1920x1080), so layouts authored in pixels at 800 lines
@@ -4492,12 +4493,40 @@ static void sp_users(SetUI*u){
     if(su_button(u,cx,sy+78,150,28,"Account setup...",1))settings_account_setup();
     su_end(u,116);
 }
+/* Storage: how full the YouOS disk (/ycfs) is, asked from the kernel (SYS_FSSTAT: no lock, no disk access, so it is asked
+ * on every draw and the numbers move while a copy runs). The bar turns amber from 90% and red from 97%. */
 static void sp_storage(SetUI*u){
     int sy,cx=u->x+16;
-    su_card(u,96,"Disk usage","How much of the disk is used");
+    FsStat fs;zero_bytes(&fs,sizeof fs);
+    int have=(sys_fsstat(&fs)==0&&fss_valid(&fs));
+    if(!have){
+        su_card(u,96,"Disk usage","How full the disk is");
+        sy=u->oy+u->y;
+        su_note(u,cx,sy+54,u->w-32,"Disk usage is not available: the system did not report it.",DIM,3);
+        su_end(u,96);
+        return;
+    }
+    su_card(u,160,"Disk usage","How full the YouOS disk (/ycfs) is");
     sy=u->oy+u->y;
-    su_note(u,cx,sy+54,u->w-32,"A usage bar needs a file system call that does not exist yet. Coming next.",DIM,3);
-    su_end(u,96);
+    if(u->mode==1){
+        char a[32],b[32],t[96];int p;
+        int pm=fss_used_permille(&fs);
+        fmz_size(fss_used_bytes(&fs),a);fmz_size(fss_total_bytes(&fs),b);
+        p=fmz_put_str(t,0,a);p=fmz_put_str(t,p," used of ");p=fmz_put_str(t,p,b);t[p]=0;
+        text(cx,sy+54,t,TEXT,SU_CARD);
+        { char pc[24];int pl=fss_fmt_percent(pc,pm);pl=fmz_put_str(pc,pl," used");pc[pl]=0;
+          text(u->x+u->w-16-pl*8,sy+54,pc,DIM,SU_CARD); }
+        int bw=u->w-32,by=sy+80,bh=14,fill=fss_bar_px(pm,bw);
+        u32 col=fss_level(pm)==2?RED:(fss_level(pm)==1?0xD29922:cfg_accent);
+        rect_round(cx,by,bw,bh,7,0x21262D);
+        if(fill>0)rect_round(cx,by,fill,bh,fill<bh?fill/2:7,col);
+        fmz_size(fss_free_bytes(&fs),a);p=fmz_put_str(t,0,a);p=fmz_put_str(t,p," free");t[p]=0;
+        text(cx,sy+102,t,TEXT,SU_CARD);
+        p=fmz_put_str(t,0,"Files and folders: ");p=fmz_put_u64(t,p,fss_items(&fs));t[p]=0;
+        text(u->x+u->w-16-p*8,sy+102,t,DIM,SU_CARD);
+    }
+    su_note(u,cx,sy+124,u->w-32,"Sizes follow the unit chosen under Files.",DIM,2);
+    su_end(u,160);
 }
 static void sp_files(SetUI*u){
     int sy,cx=u->x+16;
