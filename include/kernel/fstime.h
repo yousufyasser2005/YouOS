@@ -2,7 +2,9 @@
  *
  * YCFS stores times as seconds since 1970-01-01 00:00:00 (the same number tools/ycfs.py has always written to
  * `mtime`). The kernel's clock is the CMOS real-time clock, which has no time zone: its reading is stored as
- * if it were UTC and shown back the same way, so a file saved at "14:05" on the desktop clock shows 14:05.
+ * if it were UTC. Since v42 the desktop adds the chosen time-zone offset (yos.conf: tz_offset_min, user/src/tzone.h)
+ * when it SHOWS a time, to the clock and to file times alike, so a file saved at "14:05" on the desktop clock still
+ * shows 14:05 in the File Manager, whatever the zone.
  * 0 means "no time stamp" (files made before this field existed, or a clock that could not be read).
  *
  * Pure integer arithmetic with no libc and no system calls, so the kernel, the desktop and the host tests

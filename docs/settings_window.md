@@ -20,7 +20,7 @@ Opens at 760 x 520 (content area), minimum 640 x 420, resizable like the other w
 | Display | resolution and interface scale (read-only: set by GRUB) |
 | Sound | note (not implemented) |
 | Network | Wi-Fi, Bluetooth, Ethernet (LAN), VPN: each shows "Cannot find ... hardware" |
-| Date & time | current time (hardware clock, read as UTC), 24/12-hour, seconds; manual time, automatic time and time zone are stubs |
+| Date & time | current local time, 24/12-hour, seconds; **time zone** picker (v42: - / + through the 38 real UTC offsets, example places shown, saved as `tz_offset_min` in yos.conf); manual time and automatic time are stubs |
 | Language | system language, keyboard layout, input languages: read-only (English / US) |
 | Users & accounts | signed-in user; **Account setup...** (asks for the root password first, as before) |
 | Storage | disk usage bar for /ycfs (v41): "used of total", percentage, free space, number of files and folders; amber from 90%, red from 97%; asks the kernel on every draw (SYS_FSSTAT, syscall 64); "not available" if the call fails |

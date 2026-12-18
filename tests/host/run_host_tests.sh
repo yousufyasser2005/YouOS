@@ -83,6 +83,17 @@ ASAN_OPTIONS=detect_leaks=0 "$W/chooser_test" > "$W/chooser.out" 2>&1; rc=$?; gr
 gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/fsstat_test" tests/host/fsstat_test.c || { echo "fsstat test build failed"; exit 1; }
 ASAN_OPTIONS=detect_leaks=0 "$W/fsstat_test" > "$W/fsstat.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fsstat.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "disk usage numbers (FsStat layout, validity, percent, bar width, warning levels, text)" || { grep -E "FAIL|ERROR|runtime" "$W/fsstat.out" | head; bad "disk usage numbers"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/tzone_test" tests/host/tzone_test.c || { echo "tzone test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/tzone_test" > "$W/tzone.out" 2>&1; rc=$?; grep -c '^  ok' "$W/tzone.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "time zones (offset list, stepping, labels, clamping, UTC -> local with date roll-over, 40000-case property test)" || { grep -E "FAIL|ERROR|runtime" "$W/tzone.out" | head; bad "time zones"; }
+ASAN_OPTIONS=detect_leaks=0 "$W/tzone_test" dump | grep '^DUMP' | python3 -c "
+import sys,datetime
+n=0;bad=0
+for l in sys.stdin:
+    _,t,off,d,tm=l.split(); n+=1
+    exp=(datetime.datetime(1970,1,1)+datetime.timedelta(seconds=int(t)+int(off)*60)).strftime('%Y-%m-%d %H:%M:%S')
+    if exp!=d+' '+tm: bad+=1
+sys.exit(0 if n==3000 and bad==0 else 1)" && ok "time zone conversion equals Python's datetime for 3000 random times and offsets" || bad "time zone conversion differs from Python's datetime"
 gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -I include -o "$W/libclass_test" tests/host/libclass_test.c || { echo "libclass test build failed"; exit 1; }
 "$W/libclass_test" > "$W/lc.out" 2>&1; rc=$?; grep -c '^  ok' "$W/lc.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "library classification (every extension of Pictures, Music, Videos, Documents, Archives, Code)" || { grep -E "FAIL|ERROR|runtime|missing|not in spec" "$W/lc.out" | head; bad "library classification"; }
@@ -584,6 +595,11 @@ cp "$ROOT/tests/host/storage_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/sgt" "$DW/storage_ui_test.c" -lm && timeout 120 "$DW/sgt" > "$DW/sgt.out" 2>&1; rc=$?
 grep -c '^  ok' "$DW/sgt.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "Settings -> Storage in the real desktop.c: usage bar (pixel-exact), colour levels, every text line, units, live updates, unavailable state, minimum width ($(grep -c '^  ok' "$DW/sgt.out") checks)" || { grep -E "FAIL" "$DW/sgt.out" | head; bad "Settings -> Storage in the real desktop.c"; }
+echo "== time zones in the real desktop.c: clock, yos.conf key, Date & time picker, file times"
+cp "$ROOT/tests/host/tz_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/tzt" "$DW/tz_ui_test.c" -lm && timeout 120 "$DW/tzt" > "$DW/tzt.out" 2>&1; rc=$?
+grep -c '^  ok' "$DW/tzt.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "time zones in the real desktop.c: local clock with date roll-over, yos.conf key, Date & time picker (pixels, saving, greyed ends), file times in the File Manager ($(grep -c '^  ok' "$DW/tzt.out") checks)" || { grep -E "FAIL" "$DW/tzt.out" | head; bad "time zones in the real desktop.c"; }
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
@@ -607,6 +623,9 @@ check "the old yos.units file is only read (two mentions: the define and the one
 check "units_set saves through the settings file (cfg_save), not a file of its own" "grep -v '^ *//' \"$DSK\" | grep -qF 'if(save)cfg_save();'"
 check "Settings -> Storage asks the kernel and shows nothing it cannot believe" "grep -v '^ *//' \"$DSK\" | grep -qF 'int have=(sys_fsstat(&fs)==0&&fss_valid(&fs));'"
 check "kernel: SYS_FSSTAT hands the user's buffer to ycfs_get_stats and refuses a NULL pointer" "grep -v '^ *//' \"$ROOT/kernel/arch/x86_64/syscall.c\" | grep -qF 'ycfs_get_stats((FsStat*)a1);' && grep -v '^ *//' \"$ROOT/kernel/arch/x86_64/syscall.c\" | grep -qF 'if (!a1) return (uint64_t)(int64_t)-1;'"
+check "every date shown from a file time goes through tz_file_time (File Manager columns, Properties, terminal lsl): every fmz_date / fmz_date_full call takes a converted time, six calls in all" "A=\$(grep -v '^ *//' \"$DSK\" | grep -oE 'fmz_date(_full)?\\(' | wc -l); B=\$(grep -v '^ *//' \"$DSK\" | grep -oE 'fmz_date(_full)?\\(tz_file_time\\(' | wc -l); [ \"\$A\" -eq 6 ] && [ \"\$B\" -eq 6 ]"
+check "the clock converts the hardware clock with the chosen offset (time_refresh uses tz_civil) and a zone choice saves and re-reads the clock" "grep -v '^ *//' \"$DSK\" | grep -qF ',cfg_tz_min,&g_yr,&g_mo,&g_dy,&g_hh,&g_mi,&g_ss);' && grep -v '^ *//' \"$DSK\" | grep -qF 'cfg_tz_min=m;g_rtc_polled=0;cfg_save();'"
+check "the time zone is saved to and loaded from yos.conf (tz_offset_min)" "grep -v '^ *//' \"$DSK\" | grep -qF 'cs_set_int(&g_cfg,\"tz_offset_min\",cfg_tz_min);' && grep -v '^ *//' \"$DSK\" | grep -qF 'cfg_tz_min=cs_get_int(&g_cfg,\"tz_offset_min\",0,TZ_MIN_MIN,TZ_MAX_MIN);'"
 
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"

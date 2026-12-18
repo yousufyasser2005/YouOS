@@ -10,6 +10,7 @@ Notepad); changes apply at the next start.
     accent=58A6FF
     clock24=1
     clock_secs=1
+    tz_offset_min=120
     icon0.x=60
     icon0.y=80
     ...
@@ -28,6 +29,8 @@ Rules (implemented and tested in `user/src/cfgstore.h`, `tests/host/cfgstore_tes
 * Saving writes only when something changed (`[cfg] saved yos.conf (N bytes)`).
 * **Migration:** if `yos.conf` does not exist but the old binary `yos.cfg` does, its accent, clock, icon positions and
   wallpaper on/off are imported once (`[cfg] migrated yos.cfg to yos.conf`). `yos.cfg` is left untouched.
+* **Time zone (v42):** `tz_offset_min` = minutes added to UTC when a time is shown (-720 .. 840; missing, unreadable or out of
+  range means UTC). See `docs/time_zones.md`.
 * **File-size units (v40):** the key `units=dec|bin` (any letter case; anything else means decimal and is repaired at the next
   save). Changing it in Settings -> Files or with the `units` command saves `yos.conf` (one write, only when it changed).
   If `yos.conf` has no `units` key yet, the old one-byte file `/ycfs/yos.units` is read **once** (log line

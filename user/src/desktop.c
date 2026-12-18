@@ -23,6 +23,7 @@ typedef signed long    s64;
 #include "cfgstore.h"           /* versioned key=value settings store (host-tested) */
 #include "libindex.h"           /* library index (Pictures, Music, Videos ...), sorting and search (host-tested) */
 #include "../../include/kernel/fsstat.h"   /* how full /ycfs is: the 64-byte answer of SYS_FSSTAT and the pure helpers around it (host-tested) */
+#include "tzone.h"              /* time zones as a fixed offset from UTC: list, stepping, labels, UTC -> local (host-tested) */
 static u64 FB_W,FB_H;
 /* UI scale, in percent. The framebuffer is now the display's native
  * resolution (1920x1080), so layouts authored in pixels at 800 lines
@@ -621,6 +622,9 @@ static int mouse_x=512,mouse_y=384,mouse_btn=0,prev_btn=0;
 static u32  cfg_accent=0x58A6FF;
 #define ACCENT (cfg_accent)         /* the system accent: follows Settings -> Personalization */
 static int  cfg_24h=1,cfg_showsecs=1;
+static int  cfg_tz_min=0;                  /* time zone: minutes added to UTC when a time is SHOWN (yos.conf: tz_offset_min); the clock and file times are kept in UTC */
+/* A file time stamp (UTC seconds) as the local time the File Manager and the terminal show. 0 (no stamp) stays 0. */
+static unsigned long long tz_file_time(unsigned long long t){return tz_shift(t,cfg_tz_min);}
 static int  rctx_open=0,rctx_x=0,rctx_y=0,rctx_target=-1,rctx_hov=-1;
 /* Shared across all File Manager instances (real clipboard semantics —
  * copy in one window, paste in another, like a normal desktop). */
@@ -1039,7 +1043,7 @@ static int tcmd_fs(const char*cmd){
         if(n<0){tprint("lsl: cannot list that folder (only /ycfs folders)");return 1;}
         for(int i=0;i<n;i++){
             char sz[24],md[24],cr[24];fmz_entry_size(ents[i].size,ents[i].is_dir,sz);
-            fmz_date(ents[i].mtime,md);fmz_date(fmz_created_or_modified(ents[i].ctime,ents[i].mtime),cr);
+            fmz_date(tz_file_time(ents[i].mtime),md);fmz_date(tz_file_time(fmz_created_or_modified(ents[i].ctime,ents[i].mtime)),cr);
             p=fmz_put_str(ln,0,ents[i].name);ln[p++]=' ';ln[p++]=' ';p=fmz_put_str(ln,p,sz);
             p=fmz_put_str(ln,p,"  mod ");p=fmz_put_str(ln,p,md);p=fmz_put_str(ln,p,"  new ");p=fmz_put_str(ln,p,cr);ln[p]=0;tprint(ln);
         }
@@ -2441,8 +2445,8 @@ static void time_refresh(u64 ticks){
     g_rtc_polled=1;g_rtc_tick=ticks;
     u64 r=sys_rtc();
     if(!r){g_rtc_ok=0;return;}
-    g_yr=(int)(r>>40);g_mo=(int)((r>>32)&0xFF);g_dy=(int)((r>>24)&0xFF);
-    g_hh=(int)((r>>16)&0xFF);g_mi=(int)((r>>8)&0xFF);g_ss=(int)(r&0xFF);
+    /* the hardware clock reads UTC; everything on screen shows local time (UTC + the chosen offset) */
+    tz_civil((int)(r>>40),(int)((r>>32)&0xFF),(int)((r>>24)&0xFF),(int)((r>>16)&0xFF),(int)((r>>8)&0xFF),(int)(r&0xFF),cfg_tz_min,&g_yr,&g_mo,&g_dy,&g_hh,&g_mi,&g_ss);
     g_rtc_ok=1;
 }
 /* Seconds since midnight: real time if the RTC works, else uptime. */
@@ -4067,6 +4071,7 @@ static void cfg_sync_to_store(void){
     cs_set_hex(&g_cfg,"accent",cfg_accent&0xFFFFFFu,6);
     cs_set_int(&g_cfg,"clock24",cfg_24h?1:0);
     cs_set_int(&g_cfg,"clock_secs",cfg_showsecs?1:0);
+    cs_set_int(&g_cfg,"tz_offset_min",cfg_tz_min);
     for(int i=0;i<N_ICONS;i++){char k[16];
         cfg_icon_key(k,i,'x');cs_set_int(&g_cfg,k,icons[i].x);
         cfg_icon_key(k,i,'y');cs_set_int(&g_cfg,k,icons[i].y);}
@@ -4194,6 +4199,7 @@ static void cfg_load(void){
       else{int ob=units_read_old();
         if(ob>=0){fmz_set_binary(ob);migrated=1;p=fmz_put_str(ln,0,"[cfg] migrated yos.units to yos.conf\n");ln[p]=0;sys_dbglog(ln,(u64)p);}} }
     cfg_accent=cs_get_hex(&g_cfg,"accent",cfg_accent)&0xFFFFFFu;
+    cfg_tz_min=cs_get_int(&g_cfg,"tz_offset_min",0,TZ_MIN_MIN,TZ_MAX_MIN);      /* missing, unreadable or out of range: UTC */
     cfg_24h=cs_get_int(&g_cfg,"clock24",cfg_24h,0,1);
     cfg_showsecs=cs_get_int(&g_cfg,"clock_secs",cfg_showsecs,0,1);
     for(int i=0;i<N_ICONS;i++){char k[16];
@@ -4429,9 +4435,14 @@ static void sp_network(SetUI*u){
         su_end(u,i==2?124:84);
     }
 }
+/* Choose a time zone: the clock is re-read at once (g_rtc_polled) and the choice is saved with the other settings. */
+static void tz_pick(int m){
+    if(!tz_valid(m)||m==cfg_tz_min)return;
+    cfg_tz_min=m;g_rtc_polled=0;cfg_save();
+}
 static void sp_datetime(SetUI*u){
     int sy,cx=u->x+16;
-    su_card(u,92,"Current date and time","From the hardware clock (read as UTC)");
+    su_card(u,92,"Current date and time","Hardware clock plus your time zone");
     sy=u->oy+u->y;
     if(u->mode==1){
         char s[40];int p=0;
@@ -4461,10 +4472,17 @@ static void sp_datetime(SetUI*u){
     sy=u->oy+u->y;
     su_note(u,cx,sy+54,u->w-32,"Needs a network time source, which YouOS does not have yet.",DIM,2);
     su_end(u,92);
-    su_card(u,92,"Time zone","Adapts the clock to your location");
+    su_card(u,150,"Time zone","The hardware clock keeps UTC");
     sy=u->oy+u->y;
-    su_note(u,cx,sy+54,u->w-32,"The clock shows UTC. Time zones come next.",DIM,2);
-    su_end(u,92);
+    { int dn=tz_can_step(cfg_tz_min,-1),up=tz_can_step(cfg_tz_min,1);
+      char lb[TZ_LABEL_MAX];tz_label(lb,cfg_tz_min);
+      const char*wh=tz_where(cfg_tz_min);
+      if(su_button(u,cx,sy+50,44,28,"-",dn?0:2))tz_pick(tz_step(cfg_tz_min,-1));
+      if(u->mode==1)text_center(cx+96,sy+50+6,lb,TEXT,SU_CARD);
+      if(su_button(u,cx+148,sy+50,44,28,"+",up?0:2))tz_pick(tz_step(cfg_tz_min,1));
+      if(u->mode==1)text(cx,sy+90,wh[0]?wh:"Custom offset (from yos.conf)",DIM,SU_CARD); }
+    su_note(u,cx,sy+110,u->w-32,"Daylight saving is not automatic: in summer choose the next offset up.",DIM,2);
+    su_end(u,150);
 }
 static void sp_language(SetUI*u){
     static const char*const t[3]={"System language","Keyboard layout","Input languages"};
@@ -6040,7 +6058,7 @@ static void fm_draw_details(int wi,const FmLayout*L,int ox,int oy){
         fm_detail_row(rx,ry,rw,"Size",sz,bg);
         fm_text_fit(rx,ry+34,ex,rw,DIM,bg);ry+=58;                  /* the exact byte count on its own line under the size */
     }
-    fmz_date_full(fmz_created_or_modified(e->ctime,e->mtime),d1);fmz_date_full(e->mtime,d2);
+    fmz_date_full(tz_file_time(fmz_created_or_modified(e->ctime,e->mtime)),d1);fmz_date_full(tz_file_time(e->mtime),d2);
     fm_detail_row(rx,ry,rw,"Created",d1,bg);ry+=40;
     fm_detail_row(rx,ry,rw,"Modified",d2,bg);ry+=40;
     {int cf=fm_current;fm_current=wi;fm_entry_rel_dir(i,rel,(int)sizeof rel);fm_current=cf;}
@@ -6176,8 +6194,8 @@ static void draw_files_content(int wi){
                 int cx=bx+cols[c].x;
                 if(cols[c].id==FMC_NAME)fm_text_fit(cx+32,ry+5,e->name,cols[c].w-36,tfg,rbg);
                 else if(cols[c].id==FMC_SIZE){char sz[24];fmz_entry_size(e->size,e->is_dir,sz);fm_text_right(cx+cols[c].w-8,ry+5,sz,DIM,rbg);}
-                else if(cols[c].id==FMC_CREATED){char d[24];fmz_date(fmz_created_or_modified(e->ctime,e->mtime),d);text(cx+4,ry+5,d,DIM,rbg);}
-                else if(cols[c].id==FMC_MODIFIED){char d[24];fmz_date(e->mtime,d);text(cx+4,ry+5,d,DIM,rbg);}
+                else if(cols[c].id==FMC_CREATED){char d[24];fmz_date(tz_file_time(fmz_created_or_modified(e->ctime,e->mtime)),d);text(cx+4,ry+5,d,DIM,rbg);}
+                else if(cols[c].id==FMC_MODIFIED){char d[24];fmz_date(tz_file_time(e->mtime),d);text(cx+4,ry+5,d,DIM,rbg);}
                 else if(cols[c].id==FMC_LOCATION){
                     char rel[220],loc[224];int cf=fm_current;fm_current=wi;fm_entry_rel_dir(i,rel,(int)sizeof rel);fm_current=cf;
                     loc[0]='/';{int p=1,q=0;while(rel[q]&&p<222)loc[p++]=rel[q++];loc[p]=0;}
