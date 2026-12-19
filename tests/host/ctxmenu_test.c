@@ -40,6 +40,16 @@ int main(void) {
     expect(m.en[0] == 1 && m.en[1] == 0 && m.en[2] == 1 && m.en[4] == 0, "terminal with a selection but an empty clipboard: Copy on, Paste off (History is independent of the clipboard)");
     cm_build(&m, CMK_READONLY, 2, 1, 0, 0, 1, 1);
     { int w[] = { CM_COPY, CM_SEP, CM_SELALL }; expect(ids_are(&m, 3, w), "read-only menu: Copy | Select All"); }
+    cm_build(&m, CMK_FIELD, 5, 1, 1, 1, 1, 1);
+    { int w[] = { CM_CUT, CM_COPY, CM_PASTE, CM_HISTORY, CM_SEP, CM_SELALL }; expect(ids_are(&m, 6, w) && m.kind == CMK_FIELD && m.win == 5, "field menu: Cut, Copy, Paste, Clipboard History | Select All (no Undo or Redo)"); }
+    cm_build(&m, CMK_FIELD, 5, 0, 1, 1, 0, 0);
+    expect(m.en[0] == 0 && m.en[1] == 0 && m.en[2] == 0 && m.en[3] == 1 && m.en[5] == 0, "empty field, nothing selected, empty clipboard: only Clipboard History is on");
+    cm_build(&m, CMK_FIELD, 5, 1, 0, 0, 1, 1);
+    expect(m.en[0] == 1 && m.en[1] == 1 && m.en[2] == 1 && m.en[3] == 1 && m.en[5] == 1, "a selection, clipboard text and some text: everything on");
+    cm_build(&m, CMK_FIELD, 5, 0, 0, 0, 1, 1);
+    expect(m.en[0] == 0 && m.en[1] == 0 && m.en[2] == 1 && m.en[5] == 1, "text but no selection: Cut and Copy off, Paste and Select All on");
+    expect(!strcmp(cm_hint(CM_CUT, CMK_FIELD), "Ctrl+X") && !strcmp(cm_hint(CM_COPY, CMK_FIELD), "Ctrl+C") && !strcmp(cm_hint(CM_PASTE, CMK_FIELD), "Ctrl+V") && !strcmp(cm_hint(CM_SELALL, CMK_FIELD), "Ctrl+A") && !strcmp(cm_hint(CM_HISTORY, CMK_FIELD), "Ctrl+Shift+H"), "the field menu shows the editor shortcuts");
+    cm_place(&m, 5, 5, 1000, 1000); expect(cm_height(&m) == 2 + 5 * CM_ITEM_H + CM_SEP_H, "its height is 5 rows and a separator");
     cm_build(&m, 99, 0, 1, 1, 1, 1, 1); expect(m.n == 0, "an unknown kind has no entries");
     cm_build(&m, CMK_NONE, 0, 1, 1, 1, 1, 1); expect(m.n == 0, "kind NONE has no entries");
     { CtxMenu f; memset(&f, 0, sizeof f); for (int i = 0; i < 30; i++) cm_add(&f, CM_COPY, 1); expect(f.n == CM_MAX, "adding more than the maximum is refused, never overflows"); }

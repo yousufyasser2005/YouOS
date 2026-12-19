@@ -23,10 +23,24 @@ Rename, New Folder and Properties (owner, permissions) used to append and backsp
   character over a selection used to be able to delete it).
 * `desktop.c`: `fm_dlg_les[]` / `fm_prop_les[]` (LineEdits beside the FMState buffers, re-bound with `le_init` whenever a dialog
   opens), `fld_draw`, `fld_click`, `fm_dlg_key` (main loop calls it with and without Ctrl), `fm_dlg_commit`.
-* Tests: `tests/host/lineedit_test.c` (41 checks), `tests/host/fld_ui_test.c` (the real desktop.c, 69 checks incl. pixels),
+* Tests: `tests/host/lineedit_test.c` (41 checks), `tests/host/fld_ui_test.c` (the real desktop.c, 117 checks incl. pixels),
   four wiring checks in `run_host_tests.sh`.
 
+## Right-click menu and clipboard history (v45)
+* Right-click on a field (Rename / New Folder name box, Properties owner or permissions box) opens a small menu: **Cut, Copy,
+  Paste, Clipboard History | Select All** (`CMK_FIELD` in `ctxmenu.h`; no Undo/Redo - a field keeps no edit history). Entries that
+  cannot do anything now are dimmed: Cut/Copy need a selection, Paste needs text on the clipboard, Select All needs text,
+  History needs entries. In Properties the right-click also moves the focus to that box.
+* Paste through the menu obeys the field's rules (permissions: octal digits only, 3 characters).
+* **Clipboard History** (the menu entry, or Ctrl+Shift+H while the dialog is focused) opens the history panel; picking an
+  entry makes it the clipboard and pastes it into the focused field (the owner or permissions box in Properties). With the
+  Delete confirmation or no dialog open the panel only copies, as before.
+* The menu closes when its dialog does (`tmenu_validate`). A right-click that is not on a field behaves as before.
+* Code: `fm_dlg_field_at` (which box is under the pointer), `fm_dlg_le_of`, the `CMK_FIELD` branches of `tmenu_open_for` /
+  `tmenu_do` / `tmenu_validate`, and the `WIN_FILES` branches of `cbp_open_panel` / `cbp_pick`. The main loop tries
+  `tmenu_open_for` just before `fm_rclick` (one wiring check). Tests: `ctxmenu_test.c` (67), `fld_ui_test.c` (117).
+
 ## Not done
-Right-click menu and clipboard-history paste in these fields (Notepad has both), shift-click / drag selection, Tab between the
+Shift-click / drag selection, Tab between the
 two Properties fields, Esc to cancel a dialog, pre-filling Rename with the current name, the lock-screen / account / youdo password boxes
 (still append-only `text_input_key`).

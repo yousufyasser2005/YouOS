@@ -268,6 +268,79 @@ int main(void) {
     sel_name("hello.py"); fm_do_action(FMX_DELETE); expect(fm_dialog == 1 && K('a', 0, 0) == 0 && K('\n', 0, 0) == 0, "other dialogs (Delete) are not touched by the field keys");
     fm_dialog = 0; expect(K('a', 0, 0) == 0, "with no dialog open the field keys do nothing");
 
+    printf("== right-click menu on the dialog fields (v45)\n");
+    { int dx, dy, fx, fy;
+      cbh_init(&g_cbh); fake_clip_len = 0; cm_close(&tmenu);
+      open_rename(); typs("hello"); dx = DX(); dy = DY(FM_NAME_DLG_H); fx = dx + 8; fy = dy + 48;
+      mouse_x = fx + 100; mouse_y = fy + 10; expect(tmenu_open_for(W) == 1 && tmenu.open && tmenu.kind == CMK_FIELD && tmenu.aux == 1 && tmenu.win == W && tmenu.n == 6, "right-click on the Rename field opens the field menu (6 rows)");
+      expect(tmenu.en[0] == 0 && tmenu.en[1] == 0 && tmenu.en[2] == 0 && tmenu.en[3] == 0 && tmenu.en[5] == 1, "no selection, empty clipboard and history: Cut, Copy, Paste, History dimmed; Select All on");
+      expect(tmenu.x == mouse_x && tmenu.y == mouse_y, "the menu opens at the pointer");
+      cm_close(&tmenu); mouse_x = fx - 2; expect(tmenu_open_for(W) == 0 && !tmenu.open, "right-click just left of the box opens nothing (the File Manager's own handler decides)");
+      mouse_x = fx + 100; mouse_y = fy + 20; expect(tmenu_open_for(W) == 0, "nor just below it (the box is 20 px high)");
+      mouse_x = fx + 304; mouse_y = fy + 10; expect(tmenu_open_for(W) == 0, "nor one pixel past its right edge");
+      mouse_x = fx + 303; expect(tmenu_open_for(W) == 1, "but the last column is inside"); cm_close(&tmenu);
+      mouse_x = dx + 160; mouse_y = dy + 5; expect(tmenu_open_for(W) == 0, "nor on the dialog's title");
+      mouse_x = fx + 100; mouse_y = fy + 10; tmenu_open_for(W);
+      tmenu_do(CM_SELALL); expect(le_has_sel(&fm_dlg_le) && fm_dlg_le.anchor == 0 && fm_dlg_le.cursor == 5, "Select All selects the whole name");
+      tmenu_do(CM_COPY); expect(fake_clip_len == 5 && !memcmp(fake_clip, "hello", 5) && is("hello"), "Copy puts it on the system clipboard and keeps the text");
+      fm_dlg_has_err = 1; tmenu_do(CM_CUT); expect(is("") && fake_clip_len == 5 && !fm_dlg_has_err, "Cut removes it (and clears a shown error)");
+      fm_dlg_has_err = 1; tmenu_do(CM_PASTE); expect(is("hello") && !fm_dlg_has_err, "Paste inserts the clipboard (and clears a shown error)");
+      tmenu_do(CM_PASTE); expect(is("hellohello"), "a second Paste appends at the cursor");
+      cm_close(&tmenu); mouse_x = fx + 100; tmenu_open_for(W);
+      expect(tmenu.en[0] == 0 && tmenu.en[2] == 1 && tmenu.en[5] == 1, "with text, no selection and clipboard text: Paste and Select All are on, Cut off");
+      fm_dlg_has_err = 0; fm_dlg_le.cursor = 3; fm_dlg_le.anchor = 3; tmenu_open_for(W); tmenu_do(CM_SELALL); tmenu_open_for(W); expect(tmenu.en[0] == 1 && tmenu.en[1] == 1, "after Select All the next menu has Cut and Copy on");
+      cm_close(&tmenu); open_rename(); mouse_x = fx + 100; mouse_y = fy + 10; tmenu_open_for(W); expect(tmenu.en[5] == 0 && tmenu.en[0] == 0, "an empty field: Select All (and Cut) dimmed"); cm_close(&tmenu);
+      cm_close(&tmenu); fm_dialog = 0; tmenu_open_for(W); expect(!tmenu.open, "with no dialog open there is no field menu");
+      printf("== right-click menu: Properties fields, octal filter\n");
+      sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(190);
+      mouse_x = dx + 8 + 20; mouse_y = dy + 46 + 10; cm_close(&tmenu);
+      expect(tmenu_open_for(W) == 1 && tmenu.aux == 2 && fm_prop_field == 1, "right-click on the owner box opens the menu for it and focuses it");
+      typs("root"); tmenu_do(CM_SELALL); tmenu_do(CM_COPY); expect(fake_clip_len == 4 && !memcmp(fake_clip, "root", 4), "Copy takes the owner text");
+      cm_close(&tmenu); mouse_x = dx + 8 + 20; mouse_y = dy + 88 + 10;
+      expect(tmenu_open_for(W) == 1 && tmenu.aux == 1 && fm_prop_field == 0, "right-click on the permissions box opens the menu for it and moves the focus there");
+      K('a', 0, 1); typs("7"); memcpy(fake_clip, "5x1y9", 5); fake_clip_len = 5; tmenu_do(CM_PASTE); expect(is("751"), "Paste into permissions keeps only octal digits (and the 3-digit limit)");
+      cm_close(&tmenu); mouse_x = dx + 8 + 62; tmenu_open_for(W); expect(!tmenu.open, "the permissions box is 60 px wide: 2 px past it opens nothing");
+      mouse_x = dx + 8 + 20; mouse_y = dy + 72; expect(tmenu_open_for(W) == 0, "nor on the label between the boxes");
+      { int in1, in2, in3, in4, in5, in6, in7, in8, in9, in10;
+        in1 = fm_dlg_field_at(W, dx + 8 + 59, dy + 88 + 19); in2 = fm_dlg_field_at(W, dx + 8 + 60, dy + 88 + 10); in3 = fm_dlg_field_at(W, dx + 8, dy + 88 + 20); in4 = fm_dlg_field_at(W, dx + 8, dy + 88 - 1); in5 = fm_dlg_field_at(W, dx + 8 - 1, dy + 88 + 10);
+        expect(in1 == 1 && in2 == 0 && in3 == 0 && in4 == 0 && in5 == 0, "the permissions box is exactly 60 x 20 at (8, 88)");
+        in6 = fm_dlg_field_at(W, dx + 8 + 303, dy + 46 + 19); in7 = fm_dlg_field_at(W, dx + 8 + 304, dy + 46 + 10); in8 = fm_dlg_field_at(W, dx + 8, dy + 46 + 20); in9 = fm_dlg_field_at(W, dx + 8, dy + 46 - 1); in10 = fm_dlg_field_at(W, dx + 8 - 1, dy + 46 + 10);
+        expect(in6 == 2 && in7 == 0 && in8 == 0 && in9 == 0 && in10 == 0, "the owner box is exactly 304 x 20 at (8, 46)"); }
+      mouse_x = dx + 8 + 20; mouse_y = dy + 46 + 10; tmenu_open_for(W); tmenu_validate(); expect(tmenu.open, "validate keeps a menu whose dialog is still open");
+      fm_dialog = 2; tmenu_validate(); expect(!tmenu.open, "an owner-field menu closes if the dialog is no longer Properties"); fm_dialog = 4;
+      cm_close(&tmenu); tmenu_open_for(W); fm_dialog = 0; tmenu_validate(); expect(!tmenu.open, "the owner menu closes with its dialog");
+      fm_dialog = 4; mouse_x = dx + 8 + 20; mouse_y = dy + 88 + 10; cm_close(&tmenu); tmenu_open_for(W); expect(tmenu.open && tmenu.aux == 1, "(a permissions-field menu again)"); fm_dialog = 0; tmenu_validate(); expect(!tmenu.open, "the permissions menu closes with its dialog too");
+      tmenu_open_for(W); expect(!tmenu.open, "(and cannot be opened without one)");
+
+      printf("== clipboard history into the fields\n");
+      cbh_init(&g_cbh); cbh_add(&g_cbh, "alpha", 5); cbh_add(&g_cbh, "755", 3);
+      open_rename(); mouse_x = fx + 100; mouse_y = fy + 10; cm_close(&tmenu); tmenu_open_for(W);
+      expect(tmenu.en[3] == 1, "History is on once the history has entries");
+      tmenu_do(CM_HISTORY); expect(g_cbp_open && g_cbp_target == W && !tmenu.open, "Clipboard History opens the panel for this window");
+      fm_dlg_has_err = 1; { int n0 = notif_count; cbp_pick(1); expect(notif_count == n0, "a pick that pasted shows no 'Copied - paste it' notice"); }
+      expect(!g_cbp_open && is("alpha") && !fm_dlg_has_err && fake_clip_len == 5 && !memcmp(fake_clip, "alpha", 5), "picking an entry pastes it into the field, makes it the clipboard and clears an error");
+      typs("!"); expect(is("alpha!"), "the cursor is after the pasted text");
+      K('a', 0, 1); cbp_open_panel(W); cbp_pick(0); expect(is("755"), "a pick over a selection replaces it (entry 0 is the newest, 755)");
+      expect(cbh_count(&g_cbh) >= 1, "(the history is intact)");
+      fm_dialog = 0; sel_name("hello.py"); fm_do_action(FMX_PROPS); fm_prop_field = 0; K('a', 0, 1); K(8, 0, 0);
+      cbh_init(&g_cbh); cbh_add(&g_cbh, "abc", 3); cbh_add(&g_cbh, "755", 3);
+      cbp_open_panel(W); expect(g_cbp_target == W, "the panel's target is the Properties dialog");
+      cbp_pick(0); expect(is("755"), "a history entry pasted into permissions: 755");
+      K('a', 0, 1); K(8, 0, 0); cbp_open_panel(W); cbp_pick(1); expect(is(""), "a history entry with no octal digit leaves permissions empty");
+      fm_prop_field = 1; cbp_open_panel(W); cbp_pick(0); expect(!strcmp(fm_prop_owner_buf, "755") && fm_prop_owner_len == 3, "with the owner box focused the entry goes to the owner (no digit filter there)");
+      fm_dlg_le.cursor = fm_dlg_le.anchor = fm_dlg_len;
+      g_cbp_open = 0; expect(cbp_handle_key('H', 1, 1, 0) == 1 && g_cbp_open && g_cbp_target == W, "Ctrl+Shift+H on the focused File Manager window with a dialog open targets its field");
+      g_cbp_open = 0; fm_dialog = 0; cbp_open_panel(W); expect(g_cbp_open && g_cbp_target == -1, "without a dialog the panel has no paste target (it only copies, as before)");
+      g_cbp_open = 0; fm_dialog = 1; cbp_open_panel(W); expect(g_cbp_target == -1, "the Delete confirmation is not a paste target either"); g_cbp_open = 0;
+      open_rename(); K('a', 0, 1); K(8, 0, 0); fm_prop_field = 1; cbh_init(&g_cbh); cbh_add(&g_cbh, "zeta", 4); cbp_open_panel(W); cbp_pick(0);
+      expect(is("zeta") && fm_prop_owner_len != 4, "in Rename a stale owner focus does not divert the paste (it goes to the name)"); fm_prop_field = 0;
+      g_cbp_open = 0;
+      printf("== the menu drawn over the dialog\n");
+      open_rename(); typs("hello"); K('a', 0, 1); cbh_init(&g_cbh); cbh_add(&g_cbh, "alpha", 5); fake_clip_len = 5;
+      mouse_x = fx + 60; mouse_y = fy + 10; cm_close(&tmenu); tmenu_open_for(W); paint("fld_menu"); draw_tmenu(); dump("fld_menu");
+      { int it = cm_item_at(&tmenu, tmenu.x + 20, cm_row_y(&tmenu, 2) + 5); expect(it == 2 && tmenu.id[it] == CM_PASTE, "the pointer on the third row is on Paste"); }
+      expect(pxl(tmenu.x + 1, tmenu.y + 1) != 0x1B2A3A, "the menu is really drawn over the dialog"); }
+
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

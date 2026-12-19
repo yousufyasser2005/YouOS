@@ -8,6 +8,7 @@
  *   CMK_TERMINAL  a terminal window:        Copy, Paste, Clipboard History | Select All     (the output cannot be edited)
  *   CMK_READONLY  read-only text:           Copy | Select All
  *   CMK_NOTIF     a notification:           Copy, Copy All | Dismiss, Clear All   (`win` is the notification's index)
+ *   CMK_FIELD     a single-line field (a dialog's text box): Cut, Copy, Paste, Clipboard History | Select All  (`aux` says which field)
  * A command that cannot be done right now (Copy with nothing selected, Paste with an empty clipboard ...)
  * is shown dimmed and does nothing when clicked. */
 #ifndef CTXMENU_H
@@ -20,7 +21,7 @@
 #define CM_HISTORY_KEYS "Ctrl+Shift+H"      /* the shortcut that opens the clipboard history panel */
 
 enum { CM_NONE = 0, CM_UNDO, CM_REDO, CM_CUT, CM_COPY, CM_PASTE, CM_SELALL, CM_SEP, CM_COPYALL, CM_DISMISS, CM_CLEARALL, CM_HISTORY };
-enum { CMK_NONE = 0, CMK_EDITOR, CMK_TERMINAL, CMK_READONLY, CMK_NOTIF };
+enum { CMK_NONE = 0, CMK_EDITOR, CMK_TERMINAL, CMK_READONLY, CMK_NOTIF, CMK_FIELD };
 
 typedef struct {
     int open;
@@ -77,6 +78,9 @@ static void cm_build(CtxMenu* m, int kind, int win, int has_sel, int can_undo, i
         cm_add(m, CM_SELALL, has_text);
     } else if (kind == CMK_TERMINAL) {
         cm_add(m, CM_COPY, has_sel); cm_add(m, CM_PASTE, can_paste); cm_add(m, CM_HISTORY, 1); cm_add(m, CM_SEP, 0);
+        cm_add(m, CM_SELALL, has_text);
+    } else if (kind == CMK_FIELD) {                  /* no Undo / Redo: a field keeps no history of edits */
+        cm_add(m, CM_CUT, has_sel); cm_add(m, CM_COPY, has_sel); cm_add(m, CM_PASTE, can_paste); cm_add(m, CM_HISTORY, 1); cm_add(m, CM_SEP, 0);
         cm_add(m, CM_SELALL, has_text);
     } else if (kind == CMK_READONLY) {
         cm_add(m, CM_COPY, has_sel); cm_add(m, CM_SEP, 0);

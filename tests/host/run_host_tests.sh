@@ -130,7 +130,7 @@ check "desktop: every new copy is recorded (cbh_watch every frame)" "grep -aq '^
 check "desktop: the panel follows the pointer and the wheel" "grep -aq 'if(g_cbp_open)cbp_hover();' $D && grep -aq 'if(g_cbp_open){cbp_wheel(' $D"
 check "desktop: the panel is drawn last, above the text menu" "grep -aq 'draw_tmenu();draw_cbpanel();' $D"
 check "desktop: logout wipes the history and the system clipboard" "grep -aq 'auth_do_logout();cbh_wipe();' $D && grep -aq 'static void cbh_wipe(void){cbh_clear(&g_cbh);g_cbp_open=0;sys_clip_set(0,0,0);}' $D"
-check "desktop: the right-click menus open the panel and dim the entry while it is empty" "[ \$(grep -ac 'cm_set_enabled(&tmenu,CM_HISTORY,cbh_count(&g_cbh)>0);' $D) -eq 2 ] && grep -aq 'if(id==CM_HISTORY){cbp_open_panel(wi);return;}' $D && grep -aq 'else if(id==CM_HISTORY)cbp_open_panel(wi);' $D"
+check "desktop: the three right-click menus (Notepad, terminal, dialog fields) open the panel and dim the entry while it is empty" "[ \$(grep -ac 'cm_set_enabled(&tmenu,CM_HISTORY,cbh_count(&g_cbh)>0);' $D) -eq 3 ] && grep -aq 'if(id==CM_HISTORY){cbp_open_panel(wi);return;}' $D && grep -aq 'else if(id==CM_HISTORY)cbp_open_panel(wi);' $D"
 check "desktop: a pick becomes the clipboard first, then is pasted into the window it came from" "grep -aq 'sys_clip_set(t,(uint64_t)n,1);' $D && grep -aq 'npx_ctx_do(wi,CM_PASTE);pasted=1;' $D"
 UF="-ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -O2 -nostdlib -fno-pic -mcmodel=large"
 check "kernel: scheduler.c and syscall.c compile" "gcc -fsyntax-only -ffreestanding -I include kernel/proc/scheduler.c && gcc -fsyntax-only -ffreestanding -I include kernel/arch/x86_64/syscall.c"
@@ -636,6 +636,7 @@ check "main loop: dialog keys go to fm_dlg_key, once with and once without Ctrl"
 check "the hand-made dialog text editing (append / backspace on dlg_buf and the owner buffer) is gone" "! grep -q 'fm_dlg_buf\\[fm_dlg_len++\\]\\|fm_prop_owner_buf\\[fm_prop_owner_len++\\]\\|fm_dlg_buf\\[--fm_dlg_len\\]' \"$DSK\""
 check "the four dialog fields are drawn by fld_draw (Rename, New Folder, owner, permissions) and clicked through fld_click (name box, owner, permissions)" "grep -v '^ *//' \"$DSK\" | grep -o 'fld_draw(' | grep -c . | grep -qx 5 && grep -v '^ *//' \"$DSK\" | grep -o 'fld_click(' | grep -c . | grep -qx 4"
 check "Enter and the dialog button share one commit (fm_dlg_commit: called once from the key and once from the click)" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_commit();' | grep -c . | grep -qx 2"
+check "main loop: a right-click on a File Manager window tries the dialog-field menu (tmenu_open_for) on the very line before the File Manager's own menu (fm_rclick)" "grep -v '^ *//' \"$DSK\" | awk '/tmenu_open_for[(]fmi[)]/{a=NR} /fm_rclick[(]fmi[)];/{b=NR} END{exit !(a&&b&&b==a+1)}'"
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
 exit $fails

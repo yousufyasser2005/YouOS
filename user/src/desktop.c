@@ -1728,6 +1728,20 @@ static void term_mouse_follow(void){
  * same code as the keyboard shortcuts. Click an entry to run it; click anywhere else or press a key to close. */
 static ClipHist g_cbh;                                  /* the clipboard history (all zero = empty) */
 static void cbp_open_panel(int target);                 /* the history panel, defined below */
+/* ---- right-click menu and clipboard history for the File Manager dialog fields (v45) ---- */
+static int fld_octal(char c){return c>='0'&&c<='7';}
+/* Which text field of File Manager window `wi`'s open dialog (2 rename, 3 new folder, 4 properties) is under (x,y)?
+ * 0 none, 1 the name / permissions field (fm_dlg_les), 2 the owner field (fm_prop_les). The boxes are the ones fld_draw draws. */
+static int fm_dlg_field_at(int wi,int x,int y){
+    if(wi<0||wi>=win_count||wi>=MAX_WINDOWS||wins[wi].id!=WIN_FILES||!wins[wi].visible||wins[wi].minimized)return 0;
+    fm_current=wi;
+    int d=fm_dialog;if(d<2||d>4)return 0;
+    Win*w=&wins[wi];int dw=320,dh=(d==4)?190:FM_NAME_DLG_H;
+    int ddx=w->x+(w->w-dw)/2,ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
+    if(d==4){if(in_box(x,y,ddx+8,ddy+46,dw-16,20))return 2;if(in_box(x,y,ddx+8,ddy+88,60,20))return 1;return 0;}
+    return in_box(x,y,ddx+8,ddy+48,dw-16,20)?1:0;
+}
+static LineEdit*fm_dlg_le_of(int wi,int which){return which==2?&fm_prop_les[wi]:&fm_dlg_les[wi];}
 static CtxMenu tmenu;                                   /* zero = closed */
 static int clip_has_text(void){unsigned len=0,type=0,seq=0;sys_clip_info(&len,&type,&seq);return len>0&&type==1u;}
 /* open the menu for window `wi` at the pointer; returns 0 if the pointer is not on text of that window */
@@ -1747,6 +1761,14 @@ static int tmenu_open_for(int wi){
         if(!s||!term_view(wi,&tv))return 0;
         int alive=(w->id==WIN_TERMINAL)||(pterm_states[wi].pid>=0&&!pterm_states[wi].exited);
         cm_build(&tmenu,CMK_TERMINAL,wi,s->active,0,0,can_paste&&alive,ts_has_text(&tv));
+        cm_set_enabled(&tmenu,CM_HISTORY,cbh_count(&g_cbh)>0);
+    }else if(w->id==WIN_FILES){                         /* a text field of an open File Manager dialog */
+        int f=fm_dlg_field_at(wi,mouse_x,mouse_y);
+        if(!f)return 0;
+        LineEdit*e=fm_dlg_le_of(wi,f);
+        if(fm_dialog==4)fm_prop_field=(f==2);           /* the right-click also focuses the field */
+        cm_build(&tmenu,CMK_FIELD,wi,le_has_sel(e),0,0,can_paste,e->len>0);
+        tmenu.aux=f;
         cm_set_enabled(&tmenu,CM_HISTORY,cbh_count(&g_cbh)>0);
     }else return 0;
     cm_place(&tmenu,mouse_x,mouse_y,PANEL_X,(int)FB_H-TBAR_H);
@@ -1794,6 +1816,18 @@ static void tmenu_do(int id){
         else if(id==CM_PASTE)term_paste_start(wi);
         else if(id==CM_HISTORY)cbp_open_panel(wi);
         else if(id==CM_SELALL){TermSel*s=term_sel_of(wi);TermView tv;if(s&&term_view(wi,&tv))ts_select_all(s,&tv);}
+    }else if(tmenu.kind==CMK_FIELD){
+        if(wins[wi].id!=WIN_FILES)return;
+        fm_current=wi;
+        if(fm_dialog<2||fm_dialog>4||(tmenu.aux==2&&fm_dialog!=4))return;
+        LineEdit*e=fm_dlg_le_of(wi,tmenu.aux);
+        int perm=(fm_dialog==4&&tmenu.aux==1);
+        if(id==CM_HISTORY){cbp_open_panel(wi);return;}
+        if(id==CM_CUT)le_cut(e);
+        else if(id==CM_COPY)le_copy(e);
+        else if(id==CM_PASTE)le_paste_f(e,perm?fld_octal:0);
+        else if(id==CM_SELALL)le_select_all(e);
+        if(id==CM_CUT||id==CM_PASTE)fm_dlg_has_err=0;
     }
 }
 /* once per frame: the menu goes away with its window (closed, minimized, a dialog opened over the text ...) */
@@ -1808,6 +1842,7 @@ static void tmenu_validate(void){
         int id=wins[wi].id;
         if(tmenu.kind==CMK_EDITOR)ok=(id==WIN_NOTEPAD&&npx[wi].used&&npx[wi].mode==NPM_EDIT);
         else if(tmenu.kind==CMK_TERMINAL)ok=(id==WIN_TERMINAL||id==WIN_PTERM);
+        else if(tmenu.kind==CMK_FIELD){fm_current=wi;ok=(id==WIN_FILES&&fm_dialog>=2&&fm_dialog<=4&&(tmenu.aux!=2||fm_dialog==4));}   /* the menu goes when its dialog does */
         else ok=0;
     }
     if(!ok)cm_close(&tmenu);
@@ -1853,6 +1888,7 @@ static void cbp_open_panel(int target){
     if(target>=0&&target<win_count&&target<MAX_WINDOWS&&wins[target].visible&&!wins[target].minimized){
         int id=wins[target].id;
         if(id==WIN_NOTEPAD||id==WIN_TERMINAL)g_cbp_target=target;
+        else if(id==WIN_FILES){fm_current=target;if(fm_dialog>=2&&fm_dialog<=4)g_cbp_target=target;}      /* the focused field of an open dialog */
         else if(id==WIN_PTERM&&pterm_states[target].pid>=0&&!pterm_states[target].exited){g_cbp_target=target;g_cbp_pid=(long long)pterm_states[target].pid;}
     }
 }
@@ -1866,6 +1902,13 @@ static void cbp_pick(int idx){
     if(wi>=0&&wi<win_count&&wi<MAX_WINDOWS&&wins[wi].visible&&!wins[wi].minimized){
         if(wins[wi].id==WIN_NOTEPAD){if(npx[wi].used&&npx[wi].mode==NPM_EDIT){npx_ctx_do(wi,CM_PASTE);pasted=1;}}
         else if(wins[wi].id==WIN_TERMINAL){term_paste_start(wi);pasted=1;}
+        else if(wins[wi].id==WIN_FILES){
+            fm_current=wi;
+            if(fm_dialog>=2&&fm_dialog<=4){
+                int own=(fm_dialog==4&&fm_prop_field==1);
+                le_paste_f(own?&fm_prop_le:&fm_dlg_le,(fm_dialog==4&&!own)?fld_octal:0);fm_dlg_has_err=0;pasted=1;
+            }
+        }
         else if(wins[wi].id==WIN_PTERM&&pterm_states[wi].pid>=0&&!pterm_states[wi].exited&&(long long)pterm_states[wi].pid==g_cbp_pid){term_paste_start(wi);pasted=1;}
     }
     if(!pasted)notif_add("Clipboard","Copied - paste it with Ctrl+V");     /* nowhere to paste automatically: say what happened */
@@ -6343,7 +6386,6 @@ static void fm_search_changed(void){fm_fill(0);}
 static void fm_search_clear(void){le_init(&FV.le,FV.sbuf,(int)sizeof FV.sbuf,0);FV.search_focus=0;fm_fill(0);}
 
 /* ---- the Rename / New Folder / Properties text fields: mouse, keyboard, commit ---- */
-static int fld_octal(char c){return c>='0'&&c<='7';}
 static void fld_click(int x,int w,LineEdit*e){le_click(e,le_col_at(e,mouse_x-(x+4),(w-8)/8),0);}      /* x,w = the box drawn by fld_draw */
 static void fm_dlg_set_err(const char*m){int i=0;while(m[i]&&i<47){fm_dlg_err[i]=m[i];i++;}fm_dlg_err[i]=0;fm_dlg_has_err=1;}
 /* Enter or the button of Rename (2) / New Folder (3): an empty name does nothing; a refusal keeps the dialog open with the reason. */
@@ -6822,6 +6864,8 @@ int main(void){
             int fmi=wm_hit(mouse_x,mouse_y);
             if(fmi>=0&&wins[fmi].id==WIN_FILES&&wins[fmi].visible&&!wins[fmi].minimized&&
                in_box(mouse_x,mouse_y,wins[fmi].x,wins[fmi].y+TITLEBAR_H,wins[fmi].w,wins[fmi].h-TITLEBAR_H)){
+                cm_close(&tmenu);
+                if(tmenu_open_for(fmi)){wm_focus(fmi);goto click_done;}      /* on a text field of an open dialog: the Cut / Copy / Paste menu */
                 fm_rclick(fmi);
                 wm_focus(fmi);goto click_done;
             }
