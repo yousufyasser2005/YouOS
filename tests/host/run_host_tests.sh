@@ -155,7 +155,7 @@ check "desktop: the file list formats sizes with the tested formatter (20 MB no 
 check "desktop: a click in a File Manager window goes to fm_click" "grep -aq 'if(w->id==WIN_FILES&&!w->minimized){fm_click(hit);goto click_done;}' $D"
 check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manager" "grep -aq 'fm_rclick(fmi);' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,1)' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,0)' $D && grep -aq 'fm_wheel(top,(int)wdelta)' $D"
 check "desktop: every frame drives the library index and the pointer / drag state" "grep -aq 'fm_index_frame();' $D && grep -aq 'fm_frame_input();' $D"
-check "desktop: file operations take their paths from fm_entry_full / fm_entry_sibling (so they work on library and search results)" "[ \$(grep -ac 'fm_entry_full(fm_selected' $D) -ge 4 ] && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np2' $D && grep -aq 'fm_entry_sibling(fm_selected,fm_dlg_buf,np3' $D && ! grep -aq 'fm_build_path(op,sizeof(op),fm_path' $D && ! grep -aq 'fm_build_path(dpath,sizeof(dpath),fm_path,fm_entries' $D"
+check "desktop: file operations take their paths from fm_entry_full / fm_entry_sibling (so they work on library and search results)" "[ \$(grep -ac 'fm_entry_full(fm_selected' $D) -ge 4 ] && [ \$(grep -ac 'fm_entry_sibling(fm_selected,fm_dlg_buf,np,' $D) -eq 1 ] && ! grep -aq 'fm_build_path(op,sizeof(op),fm_path' $D && ! grep -aq 'fm_build_path(dpath,sizeof(dpath),fm_path,fm_entries' $D"
 check "desktop: the File Manager window opens 900x580 with a 600x360 minimum and a fresh view state" "grep -aq 'open_files_ex(CH_F_NONE,\"File Manager\",900,580,0)' $D && grep -aq 'wm_new(WIN_FILES,ox,oy,ww,wh,title' $D && grep -aq 'wins\[i\].min_w=600;wins\[i\].min_h=360;' $D && grep -aq 'zero_bytes(&fmv_states\[i\]' $D"
 check "desktop: the context menu is drawn from the tested menu model, over everything else in the window" "grep -aq 'fm_menu_build(mi,result,sel)' $D && grep -aq 'return fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img)' $D && grep -aq 'fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W' $D"
 check "desktop: the diagnostic commands fsseq / lsl / lib run before the built-in command chain" "grep -aq 'if(tcmd_fs(cmd))return;' $D && grep -aq 'tc_word(cmd,\"lib\")' $D && grep -aq 'sys_readdir3(path,ents,64,0)' $D && grep -aq 'li_run(&g_li,li_sys_list,0,100000)' $D"
@@ -600,6 +600,11 @@ cp "$ROOT/tests/host/tz_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/tzt" "$DW/tz_ui_test.c" -lm && timeout 120 "$DW/tzt" > "$DW/tzt.out" 2>&1; rc=$?
 grep -c '^  ok' "$DW/tzt.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "time zones in the real desktop.c: local clock with date roll-over, yos.conf key, Date & time picker (pixels, saving, greyed ends), file times in the File Manager ($(grep -c '^  ok' "$DW/tzt.out") checks)" || { grep -E "FAIL" "$DW/tzt.out" | head; bad "time zones in the real desktop.c"; }
+echo "== File Manager dialog fields (Rename, New Folder, Properties) on LineEdit in the real desktop.c: editing keys, clipboard, mouse caret, octal filter, pixels"
+cp "$ROOT/tests/host/fld_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/fldt" "$DW/fld_ui_test.c" -lm && timeout 120 "$DW/fldt" > "$DW/fldt.out" 2>&1; rc=$?
+grep -c '^  ok' "$DW/fldt.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "File Manager dialog fields on LineEdit: cursor movement, selection, Ctrl+A/C/X/V, mouse caret, 38/31/3 character limits, octal-only permissions, Enter and button commit, error text, scrolling, pixels ($(grep -c '^  ok' "$DW/fldt.out") checks)" || { grep -E "FAIL" "$DW/fldt.out" | head; bad "File Manager dialog fields"; }
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
@@ -627,6 +632,10 @@ check "every date shown from a file time goes through tz_file_time (File Manager
 check "the clock converts the hardware clock with the chosen offset (time_refresh uses tz_civil) and a zone choice saves and re-reads the clock" "grep -v '^ *//' \"$DSK\" | grep -qF ',cfg_tz_min,&g_yr,&g_mo,&g_dy,&g_hh,&g_mi,&g_ss);' && grep -v '^ *//' \"$DSK\" | grep -qF 'cfg_tz_min=m;g_rtc_polled=0;cfg_save();'"
 check "the time zone is saved to and loaded from yos.conf (tz_offset_min)" "grep -v '^ *//' \"$DSK\" | grep -qF 'cs_set_int(&g_cfg,\"tz_offset_min\",cfg_tz_min);' && grep -v '^ *//' \"$DSK\" | grep -qF 'cfg_tz_min=cs_get_int(&g_cfg,\"tz_offset_min\",0,TZ_MIN_MIN,TZ_MAX_MIN);'"
 
+check "main loop: dialog keys go to fm_dlg_key, once with and once without Ctrl" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,(int)ch,key_shift,1)' | grep -c . | grep -qx 1 && grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,(int)ch,key_shift,0)' | grep -c . | grep -qx 1"
+check "the hand-made dialog text editing (append / backspace on dlg_buf and the owner buffer) is gone" "! grep -q 'fm_dlg_buf\\[fm_dlg_len++\\]\\|fm_prop_owner_buf\\[fm_prop_owner_len++\\]\\|fm_dlg_buf\\[--fm_dlg_len\\]' \"$DSK\""
+check "the four dialog fields are drawn by fld_draw (Rename, New Folder, owner, permissions) and clicked through fld_click (name box, owner, permissions)" "grep -v '^ *//' \"$DSK\" | grep -o 'fld_draw(' | grep -c . | grep -qx 5 && grep -v '^ *//' \"$DSK\" | grep -o 'fld_click(' | grep -c . | grep -qx 4"
+check "Enter and the dialog button share one commit (fm_dlg_commit: called once from the key and once from the click)" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_commit();' | grep -c . | grep -qx 2"
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
 exit $fails

@@ -633,13 +633,13 @@ static char fm_clip_path[200];  /* subdirectory the clipboard item was copied FR
 typedef struct{
     int  ctx_open,ctx_x,ctx_y,ctx_hov;
     int  dialog;
-    char dlg_buf[40];int dlg_len;
+    char dlg_buf[40];
     char dlg_err[48];int dlg_has_err;
     char paste_err[48];
     char path[200];int path_len;
     int  use_fat16;
     /* Properties (dialog==4) state */
-    char prop_owner_buf[32];int prop_owner_len;
+    char prop_owner_buf[32];
     unsigned int prop_uid,prop_gid;
     unsigned short prop_perm;
     int  prop_field; /* 0=perm digits (dlg_buf), 1=owner username (prop_owner_buf) */
@@ -648,7 +648,6 @@ typedef struct{
 static FMState fm_states[MAX_WINDOWS];
 static int fm_current=-1;
 #define fm_prop_owner_buf (fm_states[fm_current].prop_owner_buf)
-#define fm_prop_owner_len (fm_states[fm_current].prop_owner_len)
 #define fm_prop_uid       (fm_states[fm_current].prop_uid)
 #define fm_prop_gid       (fm_states[fm_current].prop_gid)
 #define fm_prop_perm      (fm_states[fm_current].prop_perm)
@@ -659,7 +658,6 @@ static int fm_current=-1;
 #define fm_ctx_hov       (fm_states[fm_current].ctx_hov)
 #define fm_dialog        (fm_states[fm_current].dialog)
 #define fm_dlg_buf       (fm_states[fm_current].dlg_buf)
-#define fm_dlg_len       (fm_states[fm_current].dlg_len)
 #define fm_dlg_err       (fm_states[fm_current].dlg_err)
 #define fm_dlg_has_err   (fm_states[fm_current].dlg_has_err)
 #define fm_paste_err     (fm_states[fm_current].paste_err)
@@ -1586,6 +1584,15 @@ static long long np_clip_text(char*buf,int max){          /* the system clipboar
 #include "setview.h"            /* Settings window: layout, search, hit-testing, scrolling, keys (host-tested) */
 #include "chooser.h"            /* the File Manager as a picture chooser: footer, filter, keys (host-tested) */
 #include "fmview.h"             /* the File Manager window as pure geometry and logic (host-tested) */
+/* The text fields of the File Manager dialogs (Rename, New Folder, Properties) are LineEdits over buffers in FMState.
+ * They are bound with le_init when a dialog opens, so a recycled window slot never keeps a stale pointer. */
+static LineEdit fm_dlg_les[MAX_WINDOWS],fm_prop_les[MAX_WINDOWS];
+#define fm_dlg_le         (fm_dlg_les[fm_current])
+#define fm_prop_le        (fm_prop_les[fm_current])
+#define fm_dlg_len        (fm_dlg_le.len)
+#define fm_prop_owner_len (fm_prop_le.len)
+#define FM_NAME_DLG_H 120   /* Rename / New Folder dialog height: label, field, button, one line of error text, all inside the border */
+#define FM_NAME_CAP 39      /* a file or folder name typed into a dialog: at most 38 characters */
 /* ═══ FILE MANAGER (v30) ═════════════════════════════════════════════════════════════════════════════════════
  * The window's geometry and logic live in fmview.h (host-tested); the data comes from the v29 extended listing
  * (SYS_READDIR3) or, for Libraries and search, from the library index (libindex.h). Everything that touches a file
@@ -5841,7 +5848,7 @@ static void fm_do_action(int id){
         }
         return;
     }
-    if(id==FMX_NEWFOLDER){if(!fm_result_mode()){fm_dialog=3;fm_dlg_len=0;fm_dlg_buf[0]=0;fm_dlg_has_err=0;}return;}
+    if(id==FMX_NEWFOLDER){if(!fm_result_mode()){le_init(&fm_dlg_le,fm_dlg_buf,FM_NAME_CAP,0);fm_dialog=3;fm_dlg_has_err=0;}return;}
     if((id==FMX_COPY||id==FMX_CUT)&&sel>=0){
         int ci=0;while(fm_entries[sel].name[ci]&&ci<31){fm_clip[ci]=fm_entries[sel].name[ci];ci++;}fm_clip[ci]=0;
         fm_has_clip=1;fm_clip_cut=(id==FMX_CUT);fm_clip_is_dir=fm_entries[sel].is_dir;
@@ -5879,7 +5886,7 @@ static void fm_do_action(int id){
         if(rc!=0){int ei=0;while(ft_err[ei]&&ei<47){fm_paste_err[ei]=ft_err[ei];ei++;}fm_paste_err[ei]=0;}
         return;
     }
-    if(id==FMX_RENAME&&sel>=0){fm_dialog=2;fm_dlg_len=0;fm_dlg_buf[0]=0;fm_dlg_has_err=0;return;}
+    if(id==FMX_RENAME&&sel>=0){le_init(&fm_dlg_le,fm_dlg_buf,FM_NAME_CAP,0);fm_dialog=2;fm_dlg_has_err=0;return;}
     if(id==FMX_DELETE&&sel>=0){fm_dialog=1;return;}
     if(id==FMX_PROPS&&sel>=0){
         char ppath[220];
@@ -5887,20 +5894,17 @@ static void fm_do_action(int id){
         unsigned int puid=0,pgid=0;unsigned short pperm=0;
         if(sys_fileinfo(ppath,&puid,&pgid,&pperm)==0){
             fm_prop_uid=puid;fm_prop_gid=pgid;fm_prop_perm=pperm;
-            UserTable ptab;fm_prop_owner_buf[0]=0;fm_prop_owner_len=0;
+            UserTable ptab;le_init(&fm_prop_le,fm_prop_owner_buf,(int)sizeof fm_prop_owner_buf,0);
             if(auth_table_load(AUTH_PATH,&ptab)){
                 for(int pu=0;pu<(int)ptab.count;pu++){
                     if(ptab.users[pu].uid==puid){
-                        auth_copy_str(fm_prop_owner_buf,32,ptab.users[pu].username);
-                        fm_prop_owner_len=slen(ptab.users[pu].username);
+                        le_set(&fm_prop_le,ptab.users[pu].username);
                         break;
                     }
                 }
             }
-            fm_dlg_buf[0]=(char)('0'+((pperm>>6)&7));
-            fm_dlg_buf[1]=(char)('0'+((pperm>>3)&7));
-            fm_dlg_buf[2]=(char)('0'+(pperm&7));
-            fm_dlg_buf[3]=0;fm_dlg_len=3;
+            {char pd[4];pd[0]=(char)('0'+((pperm>>6)&7));pd[1]=(char)('0'+((pperm>>3)&7));pd[2]=(char)('0'+(pperm&7));pd[3]=0;
+             le_init(&fm_dlg_le,fm_dlg_buf,4,0);le_set(&fm_dlg_le,pd);}                  /* three octal digits: the field holds no more */
             fm_prop_field=0;fm_dlg_has_err=0;fm_dialog=4;
         }
     }
@@ -6084,6 +6088,13 @@ static void fm_chooser_footer(int x,int y,int cw,int ch){
     u32 qbg=hq?0x30363D:0x21262D;
     rect(qx,qy,CL.cancel.w,CL.cancel.h,qbg);outline(qx,qy,CL.cancel.w,CL.cancel.h,BORDER);
     text_center(qx+CL.cancel.w/2,qy+(CL.cancel.h-16)/2,"Cancel",TEXT,qbg);
+}
+/* A single-line text field (a LineEdit): box, text with the selection highlighted, blinking cursor. 20 px high, text 4 px in. */
+static void fld_draw(int x,int y,int w,const LineEdit*e,int focus){
+    rect(x,y,w,20,0x0D1117);outline(x,y,w,20,focus?cfg_accent:BORDER);
+    int maxc=(w-8)/8,first=le_first(e,maxc),a,b;le_sel(e,&a,&b);
+    for(int k=first;k<e->len&&k-first<maxc;k++)glyph(x+4+(k-first)*8,y+2,le_display_char(e,k),TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
+    if(focus&&cursor_blink<50)rect(x+4+(e->cursor-first)*8,y+2,2,16,cfg_accent);
 }
 static void draw_files_content(int wi){
     Win*w=&wins[wi];
@@ -6270,32 +6281,28 @@ static void draw_files_content(int wi){
         text_center(ddx+dw-70,ddy+62,"Cancel",TEXT,nhov?0x21262D:0x13161B);
     }
     if(fm_dialog==2){
-        int dw=320,dh=106,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
+        int dw=320,dh=FM_NAME_DLG_H,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
         rect(ddx,ddy,dw,dh,0x1C2128);outline(ddx,ddy,dw,dh,cfg_accent);
         rect(ddx,ddy,dw,24,0x161B22);hline(ddx,ddy+24,dw,BORDER);
         text_center(ddx+dw/2,ddy+4,"Rename",TEXT,0x161B22);
         text(ddx+8,ddy+30,"New name:",DIM,0x1C2128);
-        rect(ddx+8,ddy+48,dw-16,20,0x0D1117);outline(ddx+8,ddy+48,dw-16,20,cfg_accent);
-        text(ddx+12,ddy+50,fm_dlg_buf,TEXT,0x0D1117);
-        if(cursor_blink<50)rect(ddx+12+fm_dlg_len*8,ddy+50,2,16,cfg_accent);
+        fld_draw(ddx+8,ddy+48,dw-16,&fm_dlg_le,1);
         int ohov=in_box(mouse_x,mouse_y,ddx+dw/2-34,ddy+76,64,20);
         rect(ddx+dw/2-34,ddy+76,64,20,ohov?cfg_accent:0x21262D);
         text_center(ddx+dw/2,ddy+78,"Rename",ohov?BG:TEXT,ohov?cfg_accent:0x21262D);
-        if(fm_dlg_has_err)text(ddx+8,ddy+dh-12,fm_dlg_err,RED,0x1C2128);
+        if(fm_dlg_has_err)text(ddx+8,ddy+98,fm_dlg_err,RED,0x1C2128);
     }
     if(fm_dialog==3){
-        int dw=320,dh=106,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
+        int dw=320,dh=FM_NAME_DLG_H,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
         rect(ddx,ddy,dw,dh,0x1C2128);outline(ddx,ddy,dw,dh,cfg_accent);
         rect(ddx,ddy,dw,24,0x161B22);hline(ddx,ddy+24,dw,BORDER);
         text_center(ddx+dw/2,ddy+4,"New Folder",TEXT,0x161B22);
         text(ddx+8,ddy+30,"Folder name:",DIM,0x1C2128);
-        rect(ddx+8,ddy+48,dw-16,20,0x0D1117);outline(ddx+8,ddy+48,dw-16,20,cfg_accent);
-        text(ddx+12,ddy+50,fm_dlg_buf,TEXT,0x0D1117);
-        if(cursor_blink<50)rect(ddx+12+fm_dlg_len*8,ddy+50,2,16,cfg_accent);
+        fld_draw(ddx+8,ddy+48,dw-16,&fm_dlg_le,1);
         int ohov=in_box(mouse_x,mouse_y,ddx+dw/2-34,ddy+76,64,20);
         rect(ddx+dw/2-34,ddy+76,64,20,ohov?cfg_accent:0x21262D);
         text_center(ddx+dw/2,ddy+78,"Create",ohov?BG:TEXT,ohov?cfg_accent:0x21262D);
-        if(fm_dlg_has_err)text(ddx+8,ddy+dh-12,fm_dlg_err,RED,0x1C2128);
+        if(fm_dlg_has_err)text(ddx+8,ddy+98,fm_dlg_err,RED,0x1C2128);
     }
     if(fm_dialog==4){
         int dw=320,dh=190,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
@@ -6304,14 +6311,10 @@ static void draw_files_content(int wi){
         text_center(ddx+dw/2,ddy+4,"Properties",TEXT,0x161B22);
         text(ddx+8,ddy+30,"Owner (username):",DIM,0x1C2128);
         int ofx=ddx+8,ofy=ddy+46,ofw=dw-16,ofh=20;
-        rect(ofx,ofy,ofw,ofh,0x0D1117);outline(ofx,ofy,ofw,ofh,fm_prop_field==1?cfg_accent:BORDER);
-        text(ofx+4,ofy+2,fm_prop_owner_buf,TEXT,0x0D1117);
-        if(fm_prop_field==1&&cursor_blink<50)rect(ofx+4+fm_prop_owner_len*8,ofy+2,2,16,cfg_accent);
+        fld_draw(ofx,ofy,ofw,&fm_prop_le,fm_prop_field==1);
         text(ddx+8,ddy+72,"Permissions (octal, e.g. 644):",DIM,0x1C2128);
         int pfx2=ddx+8,pfy=ddy+88,pfw=60,pfh=20;
-        rect(pfx2,pfy,pfw,pfh,0x0D1117);outline(pfx2,pfy,pfw,pfh,fm_prop_field==0?cfg_accent:BORDER);
-        text(pfx2+4,pfy+2,fm_dlg_buf,TEXT,0x0D1117);
-        if(fm_prop_field==0&&cursor_blink<50)rect(pfx2+4+fm_dlg_len*8,pfy+2,2,16,cfg_accent);
+        fld_draw(pfx2,pfy,pfw,&fm_dlg_le,fm_prop_field==0);
         int ohov=in_box(mouse_x,mouse_y,ddx+dw/2-64,ddy+dh-32,60,22);
         rect(ddx+dw/2-64,ddy+dh-32,60,22,ohov?cfg_accent:0x21262D);
         text_center(ddx+dw/2-34,ddy+dh-29,"Apply",ohov?BG:TEXT,ohov?cfg_accent:0x21262D);
@@ -6339,6 +6342,38 @@ static void draw_files_content(int wi){
 static void fm_search_changed(void){fm_fill(0);}
 static void fm_search_clear(void){le_init(&FV.le,FV.sbuf,(int)sizeof FV.sbuf,0);FV.search_focus=0;fm_fill(0);}
 
+/* ---- the Rename / New Folder / Properties text fields: mouse, keyboard, commit ---- */
+static int fld_octal(char c){return c>='0'&&c<='7';}
+static void fld_click(int x,int w,LineEdit*e){le_click(e,le_col_at(e,mouse_x-(x+4),(w-8)/8),0);}      /* x,w = the box drawn by fld_draw */
+static void fm_dlg_set_err(const char*m){int i=0;while(m[i]&&i<47){fm_dlg_err[i]=m[i];i++;}fm_dlg_err[i]=0;fm_dlg_has_err=1;}
+/* Enter or the button of Rename (2) / New Folder (3): an empty name does nothing; a refusal keeps the dialog open with the reason. */
+static void fm_dlg_commit(void){
+    if(fm_dlg_len<=0)return;
+    if(fm_dialog==2&&fm_selected>=0){
+        char op[220],np[220];
+        fm_entry_full(fm_selected,op,sizeof(op));fm_entry_sibling(fm_selected,fm_dlg_buf,np,sizeof(np));
+        if(sys_rename(op,np)<0)fm_dlg_set_err("Name exists or invalid");
+        else{fm_dialog=0;fm_dlg_has_err=0;fm_load();}
+    }else if(fm_dialog==3){
+        char np[220];
+        fm_build_path(np,sizeof(np),fm_path,fm_dlg_buf);
+        if(sys_mkdir(np)<0)fm_dlg_set_err("Folder already exists");
+        else{fm_dialog=0;fm_dlg_has_err=0;fm_load();}
+    }
+}
+/* One key for the dialog (2 rename, 3 new folder, 4 properties) of File Manager window `wi`; returns 1 when the field used it. */
+static int fm_dlg_key(int wi,int ch,int shift,int ctrl){
+    fm_current=wi;
+    if(fm_dialog<2||fm_dialog>4)return 0;
+    if(fm_dialog==4){
+        int perm=(fm_prop_field==0);
+        if(le_key_f(perm?&fm_dlg_le:&fm_prop_le,ch,shift,ctrl,perm?fld_octal:0)){fm_dlg_has_err=0;return 1;}
+        return 0;
+    }
+    if(!ctrl&&(ch=='\n'||ch=='\r')){fm_dlg_commit();return 1;}
+    if(le_key_f(&fm_dlg_le,ch,shift,ctrl,0)){fm_dlg_has_err=0;return 1;}
+    return 0;
+}
 /* One left click inside a File Manager window (the window is already focused and `hit` is its index). */
 static void fm_click(int hit){
     Win*w=&wins[hit];
@@ -6381,8 +6416,8 @@ static void fm_click(int hit){
                         int pfx2=ddx+8,pfy=ddy+88,pfw=60,pfh=20;
                         int abx=ddx+dw/2-64,aby=ddy+dh-32,abw=60,abh=22;
                         int cbx=ddx+dw/2+4,cby=ddy+dh-32,cbw=60,cbh=22;
-                        if(in_box(mouse_x,mouse_y,ofx,ofy,ofw,ofh)){fm_prop_field=1;}
-                        else if(in_box(mouse_x,mouse_y,pfx2,pfy,pfw,pfh)){fm_prop_field=0;}
+                        if(in_box(mouse_x,mouse_y,ofx,ofy,ofw,ofh)){fm_prop_field=1;fld_click(ofx,ofw,&fm_prop_le);}
+                        else if(in_box(mouse_x,mouse_y,pfx2,pfy,pfw,pfh)){fm_prop_field=0;fld_click(pfx2,pfw,&fm_dlg_le);}
                         else if(in_box(mouse_x,mouse_y,abx,aby,abw,abh)){
                             if(fm_selected>=0&&fm_dlg_len==3&&
                                fm_dlg_buf[0]>='0'&&fm_dlg_buf[0]<='7'&&
@@ -6418,41 +6453,14 @@ static void fm_click(int hit){
                         else if(!in_box(mouse_x,mouse_y,ddx,ddy,dw,dh)){fm_dialog=0;fm_dlg_has_err=0;}
                         return;
                     }
-                    /* dialog: rename */
-                    if(fm_dialog==2){
-                        int dw=320,dh=106;
+                    /* dialog: rename / new folder (one text field and one button) */
+                    if(fm_dialog==2||fm_dialog==3){
+                        int dw=320,dh=FM_NAME_DLG_H;
                         int ddx=w->x+(cw2-dw)/2;
                         int ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
-                        if(in_box(mouse_x,mouse_y,ddx+dw/2-34,ddy+76,64,20)){
-                            if(fm_dlg_len>0&&fm_selected>=0){
-                                char op[220],np2[220];
-                                fm_entry_full(fm_selected,op,sizeof(op));
-                                fm_entry_sibling(fm_selected,fm_dlg_buf,np2,sizeof(np2));
-                                if(sys_rename(op,np2)<0){
-                                    fm_dlg_has_err=1;
-                                    const char*em="Name exists or invalid";
-                                    int ei=0;while(em[ei]&&ei<47){fm_dlg_err[ei]=em[ei];ei++;}fm_dlg_err[ei]=0;
-                                } else {fm_dialog=0;fm_dlg_has_err=0;fm_load();}
-                            }
-                        } else if(!in_box(mouse_x,mouse_y,ddx,ddy,dw,dh)){fm_dialog=0;fm_dlg_has_err=0;}
-                        return;
-                    }
-                    /* dialog: new folder */
-                    if(fm_dialog==3){
-                        int dw=320,dh=106;
-                        int ddx=w->x+(cw2-dw)/2;
-                        int ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
-                        if(in_box(mouse_x,mouse_y,ddx+dw/2-34,ddy+76,64,20)){
-                            if(fm_dlg_len>0){
-                                char np2[220];
-                                fm_build_path(np2,sizeof(np2),fm_path,fm_dlg_buf);
-                                if(sys_mkdir(np2)<0){
-                                    fm_dlg_has_err=1;
-                                    const char*em="Folder already exists";
-                                    int ei=0;while(em[ei]&&ei<47){fm_dlg_err[ei]=em[ei];ei++;}fm_dlg_err[ei]=0;
-                                } else {fm_dialog=0;fm_dlg_has_err=0;fm_load();}
-                            }
-                        } else if(!in_box(mouse_x,mouse_y,ddx,ddy,dw,dh)){fm_dialog=0;fm_dlg_has_err=0;}
+                        if(in_box(mouse_x,mouse_y,ddx+8,ddy+48,dw-16,20))fld_click(ddx+8,dw-16,&fm_dlg_le);
+                        else if(in_box(mouse_x,mouse_y,ddx+dw/2-34,ddy+76,64,20))fm_dlg_commit();
+                        else if(!in_box(mouse_x,mouse_y,ddx,ddy,dw,dh)){fm_dialog=0;fm_dlg_has_err=0;}
                         return;
                     }
                     
@@ -7140,6 +7148,8 @@ int main(void){
                 npx_key(focused,(int)ch,key_shift,1);
             else if(!youdo_open&&!menu_open&&focused>=0&&wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog==0))
                 fm_key(focused,(int)ch,key_shift,1);
+            else if(!youdo_open&&!menu_open&&focused>=0&&wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog>=2&&fm_dialog<=4))
+                fm_dlg_key(focused,(int)ch,key_shift,1);
             else if(!youdo_open&&!menu_open&&focused>=0&&(wins[focused].id==WIN_TERMINAL||wins[focused].id==WIN_PTERM)&&wins[focused].visible&&!wins[focused].minimized)
                 term_ctrl_key(focused,(int)ch,key_shift);
             else if(!youdo_open&&!menu_open&&focused>=0&&wins[focused].id==WIN_SETTINGS&&wins[focused].visible&&!wins[focused].minimized)
@@ -7174,40 +7184,7 @@ int main(void){
                     sys_msgpost(qin,&c,1);
                 }
             }
-            if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog==4)){
-                if(ch>0&&ch<256){
-                    char fc=(char)ch;
-                    if(fm_prop_field==0){
-                        if(fc=='\b'||fc==127){if(fm_dlg_len>0){fm_dlg_buf[--fm_dlg_len]=0;fm_dlg_has_err=0;}}
-                        else if(fc>='0'&&fc<='7'&&fm_dlg_len<3){fm_dlg_buf[fm_dlg_len++]=fc;fm_dlg_buf[fm_dlg_len]=0;fm_dlg_has_err=0;}
-                    } else {
-                        if(fc=='\b'||fc==127){if(fm_prop_owner_len>0){fm_prop_owner_buf[--fm_prop_owner_len]=0;fm_dlg_has_err=0;}}
-                        else if(fc>=32&&fc<127&&fm_prop_owner_len<31){fm_prop_owner_buf[fm_prop_owner_len++]=fc;fm_prop_owner_buf[fm_prop_owner_len]=0;fm_dlg_has_err=0;}
-                    }
-                }
-            }
-            if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog==2||fm_dialog==3)){
-                if(ch>0&&ch<256){
-                    char fc=(char)ch;
-                    if(fc=='\b'||fc==127){if(fm_dlg_len>0){fm_dlg_buf[--fm_dlg_len]=0;fm_dlg_has_err=0;}}
-                    else if(fc=='\n'||fc=='\r'){
-                        if(fm_dlg_len>0){
-                            if(fm_dialog==2&&fm_selected>=0){
-                                char op2[220],np3[220];
-                                fm_entry_full(fm_selected,op2,sizeof(op2));
-                                fm_entry_sibling(fm_selected,fm_dlg_buf,np3,sizeof(np3));
-                                if(sys_rename(op2,np3)<0){fm_dlg_has_err=1;const char*em2="Name exists";int ei2=0;while(em2[ei2]&&ei2<47){fm_dlg_err[ei2]=em2[ei2];ei2++;}fm_dlg_err[ei2]=0;}
-                                else{fm_dialog=0;fm_dlg_has_err=0;fm_load();}
-                            } else if(fm_dialog==3){
-                                char np4[220];
-                                fm_build_path(np4,sizeof(np4),fm_path,fm_dlg_buf);
-                                if(sys_mkdir(np4)<0){fm_dlg_has_err=1;const char*em3="Already exists";int ei3=0;while(em3[ei3]&&ei3<47){fm_dlg_err[ei3]=em3[ei3];ei3++;}fm_dlg_err[ei3]=0;}
-                                else{fm_dialog=0;fm_dlg_has_err=0;fm_load();}
-                            }
-                        }
-                    } else if(fc>=32&&fc<127&&fm_dlg_len<38){fm_dlg_buf[fm_dlg_len++]=fc;fm_dlg_buf[fm_dlg_len]=0;fm_dlg_has_err=0;}
-                }
-            }
+            if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog>=2&&fm_dialog<=4))fm_dlg_key(focused,(int)ch,key_shift,0);
             if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog==0))fm_key(focused,(int)ch,key_shift,0);
             if(wins[focused].id==WIN_CALC&&wins[focused].visible&&!wins[focused].minimized){
                 calc_current=focused;

@@ -38,7 +38,13 @@ static void le_select_all(LineEdit* e) { e->anchor = 0; e->cursor = e->len; }
 
 /* Replace the selection (or insert at the cursor) with the printable ASCII characters of s; anything
  * else (control characters, newlines, bytes >= 127) is skipped. Returns how many were inserted. */
-static int le_insert(LineEdit* e, const char* s, int n) {
+static int le_ok(char c, int (*accept)(char)) { return c >= 32 && c < 127 && (!accept || accept(c)); }
+static int le_insert_f(LineEdit* e, const char* s, int n, int (*accept)(char)) {
+    if (n > 0) {                                     /* nothing acceptable: leave the field (and its selection) alone */
+        int any = 0;
+        for (int i = 0; i < n && !any; i++) any = le_ok(s[i], accept);
+        if (!any) return 0;
+    }
     int a, b; le_sel(e, &a, &b);
     int room = (e->cap - 1) - (e->len - (b - a));
     int ins = 0;
@@ -52,7 +58,7 @@ static int le_insert(LineEdit* e, const char* s, int n) {
         int k = 0;
         while (i < n && k < (int)sizeof tmp && ins + k < room) {
             unsigned char c = (unsigned char)s[i++];
-            if (c >= 32 && c < 127) tmp[k++] = (char)c;
+            if (le_ok((char)c, accept)) tmp[k++] = (char)c;
         }
         if (k == 0) break;
         for (int j = e->len; j >= pos; j--) e->buf[j + k] = e->buf[j];     /* open a gap incl. the NUL */
@@ -62,6 +68,7 @@ static int le_insert(LineEdit* e, const char* s, int n) {
     e->cursor = e->anchor = pos;
     return ins;
 }
+static int le_insert(LineEdit* e, const char* s, int n) { return le_insert_f(e, s, n, 0); }
 static int le_type(LineEdit* e, char c) { return le_insert(e, &c, 1); }
 static void le_backspace(LineEdit* e) {
     if (le_has_sel(e)) { le_insert(e, "", 0); return; }
@@ -109,22 +116,23 @@ static int le_cut(LineEdit* e) {
     le_insert(e, "", 0);
     return 1;
 }
-static int le_paste(LineEdit* e) {
+static int le_paste_f(LineEdit* e, int (*accept)(char)) {
     char tmp[256];
     int n = (int)LE_CLIP_GET(tmp, (int)sizeof tmp);
     if (n <= 0) return 0;
     if (n > (int)sizeof tmp) n = (int)sizeof tmp;
-    return le_insert(e, tmp, n);
+    return le_insert_f(e, tmp, n, accept);
 }
+static int le_paste(LineEdit* e) { return le_paste_f(e, 0); }
 /* One key press, with modifiers. Returns 1 if the field used it. `ch` is the key code from
  * sys_keyev (ASCII, or 1001 up 1002 down 1003 left 1004 right 1005 home 1006 end 1007 delete). */
-static int le_key(LineEdit* e, int ch, int shift, int ctrl) {
+static int le_key_f(LineEdit* e, int ch, int shift, int ctrl, int (*accept)(char)) {
     if (ctrl) {
         int l = (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
         if (l == 'a') { le_select_all(e); return 1; }
         if (l == 'c') { le_copy(e); return 1; }
         if (l == 'x') { le_cut(e); return 1; }
-        if (l == 'v') { le_paste(e); return 1; }
+        if (l == 'v') { le_paste_f(e, accept); return 1; }
         if (ch == 1003) { le_word_left(e, shift); return 1; }
         if (ch == 1004) { le_word_right(e, shift); return 1; }
         return 0;
@@ -135,8 +143,21 @@ static int le_key(LineEdit* e, int ch, int shift, int ctrl) {
     if (ch == 1006) { le_end(e, shift); return 1; }
     if (ch == 1007) { le_delete(e); return 1; }
     if (ch == '\b' || ch == 127) { le_backspace(e); return 1; }
-    if (ch >= 32 && ch < 127) { le_type(e, (char)ch); return 1; }
+    if (ch >= 32 && ch < 127) { char c = (char)ch; le_insert_f(e, &c, 1, accept); return 1; }
     return 0;
+}
+static int le_key(LineEdit* e, int ch, int shift, int ctrl) { return le_key_f(e, ch, shift, ctrl, 0); }
+
+/* ---- where the text is drawn (the same numbers for drawing and for mouse clicks) ----
+ * A field shows `maxc` characters of 8 px. The view is stateless: the text starts at 0 until the cursor would
+ * pass the last column, then it scrolls so the cursor sits in the last column. */
+static int le_first(const LineEdit* e, int maxc) { return (maxc > 0 && e->cursor > maxc - 1) ? e->cursor - (maxc - 1) : 0; }
+/* The character boundary nearest to a click `rel_px` pixels right of the text's left edge. */
+static int le_col_at(const LineEdit* e, int rel_px, int maxc) {
+    int c = rel_px < 0 ? 0 : (rel_px + 4) / 8;
+    if (c > maxc) c = maxc;
+    c += le_first(e, maxc);
+    return c > e->len ? e->len : c;
 }
 /* What to draw for character i: the character itself, or a bullet in a password field. */
 static char le_display_char(const LineEdit* e, int i) { return e->password ? '*' : e->buf[i]; }

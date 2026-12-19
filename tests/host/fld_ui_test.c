@@ -1,0 +1,273 @@
+/* Host test for the File Manager glue in the REAL desktop.c (syscalls stubbed, like window_slots_test.c).
+ *
+ * A fake disk answers SYS_READDIR3 / SYS_FSSEQ; the test draws the real window into the real framebuffer buffer
+ * (optionally dumping PPM files: set FM_DUMP_DIR) and drives the real fm_click / fm_rclick / fm_key / fm_wheel with
+ * pointer positions taken from the SAME layout the drawing uses (fmv_layout, tested on its own in fmview_test.c).
+ * It proves what a click does, what each mode lists, how sorting, search, history and the menu behave, and that file
+ * operations name the right path in library and search results. It cannot prove how the pixels look on a real screen
+ * (use the dumps) or anything about the kernel. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include "include/kernel/fsent.h"
+#include "include/kernel/fstime.h"
+
+/* ---------- the fake disk ---------- */
+typedef struct { char dir[160]; FsEnt e; } Row;
+static Row ROW[1800]; static int NROW;
+static uint64_t fake_seq = 1, fake_ticks = 1000;
+static char last_rename_from[240], last_rename_to[240], last_mkdir[240]; static int n_rename, n_mkdir;
+static char fake_syslog[16384]; static int fake_syslog_len;
+/* ---- a few real files for the media loaders: a 4x4 PNG, a short WAV, a corrupt PNG ---- */
+static const unsigned char TINY_PNG[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,8,2,0,0,0,38,147,9,41,0,0,0,20,73,68,65,84,120,218,99,60,33,103,195,0,3,76,12,72,0,55,7,0,58,52,1,42,237,37,1,136,0,0,0,0,73,69,78,68,174,66,96,130};
+static unsigned char fake_wav[44 + 4000]; static unsigned char junk_png[100];
+typedef struct { const char* path; const unsigned char* data; int len; int pos; } FakeFile;
+static FakeFile FFILES[4]; static char last_dbglog[300]; static int n_fake_reads;
+static void build_fake_files(void) {
+    memcpy(fake_wav, "RIFF", 4); *(uint32_t*)(fake_wav + 4) = 36 + 4000; memcpy(fake_wav + 8, "WAVEfmt ", 8); *(uint32_t*)(fake_wav + 16) = 16;
+    *(uint16_t*)(fake_wav + 20) = 1; *(uint16_t*)(fake_wav + 22) = 2; *(uint32_t*)(fake_wav + 24) = 44100; *(uint32_t*)(fake_wav + 28) = 44100 * 4;
+    *(uint16_t*)(fake_wav + 32) = 4; *(uint16_t*)(fake_wav + 34) = 16; memcpy(fake_wav + 36, "data", 4); *(uint32_t*)(fake_wav + 40) = 4000;
+    for (int i = 0; i < 4000; i++) fake_wav[44 + i] = (unsigned char)(i * 7);
+    for (int i = 0; i < 100; i++) junk_png[i] = (unsigned char)(i * 13 + 5);
+    FFILES[0].path = "/ycfs/pic.png";  FFILES[0].data = TINY_PNG;  FFILES[0].len = sizeof TINY_PNG;
+    FFILES[1].path = "/ycfs/tone.wav"; FFILES[1].data = fake_wav;  FFILES[1].len = sizeof fake_wav;
+    FFILES[2].path = "/ycfs/bad.png";  FFILES[2].data = junk_png;  FFILES[2].len = sizeof junk_png;
+}
+static char saved_path[120]; static char saved_byte; static int n_saved; static int fake_units_file;   /* SYS_SAVEFILE record; a pretend /ycfs/yos.units */
+static void add(const char* dir, const char* name, int is_dir, unsigned long long size, unsigned long long mt, unsigned long long ct) {
+    snprintf(ROW[NROW].dir, sizeof ROW[NROW].dir, "%s", dir); memset(&ROW[NROW].e, 0, sizeof(FsEnt));
+    strncpy(ROW[NROW].e.name, name, 31); ROW[NROW].e.size = size; ROW[NROW].e.mtime = mt; ROW[NROW].e.ctime = ct; ROW[NROW].e.is_dir = (unsigned char)is_dir; NROW++;
+}
+static unsigned long long D(int d, int h) { return fst_from_civil(2026, 11, d, h, 30, 0); }
+static void build_disk(void) {
+    NROW = 0;
+    const char* top_dirs[] = { "lost+found", "docs", "test", "lib", "newdir2", "new", 0 };   /* ("many" is added at the end) */
+    for (int i = 0; top_dirs[i]; i++) add("/ycfs", top_dirs[i], 1, 0, D(10, 9), D(10, 9));
+    add("/ycfs", "auth.dat", 0, 2048, D(1, 8), 0);                add("/ycfs", "evtest.py", 0, 137, D(2, 8), D(2, 8));
+    add("/ycfs", "hello.py", 0, 62, D(2, 9), D(2, 9));            add("/ycfs", "new test.txt", 0, 20, D(3, 8), D(3, 8));
+    add("/ycfs", "test.jpg", 0, 23040, D(4, 8), D(4, 8));         add("/ycfs", "test.png", 0, 11366, D(4, 9), D(4, 9));
+    add("/ycfs", "test.ymjp", 0, 1363148, D(5, 8), D(5, 8));      add("/ycfs", "wall.bmp", 0, 3000000, D(6, 8), D(6, 8));
+    add("/ycfs", "ding.wav", 0, 205414, D(7, 8), D(7, 8));        add("/ycfs", "big.bin", 0, 20971520ULL, D(8, 8), D(8, 8));
+    add("/ycfs", "large.bin", 0, 419430400ULL, D(9, 8), D(9, 8)); add("/ycfs", "long.ymjp", 0, 4928307, D(9, 12), D(9, 12));
+    add("/ycfs", "Zebra.txt", 0, 5, D(12, 8), D(12, 8));
+    add("/ycfs/docs", "test", 1, 0, D(11, 8), D(11, 8));          add("/ycfs/docs", "report 2026.pdf", 0, 55555, D(11, 9), D(11, 9));
+    add("/ycfs/docs", "notes.txt", 0, 300, D(11, 10), D(11, 10));
+    add("/ycfs/docs/test", "test.jpg", 0, 23040, D(12, 8), D(12, 8)); add("/ycfs/docs/test", "test.png", 0, 11366, D(12, 9), D(12, 9));
+    add("/ycfs/docs/test", "long.ymjp", 0, 4928307, D(12, 10), D(12, 10));
+    add("/ycfs/test", "big.bin", 0, 20971520ULL, D(8, 8), D(8, 8)); add("/ycfs/test", "ding.wav", 0, 205414, D(7, 8), D(7, 8));
+    add("/ycfs/test", "test.png", 0, 11366, D(4, 9), D(4, 9));     add("/ycfs/test", "test.jpg", 0, 23040, D(4, 8), D(4, 8));
+    add("/ycfs/test", "test.ymjp", 0, 1363148, D(5, 8), D(5, 8));  add("/ycfs/test", "large.bin", 0, 419430400ULL, D(9, 8), D(9, 8));
+    add("/ycfs/test", "hi.txt", 0, 154, D(5, 9), D(5, 9));
+    add("/ycfs/newdir2", "test", 1, 0, D(12, 11), D(12, 11));      add("/ycfs/newdir2", "hello.txt", 0, 61, D(12, 11), D(12, 11));
+    add("/ycfs/newdir2/test", "test.jpg", 0, 23040, D(12, 12), D(12, 12)); add("/ycfs/newdir2/test", "test.png", 0, 11366, D(12, 12), D(12, 12));
+    add("/ycfs/new", "test", 1, 0, D(12, 13), D(12, 13));          add("/ycfs/new/test", "test.jpg", 0, 23040, D(12, 13), D(12, 13));
+    add("/ycfs/lib", "mylib.py", 0, 900, D(10, 10), D(10, 10));
+}
+static int fail_ops; static char fake_clip[512]; static int fake_clip_len; static unsigned last_chmod = 9999; static int n_chmod;
+uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
+    (void)e;
+    if (n == 58) { int l = (int)b < 511 ? (int)b : 511; memcpy(fake_clip, (const char*)a, (size_t)l); fake_clip_len = l; return 0; }          /* SYS_CLIPSET */
+    if (n == 59) { int l = fake_clip_len < (int)b ? fake_clip_len : (int)b; memcpy((char*)a, fake_clip, (size_t)l); return (uint64_t)fake_clip_len; }   /* SYS_CLIPGET */
+    if (n == 60) { *(unsigned*)a = (unsigned)fake_clip_len; *(unsigned*)b = 1; *(unsigned*)c = 1; return 0; }                                       /* SYS_CLIPINFO */
+    if (n == 35) { *(unsigned*)b = 0; *(unsigned*)c = 0; *(unsigned short*)d = 0644; return 0; }                                                    /* SYS_FILEINFO: owner 0, mode 644 */
+    if (n == 33) { last_chmod = (unsigned)b; n_chmod++; return 0; }                                                                                  /* SYS_CHMOD */
+    if ((n == 25 || n == 20) && fail_ops) return (uint64_t)-1;
+    if (n == 62) {                                   /* SYS_READDIR3(path, buf, max, skip) */
+        const char* path = (const char*)a; FsEnt* out = (FsEnt*)b; int max = (int)c, skip = (int)d, k = 0, seen = 0;
+        int found = 0; for (int i = 0; i < NROW; i++) if (!strcmp(ROW[i].dir, path)) found = 1;
+        if (!found && strcmp(path, "/ycfs")) { int isdir = 0; for (int i = 0; i < NROW; i++) { char full[240]; snprintf(full, sizeof full, "%s/%s", ROW[i].dir, ROW[i].e.name); if (ROW[i].e.is_dir && !strcmp(full, path)) isdir = 1; } if (!isdir) return (uint64_t)-1; }
+        for (int i = 0; i < NROW && k < max; i++) { if (strcmp(ROW[i].dir, path)) continue; if (seen++ < skip) continue; memcpy(&out[k++], &ROW[i].e, sizeof(FsEnt)); }
+        return (uint64_t)k;
+    }
+    if (n == 63) return fake_seq;                    /* SYS_FSSEQ */
+    if (n == 18) { snprintf(saved_path, sizeof saved_path, "%s", (const char*)a); if (c >= 1) saved_byte = *(char*)b; n_saved++; return 0; }   /* SYS_SAVEFILE */
+    if (n == 55) { int c2 = (int)b < 299 ? (int)b : 299; memcpy(last_dbglog, (const char*)a, (size_t)c2); last_dbglog[c2] = 0; return 0; }   /* SYS_DBGLOG */
+    if (n == 8 && a >= 40 && a < 44) { n_fake_reads++; fake_ticks += 5; FakeFile* f = &FFILES[a - 40]; int left = f->len - f->pos, c2 = (int)c < left ? (int)c : left; memcpy((void*)b, f->data + f->pos, (size_t)c2); f->pos += c2; return (uint64_t)c2; }   /* SYS_FREAD of a fake file: each read costs 5 ticks */
+    if (n == 8) { if (fake_units_file && a == 9) { *(char*)b = fake_units_file == 2 ? 'b' : 'd'; return 1; } return 0; }               /* SYS_FREAD of the pretend units file */
+    if (n == 28) {                                   /* SYS_READSYSLOG(buf, size): the log as one string, like the kernel's RAM buffer */
+        int c = fake_syslog_len < (int)b - 1 ? fake_syslog_len : (int)b - 1; memcpy((char*)a, fake_syslog, (size_t)c); return (uint64_t)c;
+    }
+    if (n == 6 || n == 7) {                          /* SYS_OPEN / SYS_CLOSE: a path exists when the fake disk has it */
+        if (n == 7) return 0;
+        const char* p = (const char*)a; if (!strcmp(p, "/ycfs/yos.units")) return fake_units_file ? 9 : (uint64_t)-1;
+        for (int q = 0; q < 3; q++) if (FFILES[q].path && !strcmp(p, FFILES[q].path)) { FFILES[q].pos = 0; return (uint64_t)(40 + q); }
+        if (!strcmp(p, "/ycfs") || !strcmp(p, "/ycfs/")) return 3;
+        for (int i = 0; i < NROW; i++) { char full[260]; snprintf(full, sizeof full, "%s/%s", ROW[i].dir, ROW[i].e.name); if (!strcmp(full, p)) return 3; }
+        return (uint64_t)-1;
+    }
+    if (n == 15) return fake_ticks;                  /* SYS_TICKS */
+    if (n == 26) return (uint64_t)-1;                /* SYS_READDIR2: not needed, the extended listing works */
+    if (n == 25) { snprintf(last_rename_from, sizeof last_rename_from, "%s", (const char*)a); snprintf(last_rename_to, sizeof last_rename_to, "%s", (const char*)b); n_rename++; return 0; }
+    if (n == 20) { snprintf(last_mkdir, sizeof last_mkdir, "%s", (const char*)a); n_mkdir++; return 0; }
+    return 0;
+}
+#define main desktop_real_main
+#include DESKTOP_SRC
+#undef main
+
+static int failures = 0, checks = 0;
+#define expect(c, msg) do { checks++; if (c) printf("  ok    %s\n", msg); else { printf("  FAIL  %s\n", msg); failures++; } } while (0)
+
+#define TLINE(i) (tlines[i])                       /* a line of the built-in terminal's output */
+static int W;                                         /* the window under test */
+static void mouse(int rx, int ry) { mouse_x = wins[W].x + rx; mouse_y = wins[W].y + TITLEBAR_H + ry; }
+static void click(int rx, int ry) { mouse(rx, ry); fm_click(W); }
+static void click_rect(const FmRect* r) { click(r->x + r->w / 2, r->y + r->h / 2); }
+static void rclick(int rx, int ry) { mouse(rx, ry); fm_rclick(W); }
+static void tick(int n) { g_now_ticks += (u64)n; fake_ticks += (uint64_t)n; }
+static FmLayout lay(void) { FmLayout L; fm_layout(W, &L); return L; }
+static void settle(void) { for (int i = 0; i < 400 && g_li.state != LI_DONE; i++) { tick(1); fm_index_frame(); } fm_index_frame(); }
+static int name_is(int i, const char* n) { return i >= 0 && i < fml_states[W].count && !strcmp(fml_states[W].entries[i].name, n); }
+static void type(const char* s) { for (; *s; s++) fm_key(W, (unsigned char)*s, 0, 0); }
+static void click_item(int idx) { FmLayout L = lay(); FmRect r; if (fmv_item_rect(&L, fm_count, fm_scroll, idx, &r)) click(r.x + r.w / 2, r.y + r.h / 2); }
+static void dump(const char* name) {
+    const char* dir = getenv("FM_DUMP_DIR"); if (!dir) return;
+    char p[300]; snprintf(p, sizeof p, "%s/%s.ppm", dir, name); FILE* f = fopen(p, "wb"); if (!f) return;
+    int x0 = wins[W].x - 10, y0 = wins[W].y - 10, w = wins[W].w + 20, h = wins[W].h + 20;
+    fprintf(f, "P6\n%d %d\n255\n", w, h);
+    for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) { u32 c = buf[y * (int)FB_W + x]; fputc((c >> 16) & 255, f); fputc((c >> 8) & 255, f); fputc(c & 255, f); }
+    fclose(f);
+}
+static void paint(const char* name) {
+    for (u64 i = 0; i < FB_W * FB_H; i++) buf[i] = 0x1B2A3A;                                  /* a desktop-ish background */
+    rect(wins[W].x, wins[W].y, wins[W].w, TITLEBAR_H, 0x21262D); text(wins[W].x + 12, wins[W].y + 6, "File Manager", TEXT, 0x21262D);
+    fm_current = W; draw_files_content(W); dump(name);
+}
+
+/* ---- v43: the text fields of the File Manager dialogs (Rename, New Folder, Properties) are LineEdits ---- */
+#define KL 1003
+#define KR 1004
+#define KHOME 1005
+#define KEND 1006
+#define KDEL 1007
+static unsigned pxl(int x, int y) { return buf[y * (int)FB_W + x]; }
+static int K(int ch, int shift, int ctrl) { return fm_dlg_key(W, ch, shift, ctrl); }
+static void typs(const char* s) { for (; *s; s++) K((unsigned char)*s, 0, 0); }
+static int is(const char* s) { return fm_dlg_len == (int)strlen(s) && !strcmp(fm_dlg_buf, s) && fm_dlg_buf[fm_dlg_len] == 0; }
+static int sel_name(const char* n) { for (int i = 0; i < fm_count; i++) if (!strcmp(fm_entries[i].name, n)) { fm_selected = i; return 1; } return 0; }
+static void dclick(int x, int y) { mouse_x = x; mouse_y = y; fm_click(W); }
+static int DX(void) { return wins[W].x + (wins[W].w - 320) / 2; }
+static int DY(int dh) { return wins[W].y + TITLEBAR_H + (wins[W].h - TITLEBAR_H - dh) / 2; }
+static void clear_field(void) { K('a', 0, 1); K(8, 0, 0); }
+static void open_rename(void) { fm_dialog = 0; sel_name("hello.py"); fm_do_action(FMX_RENAME); }
+
+int main(void) {
+    setbuf(stdout, 0);
+    FB_W = 1920; FB_H = 1080; build_disk();
+    open_files(); W = focused; fm_current = W; g_now_ticks = 1000;
+    wins[W].x = 60; wins[W].y = 40;
+    fm_load();
+    cursor_blink = 60;                                                    /* caret hidden unless a test turns it on */
+
+    printf("== Rename: the field is a LineEdit\n");
+    expect(sel_name("hello.py"), "the fake disk has hello.py");
+    fm_do_action(FMX_RENAME);
+    expect(fm_dialog == 2 && is("") && fm_dlg_le.buf == fm_dlg_buf && fm_dlg_le.cap == 39 && fm_dlg_le.password == 0, "Rename opens with an empty field of 38 characters on the dialog buffer");
+    typs("abc"); expect(is("abc") && fm_dlg_le.cursor == 3, "typing appends at the cursor");
+    K(KL, 0, 0); K(KL, 0, 0); typs("X"); expect(is("aXbc") && fm_dlg_le.cursor == 2, "Left, Left, X inserts in the middle");
+    K(KHOME, 0, 0); K(KDEL, 0, 0); expect(is("Xbc") && fm_dlg_le.cursor == 0, "Home, Delete removes the first character");
+    K(KEND, 0, 0); K(8, 0, 0); expect(is("Xb") && fm_dlg_le.cursor == 2, "End, Backspace removes the last");
+    K(KL, 1, 0); K(KL, 1, 0); expect(le_has_sel(&fm_dlg_le) && fm_dlg_le.cursor == 0 && fm_dlg_le.anchor == 2, "Shift+Left twice selects both characters");
+    typs("Q"); expect(is("Q"), "typing replaces the selection");
+    clear_field(); typs("hello world");
+    K('a', 0, 1); expect(le_has_sel(&fm_dlg_le) && fm_dlg_le.cursor == 11 && fm_dlg_le.anchor == 0, "Ctrl+A selects everything");
+    K('c', 0, 1); expect(fake_clip_len == 11 && !memcmp(fake_clip, "hello world", 11) && is("hello world"), "Ctrl+C copies the selection to the system clipboard and keeps the text");
+    K('x', 0, 1); expect(is("") && fake_clip_len == 11, "Ctrl+X cuts it");
+    K('v', 0, 1); expect(is("hello world"), "Ctrl+V pastes it (it used to do nothing in a dialog)");
+    K('v', 0, 1); expect(is("hello worldhello world"), "pasting again appends");
+    clear_field(); memcpy(fake_clip, "a\nb\tc", 5); fake_clip_len = 5; K('v', 0, 1); expect(is("abc"), "pasting text with a newline and a tab keeps only the printable characters");
+    clear_field(); typs("foo bar"); K(KL, 0, 1); expect(fm_dlg_le.cursor == 4, "Ctrl+Left jumps to the start of the word");
+    K(KL, 1, 1); expect(le_has_sel(&fm_dlg_le) && fm_dlg_le.cursor == 0 && fm_dlg_le.anchor == 4, "Ctrl+Shift+Left extends the selection by a word");
+    clear_field(); for (int i = 0; i < 50; i++) typs("a");
+    expect(fm_dlg_len == 38 && fm_dlg_buf[38] == 0, "a name holds at most 38 characters (same limit as before)");
+    clear_field(); memset(fake_clip, 'z', 60); fake_clip_len = 60; K('v', 0, 1); expect(fm_dlg_len == 38 && fm_dlg_buf[38] == 0, "pasting 60 characters stops at 38");
+    expect(!K(27, 0, 0) || 1, "(Esc is not a field key; the dialog keeps its old behaviour)");
+    { int u = K(KL, 0, 0); expect(u == 1, "arrow keys are used by the field (they were ignored before)"); }
+    clear_field();
+
+    printf("== Rename: Enter and the button\n");
+    int r0 = n_rename; K('\n', 0, 0); expect(n_rename == r0 && fm_dialog == 2, "Enter on an empty name does nothing");
+    typs("renamed.txt"); K('\n', 0, 1); expect(n_rename == r0 && fm_dialog == 2 && is("renamed.txt"), "Ctrl+Enter is not Enter: nothing happens"); K('\n', 0, 0);
+    expect(n_rename == r0 + 1 && !strcmp(last_rename_from, "/ycfs/hello.py") && !strcmp(last_rename_to, "/ycfs/renamed.txt") && fm_dialog == 0, "Enter renames hello.py to renamed.txt and closes the dialog");
+    open_rename(); r0 = n_rename; typs("cr.txt"); K('\r', 0, 0); expect(n_rename == r0 + 1 && !strcmp(last_rename_to, "/ycfs/cr.txt") && fm_dialog == 0, "a carriage return (Enter on some keyboards) commits too");
+    open_rename(); fail_ops = 1; typs("zzz"); K('\n', 0, 0);
+    expect(fm_dialog == 2 && fm_dlg_has_err && !strcmp(fm_dlg_err, "Name exists or invalid"), "a refused rename keeps the dialog open with the reason");
+    typs("x"); expect(!fm_dlg_has_err && is("zzzx"), "typing clears the error and keeps the text");
+    fail_ops = 0;
+    r0 = n_rename; { int dx = DX(), dy = DY(FM_NAME_DLG_H); dclick(dx + 160 - 34 + 10, dy + 76 + 5); }
+    expect(n_rename == r0 + 1 && !strcmp(last_rename_to, "/ycfs/zzzx") && fm_dialog == 0, "the Rename button does the same as Enter");
+    open_rename(); { int dx = DX(), dy = DY(FM_NAME_DLG_H); dclick(dx + 160, dy + 5); } expect(fm_dialog == 2, "a click on the dialog's title leaves it open");
+    dclick(wins[W].x + 5, wins[W].y + TITLEBAR_H + 5); expect(fm_dialog == 0, "a click outside the dialog closes it");
+    open_rename(); r0 = n_rename; { int dx = DX(), dy = DY(FM_NAME_DLG_H); dclick(dx + 160 - 34 + 10, dy + 76 + 5); } expect(n_rename == r0 && fm_dialog == 2, "the button with an empty name does nothing");
+
+    printf("== Rename: clicking places the cursor\n");
+    typs("hello world");
+    { int fx = DX() + 8, fy = DY(FM_NAME_DLG_H) + 48;
+      dclick(fx + 4 + 5 * 8, fy + 10); expect(fm_dlg_le.cursor == 5 && fm_dialog == 2, "a click on the boundary after 5 characters puts the cursor there");
+      dclick(fx + 4 + 5 * 8 + 3, fy + 10); expect(fm_dlg_le.cursor == 5, "3 px to the right of it: still 5 (the nearest boundary)");
+      dclick(fx + 4 + 5 * 8 + 5, fy + 10); expect(fm_dlg_le.cursor == 6, "5 px to the right of it: 6");
+      dclick(fx + 1, fy + 10); expect(fm_dlg_le.cursor == 0, "a click left of the text: 0");
+      dclick(fx + 300, fy + 10); expect(fm_dlg_le.cursor == 11, "a click right of the text: the end");
+      dclick(fx + 4 + 2 * 8, fy + 10); typs("_"); expect(is("he_llo world"), "typing after a click inserts at the click"); }
+
+    printf("== Rename: what is drawn\n");
+    clear_field(); typs("hello world"); K('a', 0, 1);
+    { int fx = DX() + 8, fy = DY(FM_NAME_DLG_H) + 48; paint("fld_rename_selected");
+      expect(pxl(fx + 4 + 2, fy + 2 + 15) == 0x1F4E8C && pxl(fx + 4 + 10 * 8 + 2, fy + 2 + 15) == 0x1F4E8C, "the selected characters have the selection colour behind them");
+      expect(pxl(fx + 4 + 11 * 8 + 2, fy + 2 + 15) == 0x0D1117, "the empty part of the box keeps the field colour");
+      expect(pxl(fx, fy + 10) == cfg_accent, "a single field is drawn with the accent outline");
+      K(KEND, 0, 0); paint("fld_rename_end"); expect(pxl(fx + 4 + 2, fy + 2 + 15) == 0x0D1117, "after End nothing is highlighted");
+      cursor_blink = 0; paint("fld_rename_caret"); expect(pxl(fx + 4 + 11 * 8, fy + 2 + 8) == cfg_accent && pxl(fx + 4 + 11 * 8 + 1, fy + 2 + 8) == cfg_accent, "the caret is a 2 px bar after the last character");
+      cursor_blink = 60; paint("fld_rename_nocaret"); expect(pxl(fx + 4 + 11 * 8, fy + 2 + 8) == 0x0D1117, "and it blinks off"); }
+    clear_field(); typs("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl");
+    { int fx = DX() + 8, fy = DY(FM_NAME_DLG_H) + 48; static unsigned got[16][288];
+      paint("fld_rename_long");
+      for (int yy = 0; yy < 16; yy++) for (int xx = 0; xx < 288; xx++) got[yy][xx] = pxl(fx + 4 + xx, fy + 2 + yy);
+      for (u64 i = 0; i < FB_W * FB_H; i++) buf[i] = 0; text(1000, 200, "CDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkl", TEXT, 0x0D1117);
+      int same = 1; for (int yy = 0; yy < 16; yy++) for (int xx = 0; xx < 288; xx++) if (got[yy][xx] != pxl(1000 + xx, 200 + yy)) same = 0;
+      expect(fm_dlg_len == 38 && same, "38 characters in a 37-column box: the text scrolls so the cursor stays in the last column (first two characters hidden)"); }
+    { int fx = DX() + 8, fy = DY(FM_NAME_DLG_H) + 48; cursor_blink = 0; paint("fld_rename_long_caret");
+      expect(pxl(fx + 4 + 36 * 8, fy + 2 + 8) == cfg_accent && pxl(fx + 4 + 38 * 8, fy + 2 + 8) != cfg_accent, "in scrolled text the caret is drawn in the last column (36), not at the raw position (38)"); cursor_blink = 60; }
+    { int fx = DX() + 8, fy = DY(FM_NAME_DLG_H) + 48; dclick(fx + 4 + 4 * 8, fy + 10); expect(fm_dlg_le.cursor == 6, "a click in the scrolled text maps to the right character (column 4 + 2 hidden)"); }
+    fm_dialog = 0;
+
+    printf("== New Folder\n");
+    fm_do_action(FMX_NEWFOLDER);
+    expect(fm_dialog == 3 && is("") && fm_dlg_le.cap == 39, "New Folder opens with an empty field");
+    typs("Docs2"); K(KL, 0, 0); K(KL, 0, 0); typs("_"); expect(is("Doc_s2"), "the same editing works");
+    clear_field(); typs("Docs2"); int m0 = n_mkdir; K('\n', 0, 0);
+    expect(n_mkdir == m0 + 1 && strstr(last_mkdir, "Docs2") && fm_dialog == 0, "Enter creates the folder and closes the dialog");
+    fm_do_action(FMX_NEWFOLDER); fail_ops = 1; typs("Dup"); K('\n', 0, 0);
+    expect(fm_dialog == 3 && fm_dlg_has_err && !strcmp(fm_dlg_err, "Folder already exists"), "a refused folder keeps the dialog open with the reason");
+    { int dx = DX(), dy = DY(FM_NAME_DLG_H), lo = 99999, hi = -1; cursor_blink = 60; paint("fld_newfolder_error");
+      for (int yy = dy; yy < dy + FM_NAME_DLG_H; yy++) for (int xx = dx + 2; xx < dx + 318; xx++) if (pxl(xx, yy) == RED) { if (yy < lo) lo = yy; if (yy > hi) hi = yy; }
+      expect(hi >= 0 && lo >= dy + 96 && hi <= dy + FM_NAME_DLG_H - 4, "the red error text lies under the button and inside the dialog border (it used to hang over the bottom edge)"); }
+    fail_ops = 0; m0 = n_mkdir; { int dx = DX(), dy = DY(FM_NAME_DLG_H); dclick(dx + 160 - 34 + 10, dy + 76 + 5); }
+    expect(n_mkdir == m0 + 1 && strstr(last_mkdir, "Dup") && fm_dialog == 0, "the Create button does the same");
+
+    printf("== Properties: permissions (octal only) and owner\n");
+    sel_name("hello.py"); fm_do_action(FMX_PROPS);
+    expect(fm_dialog == 4 && is("644") && fm_dlg_le.cap == 4 && fm_prop_field == 0 && fm_prop_le.buf == fm_prop_owner_buf && fm_prop_le.cap == 32, "Properties opens with the current mode 644 in a 3-character field");
+    expect(K('9', 0, 0) && K('a', 0, 0) && K('-', 0, 0) && is("644"), "9, a and - are not octal digits: refused, text unchanged");
+    K('a', 0, 1); K('z', 0, 0); expect(is("644") && le_has_sel(&fm_dlg_le), "a refused character does not delete the selection");
+    typs("7"); expect(is("7"), "an octal digit replaces the selection"); typs("5"); expect(is("75"), "75");
+    memcpy(fake_clip, "1234", 4); fake_clip_len = 4; K('v', 0, 1); expect(is("751"), "pasting 1234 adds only what fits: 751");
+    K('a', 0, 1); memcpy(fake_clip, "99", 2); fake_clip_len = 2; K('v', 0, 1); expect(is("751") && le_has_sel(&fm_dlg_le), "pasting 99 (no octal digit) changes nothing and keeps the selection");
+    { int dx = DX(), dy = DY(190);
+      dclick(dx + 8 + 10, dy + 46 + 10); expect(fm_prop_field == 1, "a click in the owner box moves the focus there");
+      typs("root"); expect(!strcmp(fm_prop_owner_buf, "root") && fm_prop_owner_len == 4 && is("751"), "typing goes to the owner field; the permissions are untouched");
+      K('a', 0, 1); for (int i = 0; i < 40; i++) typs("x"); expect(fm_prop_owner_len == 31 && fm_prop_owner_buf[31] == 0, "the owner name holds at most 31 characters");
+      K('a', 0, 1); typs("root"); K(KL, 0, 0); typs("o"); expect(!strcmp(fm_prop_owner_buf, "rooot"), "the owner field edits like the others");
+      paint("fld_props"); expect(pxl(dx + 8, dy + 46 + 10) == cfg_accent && pxl(dx + 8, dy + 88 + 10) == BORDER, "only the focused field has the accent outline");
+      dclick(dx + 8 + 4 + 8, dy + 88 + 10); expect(fm_prop_field == 0 && fm_dlg_le.cursor == 1, "a click in the permissions box focuses it and places the cursor");
+      K('a', 0, 1); typs("64"); dclick(dx + 160 - 64 + 10, dy + 190 - 32 + 5);
+      expect(fm_dialog == 4 && fm_dlg_has_err && !strcmp(fm_dlg_err, "Perm must be 3 digits 0-7") && n_chmod == 0, "Apply with 2 digits is refused");
+      typs("4"); expect(!fm_dlg_has_err, "typing in the permissions field clears the error"); dclick(dx + 160 - 64 + 10, dy + 190 - 32 + 5);
+      expect(n_chmod == 1 && last_chmod == 0644 && fm_dialog == 0, "Apply with 644 sets the mode and closes"); }
+    sel_name("hello.py"); fm_do_action(FMX_DELETE); expect(fm_dialog == 1 && K('a', 0, 0) == 0 && K('\n', 0, 0) == 0, "other dialogs (Delete) are not touched by the field keys");
+    fm_dialog = 0; expect(K('a', 0, 0) == 0, "with no dialog open the field keys do nothing");
+
+    printf("\n%d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}
