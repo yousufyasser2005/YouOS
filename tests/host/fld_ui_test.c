@@ -163,7 +163,7 @@ int main(void) {
     printf("== Rename: the field is a LineEdit\n");
     expect(sel_name("hello.py"), "the fake disk has hello.py");
     fm_do_action(FMX_RENAME);
-    expect(fm_dialog == 2 && is("") && fm_dlg_le.buf == fm_dlg_buf && fm_dlg_le.cap == 39 && fm_dlg_le.password == 0, "Rename opens with an empty field of 38 characters on the dialog buffer");
+    expect(fm_dialog == 2 && is("hello.py") && le_has_sel(&fm_dlg_le) && fm_dlg_le.anchor == 0 && fm_dlg_le.cursor == 8 && fm_dlg_le.buf == fm_dlg_buf && fm_dlg_le.cap == 39 && fm_dlg_le.password == 0, "Rename opens with the current name, all selected, in a field of 38 characters on the dialog buffer");
     typs("abc"); expect(is("abc") && fm_dlg_le.cursor == 3, "typing appends at the cursor");
     K(KL, 0, 0); K(KL, 0, 0); typs("X"); expect(is("aXbc") && fm_dlg_le.cursor == 2, "Left, Left, X inserts in the middle");
     K(KHOME, 0, 0); K(KDEL, 0, 0); expect(is("Xbc") && fm_dlg_le.cursor == 0, "Home, Delete removes the first character");
@@ -182,7 +182,6 @@ int main(void) {
     clear_field(); for (int i = 0; i < 50; i++) typs("a");
     expect(fm_dlg_len == 38 && fm_dlg_buf[38] == 0, "a name holds at most 38 characters (same limit as before)");
     clear_field(); memset(fake_clip, 'z', 60); fake_clip_len = 60; K('v', 0, 1); expect(fm_dlg_len == 38 && fm_dlg_buf[38] == 0, "pasting 60 characters stops at 38");
-    expect(!K(27, 0, 0) || 1, "(Esc is not a field key; the dialog keeps its old behaviour)");
     { int u = K(KL, 0, 0); expect(u == 1, "arrow keys are used by the field (they were ignored before)"); }
     clear_field();
 
@@ -199,7 +198,7 @@ int main(void) {
     expect(n_rename == r0 + 1 && !strcmp(last_rename_to, "/ycfs/zzzx") && fm_dialog == 0, "the Rename button does the same as Enter");
     open_rename(); { int dx = DX(), dy = DY(FM_NAME_DLG_H); dclick(dx + 160, dy + 5); } expect(fm_dialog == 2, "a click on the dialog's title leaves it open");
     dclick(wins[W].x + 5, wins[W].y + TITLEBAR_H + 5); expect(fm_dialog == 0, "a click outside the dialog closes it");
-    open_rename(); r0 = n_rename; { int dx = DX(), dy = DY(FM_NAME_DLG_H); dclick(dx + 160 - 34 + 10, dy + 76 + 5); } expect(n_rename == r0 && fm_dialog == 2, "the button with an empty name does nothing");
+    open_rename(); clear_field(); r0 = n_rename; { int dx = DX(), dy = DY(FM_NAME_DLG_H); dclick(dx + 160 - 34 + 10, dy + 76 + 5); } expect(n_rename == r0 && fm_dialog == 2, "the button with an empty name does nothing");
 
     printf("== Rename: clicking places the cursor\n");
     typs("hello world");
@@ -289,7 +288,7 @@ int main(void) {
       cm_close(&tmenu); mouse_x = fx + 100; tmenu_open_for(W);
       expect(tmenu.en[0] == 0 && tmenu.en[2] == 1 && tmenu.en[5] == 1, "with text, no selection and clipboard text: Paste and Select All are on, Cut off");
       fm_dlg_has_err = 0; fm_dlg_le.cursor = 3; fm_dlg_le.anchor = 3; tmenu_open_for(W); tmenu_do(CM_SELALL); tmenu_open_for(W); expect(tmenu.en[0] == 1 && tmenu.en[1] == 1, "after Select All the next menu has Cut and Copy on");
-      cm_close(&tmenu); open_rename(); mouse_x = fx + 100; mouse_y = fy + 10; tmenu_open_for(W); expect(tmenu.en[5] == 0 && tmenu.en[0] == 0, "an empty field: Select All (and Cut) dimmed"); cm_close(&tmenu);
+      cm_close(&tmenu); open_rename(); clear_field(); mouse_x = fx + 100; mouse_y = fy + 10; tmenu_open_for(W); expect(tmenu.en[5] == 0 && tmenu.en[0] == 0, "an empty field: Select All (and Cut) dimmed"); cm_close(&tmenu);
       cm_close(&tmenu); fm_dialog = 0; tmenu_open_for(W); expect(!tmenu.open, "with no dialog open there is no field menu");
       printf("== right-click menu: Properties fields, octal filter\n");
       sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(190);
@@ -340,6 +339,55 @@ int main(void) {
       mouse_x = fx + 60; mouse_y = fy + 10; cm_close(&tmenu); tmenu_open_for(W); paint("fld_menu"); draw_tmenu(); dump("fld_menu");
       { int it = cm_item_at(&tmenu, tmenu.x + 20, cm_row_y(&tmenu, 2) + 5); expect(it == 2 && tmenu.id[it] == CM_PASTE, "the pointer on the third row is on Paste"); }
       expect(pxl(tmenu.x + 1, tmenu.y + 1) != 0x1B2A3A, "the menu is really drawn over the dialog"); }
+
+    printf("== field polish (v46): Rename pre-fill, Esc, Tab, drag-select\n");
+    { int dx, dy, fx, fy, r0;
+      open_rename(); expect(is("hello.py") && fm_dlg_le.cursor == 8 && fm_dlg_le.anchor == 0, "Rename starts with hello.py selected");
+      typs("x"); expect(is("x"), "typing replaces the whole selected name");
+      open_rename(); K(KEND, 0, 0); typs("2"); expect(is("hello.py2") && !le_has_sel(&fm_dlg_le), "End deselects and lets the name be edited (hello.py2)");
+      open_rename(); K(KL, 0, 0); expect(!le_has_sel(&fm_dlg_le) && fm_dlg_le.cursor == 0, "Left on the selected name puts the cursor at its start");
+      open_rename(); r0 = n_rename; K('\n', 0, 0); expect(n_rename == r0 && fm_dialog == 0 && !fm_dlg_has_err, "Enter on the unchanged name just closes the dialog (no rename call)");
+      open_rename(); r0 = n_rename; { int dx2 = DX(), dy2 = DY(FM_NAME_DLG_H); dclick(dx2 + 160 - 34 + 10, dy2 + 76 + 5); } expect(n_rename == r0 && fm_dialog == 0, "so does the button");
+      open_rename(); fail_ops = 1; r0 = n_rename; K('\n', 0, 0); expect(n_rename == r0 && fm_dialog == 0, "even when a rename would be refused (nothing is asked of the disk)"); fail_ops = 0;
+      open_rename(); K(KEND, 0, 0); K(8, 0, 0); K(8, 0, 0); K('\n', 0, 0); expect(n_rename == r0 + 1 && !strcmp(last_rename_to, "/ycfs/hello."), "a changed name is renamed (hello.py -> hello.)");
+      open_rename(); { int ok = 1; fm_dlg_le.cursor = 8; (void)ok; paint("fld_rename_prefill"); dx = DX(); dy = DY(FM_NAME_DLG_H); fx = dx + 8; fy = dy + 48;
+        expect(pxl(fx + 4 + 2, fy + 2 + 15) == 0x1F4E8C && pxl(fx + 4 + 7 * 8 + 2, fy + 2 + 15) == 0x1F4E8C && pxl(fx + 4 + 8 * 8 + 2, fy + 2 + 15) == 0x0D1117, "the pre-filled name is drawn selected (8 cells)"); }
+      printf("== Esc\n");
+      open_rename(); fm_dlg_has_err = 1; expect(K(27, 0, 0) == 1 && fm_dialog == 0 && !fm_dlg_has_err, "Esc closes Rename (and forgets an error)");
+      fm_do_action(FMX_NEWFOLDER); r0 = n_mkdir; typs("abc"); expect(fm_dialog == 3, "(New Folder is open)"); K(27, 0, 0); expect(fm_dialog == 0 && n_mkdir == r0, "Esc closes New Folder without creating anything");
+      sel_name("hello.py"); fm_do_action(FMX_PROPS); r0 = n_chmod; K(27, 0, 0); expect(fm_dialog == 0 && n_chmod == r0, "Esc closes Properties without applying");
+      open_rename(); K(27, 0, 1); expect(fm_dialog == 2, "Ctrl+Esc is not Esc");
+      fm_dialog = 0; sel_name("hello.py"); fm_do_action(FMX_DELETE); expect(fm_dialog == 1 && K(27, 0, 0) == 0 && fm_dialog == 1, "the Delete confirmation is not touched by the field keys"); fm_dialog = 0;
+      printf("== Tab\n");
+      sel_name("hello.py"); fm_do_action(FMX_PROPS); K('a', 0, 1); typs("7"); expect(fm_prop_field == 0, "Properties: the permissions box has the focus");
+      expect(K(9, 0, 0) == 1 && fm_prop_field == 1, "Tab moves to the owner box");
+      expect(fm_prop_le.len == 0 && fm_prop_le.anchor == 0 && fm_prop_le.cursor == 0 && !le_has_sel(&fm_dlg_le) && is("7"), "(the owner box is empty here: nothing to select) and the box left behind is not selected");
+      typs("root"); K(9, 0, 0); expect(fm_prop_field == 0 && le_has_sel(&fm_dlg_le) && fm_dlg_le.cursor == fm_dlg_len && is("7"), "Tab again goes back to permissions with its text selected");
+      K(9, 1, 0); expect(fm_prop_field == 1 && !strcmp(fm_prop_owner_buf, "root") && le_has_sel(&fm_prop_le), "Shift+Tab switches too (the owner text, \"root\", is selected)");
+      typs("a"); expect(!strcmp(fm_prop_owner_buf, "a") && is("7"), "typing after Tab replaces the selected text of that box only");
+      K(9, 0, 1); expect(fm_prop_field == 1, "Ctrl+Tab is not Tab");
+      fm_dialog = 0; open_rename(); typs("abc"); expect(K(9, 0, 0) == 1 && is("abc") && fm_dialog == 2, "Tab in Rename does nothing (and types nothing)");
+      fm_dialog = 0;
+      printf("== drag-select\n");
+      open_rename(); clear_field(); typs("hello world"); dx = DX(); dy = DY(FM_NAME_DLG_H); fx = dx + 8; fy = dy + 48;
+      mouse_btn = 1; dclick(fx + 4 + 2 * 8, fy + 10); expect(fm_dlg_le.cursor == 2 && fm_dlg_le.anchor == 2 && g_fld_drag.wi == W && g_fld_drag.which == 1, "pressing in the field places the cursor and starts a drag");
+      mouse_x = fx + 4 + 6 * 8; fld_drag_frame(); expect(fm_dlg_le.anchor == 2 && fm_dlg_le.cursor == 6 && le_has_sel(&fm_dlg_le), "moving right with the button down selects 2..6");
+      mouse_x = fx + 4 + 0 * 8; fld_drag_frame(); expect(fm_dlg_le.anchor == 2 && fm_dlg_le.cursor == 0, "dragging back past the start selects 0..2 (the anchor stays)");
+      mouse_x = fx + 400; fld_drag_frame(); expect(fm_dlg_le.cursor == 11 && fm_dlg_le.anchor == 2, "dragging beyond the box selects to the end");
+      mouse_y = fy + 200; mouse_x = fx + 4 + 4 * 8; fld_drag_frame(); expect(fm_dlg_le.cursor == 4, "the pointer may leave the box vertically; only its x counts");
+      mouse_btn = 0; fld_drag_frame(); expect(g_fld_drag.wi == -1, "releasing the button ends the drag");
+      { int c0 = fm_dlg_le.cursor; mouse_x = fx + 4 + 9 * 8; fld_drag_frame(); expect(fm_dlg_le.cursor == c0, "afterwards moving the pointer changes nothing"); }
+      K('c', 0, 1); expect(fake_clip_len == 2 && !memcmp(fake_clip, "ll", 2), "the dragged selection (\"ll\") can be copied");
+      mouse_btn = 1; dclick(fx + 4 + 3 * 8, fy + 10); fm_dialog = 0; mouse_x = fx + 4 + 8 * 8; fld_drag_frame(); expect(g_fld_drag.wi == -1, "closing the dialog during a drag cancels it"); mouse_btn = 0;
+      sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(190); mouse_btn = 1;
+      dclick(dx + 8 + 4 + 8, dy + 46 + 10); K('a', 0, 1); K(8, 0, 0); typs("administrator"); mouse_y = dy + 46 + 10; dclick(dx + 8 + 4 + 8, dy + 46 + 10);
+      mouse_x = dx + 8 + 4 + 5 * 8; fld_drag_frame(); expect(g_fld_drag.which == 2 && fm_prop_le.anchor == 1 && fm_prop_le.cursor == 5 && fm_prop_field == 1, "dragging in the owner box selects in the owner field");
+      mouse_x = dx + 8 + 20; mouse_y = dy + 88 + 10; fld_drag_frame(); expect(fm_prop_le.cursor == 2 && fm_dlg_le.anchor == fm_dlg_le.cursor, "moving over the permissions box does not select there (the owner drag follows x only)");
+      { int oc = fm_prop_le.cursor, oa = fm_prop_le.anchor; mouse_y = dy + 88 + 10; dclick(dx + 8 + 4 + 1 * 8, dy + 88 + 10); mouse_x = dx + 8 + 4 + 3 * 8; fld_drag_frame();
+      expect(g_fld_drag.which == 1 && fm_prop_field == 0 && fm_dlg_le.anchor == 1 && fm_dlg_le.cursor == 3 && fm_prop_le.cursor == oc && fm_prop_le.anchor == oa, "dragging in the permissions box selects 1..3 there and not in the owner box"); }
+      dclick(dx + 8 + 4 + 8, dy + 46 + 10); mouse_x = dx + 8 + 4 + 2 * 8;
+      fm_dialog = 2; fld_drag_frame(); expect(g_fld_drag.wi == -1, "an owner-box drag ends if the dialog is no longer Properties");
+      mouse_btn = 0; fm_dialog = 0; }
 
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

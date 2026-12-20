@@ -38,9 +38,19 @@ Rename, New Folder and Properties (owner, permissions) used to append and backsp
 * The menu closes when its dialog does (`tmenu_validate`). A right-click that is not on a field behaves as before.
 * Code: `fm_dlg_field_at` (which box is under the pointer), `fm_dlg_le_of`, the `CMK_FIELD` branches of `tmenu_open_for` /
   `tmenu_do` / `tmenu_validate`, and the `WIN_FILES` branches of `cbp_open_panel` / `cbp_pick`. The main loop tries
-  `tmenu_open_for` just before `fm_rclick` (one wiring check). Tests: `ctxmenu_test.c` (67), `fld_ui_test.c` (117).
+  `tmenu_open_for` just before `fm_rclick` (one wiring check). Tests: `ctxmenu_test.c` (67), `fld_ui_test.c` (152 with v46).
+
+## Polish (v46)
+* **Rename** opens with the current name filled in and all selected: typing replaces it, End / arrows let you edit it.
+  Enter or the button on an unchanged name just closes the dialog (no rename is asked of the disk).
+* **Esc** closes Rename, New Folder or Properties without doing anything (the Delete confirmation is unchanged; Ctrl+Esc is not Esc).
+* **Tab / Shift+Tab** in Properties switches between the owner and permissions boxes and selects the text of the box it lands on.
+  In Rename / New Folder Tab does nothing.
+* **Mouse drag** in a field selects text: press places the cursor (and the anchor), the selection follows the pointer in x
+  while the button is down (the pointer may leave the box vertically; beyond the end it selects to the end). The drag ends with
+  the button, or when the dialog closes / is no longer Properties. Code: `fld_press` (starts it), `fld_drag_frame` (once per frame,
+  in the main loop right after the menu hover update).
 
 ## Not done
-Shift-click / drag selection, Tab between the
-two Properties fields, Esc to cancel a dialog, pre-filling Rename with the current name, the lock-screen / account / youdo password boxes
-(still append-only `text_input_key`).
+Shift+click (the desktop learns about Shift only from key events, not at a click: it needs a modifier-state source from the kernel),
+double-click to select a word, the lock-screen / account / youdo password boxes (still append-only `text_input_key`).

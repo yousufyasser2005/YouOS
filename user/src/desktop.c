@@ -5929,7 +5929,7 @@ static void fm_do_action(int id){
         if(rc!=0){int ei=0;while(ft_err[ei]&&ei<47){fm_paste_err[ei]=ft_err[ei];ei++;}fm_paste_err[ei]=0;}
         return;
     }
-    if(id==FMX_RENAME&&sel>=0){le_init(&fm_dlg_le,fm_dlg_buf,FM_NAME_CAP,0);fm_dialog=2;fm_dlg_has_err=0;return;}
+    if(id==FMX_RENAME&&sel>=0){le_init(&fm_dlg_le,fm_dlg_buf,FM_NAME_CAP,0);le_set(&fm_dlg_le,fm_entries[sel].name);le_select_all(&fm_dlg_le);fm_dialog=2;fm_dlg_has_err=0;return;}   /* the current name, selected: typing replaces it */
     if(id==FMX_DELETE&&sel>=0){fm_dialog=1;return;}
     if(id==FMX_PROPS&&sel>=0){
         char ppath[220];
@@ -6387,12 +6387,26 @@ static void fm_search_clear(void){le_init(&FV.le,FV.sbuf,(int)sizeof FV.sbuf,0);
 
 /* ---- the Rename / New Folder / Properties text fields: mouse, keyboard, commit ---- */
 static void fld_click(int x,int w,LineEdit*e){le_click(e,le_col_at(e,mouse_x-(x+4),(w-8)/8),0);}      /* x,w = the box drawn by fld_draw */
+/* a press in a field (which: 1 = fm_dlg_le, 2 = fm_prop_le) places the cursor and starts a drag: while the button stays down the selection follows the pointer */
+static struct{int wi,which,x,w;}g_fld_drag={-1,0,0,0};
+static void fld_press(int x,int w,int which){fld_click(x,w,fm_dlg_le_of(fm_current,which));g_fld_drag.wi=fm_current;g_fld_drag.which=which;g_fld_drag.x=x;g_fld_drag.w=w;}
+/* once per frame: extend the selection of the field being dragged; the drag ends with the button or with the dialog */
+static void fld_drag_frame(void){
+    int wi=g_fld_drag.wi;if(wi<0)return;
+    fm_current=wi;
+    int ok=(mouse_btn&1)&&wi<win_count&&wi<MAX_WINDOWS&&wins[wi].id==WIN_FILES&&wins[wi].visible&&!wins[wi].minimized&&fm_dialog>=2&&fm_dialog<=4&&(g_fld_drag.which!=2||fm_dialog==4);
+    if(!ok){g_fld_drag.wi=-1;return;}
+    LineEdit*e=fm_dlg_le_of(wi,g_fld_drag.which);
+    le_click(e,le_col_at(e,mouse_x-(g_fld_drag.x+4),(g_fld_drag.w-8)/8),1);
+}
 static void fm_dlg_set_err(const char*m){int i=0;while(m[i]&&i<47){fm_dlg_err[i]=m[i];i++;}fm_dlg_err[i]=0;fm_dlg_has_err=1;}
 /* Enter or the button of Rename (2) / New Folder (3): an empty name does nothing; a refusal keeps the dialog open with the reason. */
 static void fm_dlg_commit(void){
     if(fm_dlg_len<=0)return;
     if(fm_dialog==2&&fm_selected>=0){
         char op[220],np[220];
+        {const char*a=fm_dlg_buf,*b=fm_entries[fm_selected].name;int i=0;while(a[i]&&a[i]==b[i])i++;
+         if(!a[i]&&!b[i]){fm_dialog=0;fm_dlg_has_err=0;return;}}                    /* the name did not change: nothing to rename */
         fm_entry_full(fm_selected,op,sizeof(op));fm_entry_sibling(fm_selected,fm_dlg_buf,np,sizeof(np));
         if(sys_rename(op,np)<0)fm_dlg_set_err("Name exists or invalid");
         else{fm_dialog=0;fm_dlg_has_err=0;fm_load();}
@@ -6407,6 +6421,11 @@ static void fm_dlg_commit(void){
 static int fm_dlg_key(int wi,int ch,int shift,int ctrl){
     fm_current=wi;
     if(fm_dialog<2||fm_dialog>4)return 0;
+    if(!ctrl&&ch==27){fm_dialog=0;fm_dlg_has_err=0;return 1;}                       /* Esc cancels the dialog */
+    if(!ctrl&&ch==9){                                                                /* Tab (Shift+Tab too) switches between the two Properties fields */
+        if(fm_dialog==4){fm_prop_field=(fm_prop_field==0);le_select_all(fm_prop_field==0?&fm_dlg_le:&fm_prop_le);}
+        return 1;
+    }
     if(fm_dialog==4){
         int perm=(fm_prop_field==0);
         if(le_key_f(perm?&fm_dlg_le:&fm_prop_le,ch,shift,ctrl,perm?fld_octal:0)){fm_dlg_has_err=0;return 1;}
@@ -6458,8 +6477,8 @@ static void fm_click(int hit){
                         int pfx2=ddx+8,pfy=ddy+88,pfw=60,pfh=20;
                         int abx=ddx+dw/2-64,aby=ddy+dh-32,abw=60,abh=22;
                         int cbx=ddx+dw/2+4,cby=ddy+dh-32,cbw=60,cbh=22;
-                        if(in_box(mouse_x,mouse_y,ofx,ofy,ofw,ofh)){fm_prop_field=1;fld_click(ofx,ofw,&fm_prop_le);}
-                        else if(in_box(mouse_x,mouse_y,pfx2,pfy,pfw,pfh)){fm_prop_field=0;fld_click(pfx2,pfw,&fm_dlg_le);}
+                        if(in_box(mouse_x,mouse_y,ofx,ofy,ofw,ofh)){fm_prop_field=1;fld_press(ofx,ofw,2);}
+                        else if(in_box(mouse_x,mouse_y,pfx2,pfy,pfw,pfh)){fm_prop_field=0;fld_press(pfx2,pfw,1);}
                         else if(in_box(mouse_x,mouse_y,abx,aby,abw,abh)){
                             if(fm_selected>=0&&fm_dlg_len==3&&
                                fm_dlg_buf[0]>='0'&&fm_dlg_buf[0]<='7'&&
@@ -6500,7 +6519,7 @@ static void fm_click(int hit){
                         int dw=320,dh=FM_NAME_DLG_H;
                         int ddx=w->x+(cw2-dw)/2;
                         int ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
-                        if(in_box(mouse_x,mouse_y,ddx+8,ddy+48,dw-16,20))fld_click(ddx+8,dw-16,&fm_dlg_le);
+                        if(in_box(mouse_x,mouse_y,ddx+8,ddy+48,dw-16,20))fld_press(ddx+8,dw-16,1);
                         else if(in_box(mouse_x,mouse_y,ddx+dw/2-34,ddy+76,64,20))fm_dlg_commit();
                         else if(!in_box(mouse_x,mouse_y,ddx,ddy,dw,dh)){fm_dialog=0;fm_dlg_has_err=0;}
                         return;
@@ -7287,6 +7306,7 @@ int main(void){
         fm_index_frame();
         fm_frame_input();
         tmenu.hov=tmenu.open?cm_item_at(&tmenu,mouse_x,mouse_y):-1;
+        fld_drag_frame();                                   /* a selection being dragged in a dialog field follows the pointer */
         rctx_hov=-1;
         if(rctx_open){
             const char**hi;int hn;get_rctx(&hi,&hn);

@@ -634,9 +634,10 @@ check "the time zone is saved to and loaded from yos.conf (tz_offset_min)" "grep
 
 check "main loop: dialog keys go to fm_dlg_key, once with and once without Ctrl" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,(int)ch,key_shift,1)' | grep -c . | grep -qx 1 && grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,(int)ch,key_shift,0)' | grep -c . | grep -qx 1"
 check "the hand-made dialog text editing (append / backspace on dlg_buf and the owner buffer) is gone" "! grep -q 'fm_dlg_buf\\[fm_dlg_len++\\]\\|fm_prop_owner_buf\\[fm_prop_owner_len++\\]\\|fm_dlg_buf\\[--fm_dlg_len\\]' \"$DSK\""
-check "the four dialog fields are drawn by fld_draw (Rename, New Folder, owner, permissions) and clicked through fld_click (name box, owner, permissions)" "grep -v '^ *//' \"$DSK\" | grep -o 'fld_draw(' | grep -c . | grep -qx 5 && grep -v '^ *//' \"$DSK\" | grep -o 'fld_click(' | grep -c . | grep -qx 4"
+check "the four dialog fields are drawn by fld_draw (Rename, New Folder, owner, permissions) and pressed through fld_press (name box, owner, permissions; fld_press calls fld_click once)" "grep -v '^ *//' \"$DSK\" | grep -o 'fld_draw(' | grep -c . | grep -qx 5 && grep -v '^ *//' \"$DSK\" | grep -o 'fld_press(' | grep -c . | grep -qx 4 && grep -v '^ *//' \"$DSK\" | grep -o 'fld_click(' | grep -c . | grep -qx 2"
 check "Enter and the dialog button share one commit (fm_dlg_commit: called once from the key and once from the click)" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_commit();' | grep -c . | grep -qx 2"
 check "main loop: a right-click on a File Manager window tries the dialog-field menu (tmenu_open_for) on the very line before the File Manager's own menu (fm_rclick)" "grep -v '^ *//' \"$DSK\" | awk '/tmenu_open_for[(]fmi[)]/{a=NR} /fm_rclick[(]fmi[)];/{b=NR} END{exit !(a&&b&&b==a+1)}'"
+check "main loop: fld_drag_frame() runs once per frame, right after the menu hover is updated" "grep -v '^ *//' \"$DSK\" | awk '/tmenu[.]hov=tmenu[.]open/{a=NR} /fld_drag_frame[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
 exit $fails
