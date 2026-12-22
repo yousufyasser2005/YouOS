@@ -153,7 +153,7 @@ check "kernel: every change goes through write_inode, which moves the change cou
 check "kernel: a new file gets created AND modified time, a write and a truncate set the modified time" "grep -q 'ni.ctime = fs_now();' kernel/fs/ycfs.c && grep -q 'ni.mtime = ni.ctime;' kernel/fs/ycfs.c && [ \$(grep -c 'inode.mtime = now' kernel/fs/ycfs.c) -eq 2 ]"
 check "kernel: the extended listing entry is exactly 64 bytes and the inode stays 128" "grep -q 'sizeof(FsEnt) == 64' include/kernel/fsent.h && grep -q 'sizeof(ycfs_inode_t) == 128' include/kernel/ycfs.h"
 check "tools/ycfs.py carries the created time in the inode (offset 94, after dindirect)" "grep -q 'INODE_FMT = \"<IQII12IIQIIHIQ\"' tools/ycfs.py && python3 -c \"import struct;assert struct.calcsize('<IQII12IIQIIHIQ')==102\""
-check "desktop: the file list formats sizes with the tested formatter (20 MB no longer shows as a few KB)" "grep -aq 'fmz_entry_size(e->size,e->is_dir,sz)' $D && ! grep -aq 'static void fmt_size' $D"
+check "desktop: the file list formats sizes with the tested formatter (20 MB no longer shows as a few KB)" "grep -aq 'fmz_entry_size(e->size,0,sz)' $D && grep -aq 'fm_fsz_column(full,sz' $D && ! grep -aq 'static void fmt_size' $D"
 check "desktop: a click in a File Manager window goes to fm_click" "grep -aq 'if(w->id==WIN_FILES&&!w->minimized){fm_click(hit);goto click_done;}' $D"
 check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manager" "grep -aq 'fm_rclick(fmi);' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,1)' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,0)' $D && grep -aq 'fm_wheel(top,(int)wdelta)' $D"
 check "desktop: every frame drives the library index and the pointer / drag state" "grep -aq 'fm_index_frame();' $D && grep -aq 'fm_frame_input();' $D"
@@ -639,6 +639,12 @@ echo "== folder sizes in the real desktop.c: side panel rows, Properties lines, 
 cp "$ROOT/tests/host/fsize_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/fszt" "$DW/fsize_ui_test.c" -lm && timeout 120 "$DW/fszt" > "$DW/fszt.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "folder sizes in the desktop: Size row for folders (Calculating..., N items so far, totals, lower bound, unavailable), Properties Size lines for files and folders, 2 listing calls per frame, restart / expiry rules, pixels ($(grep -c '^  ok' "$DW/fszt.out") checks)" || { grep -E "FAIL" "$DW/fszt.out" | head; bad "folder sizes in the desktop"; }
+echo "== thumbnails and the folder-size cache (thumbs.h, dircache.h), then both in the real desktop.c"
+gcc -g -w -fsanitize=address,undefined -I "$ROOT" -I "$ROOT/include" -o "$W/thumbs_test" "$ROOT/tests/host/thumbs_test.c" && "$W/thumbs_test" > "$W/thumbs.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "thumbnail cache and folder-size cache: picking, staleness, scaling, eviction ($(grep -c '^  ok' "$W/thumbs.out") checks)" || { grep FAIL "$W/thumbs.out" | head; bad "thumbs test"; }
+cp "$ROOT/tests/host/thumbs_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/tht" "$DW/thumbs_ui_test.c" -lm && timeout 120 "$DW/tht" > "$DW/tht.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "Size column and grid thumbnails in the real desktop.c ($(grep -c '^  ok' "$DW/tht.out") checks)" || { grep FAIL "$DW/tht.out" | head; bad "thumbnails UI test"; }
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
@@ -672,6 +678,7 @@ check "the four dialog fields are drawn by fld_draw (Rename, New Folder, owner, 
 check "Enter and the dialog button share one commit (fm_dlg_commit: called once from the key and once from the click)" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_commit();' | grep -c . | grep -qx 2"
 check "main loop: a right-click on a File Manager window tries the dialog-field menu (tmenu_open_for) on the very line before the File Manager's own menu (fm_rclick)" "grep -v '^ *//' \"$DSK\" | awk '/tmenu_open_for[(]fmi[)]/{a=NR} /fm_rclick[(]fmi[)];/{b=NR} END{exit !(a&&b&&b==a+1)}'"
 check "main loop: fld_drag_frame() runs once per frame, right after the menu hover is updated" "grep -v '^ *//' \"$DSK\" | awk '/tmenu[.]hov=tmenu[.]open/{a=NR} /fld_drag_frame[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
+check "main loop: fm_thumb_update() runs once per frame, right after fm_fsz_update()" "grep -v '^ *//' \"$DSK\" | awk '/fm_fsz_update[(][)];/{a=NR} /fm_thumb_update[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 check "main loop: fm_fsz_update() runs once per frame, right after fld_drag_frame()" "grep -v '^ *//' \"$DSK\" | awk '/fld_drag_frame[(][)];/{a=NR} /fm_fsz_update[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 check "the Properties dialog height comes from FM_PROP_DLG_H everywhere (draw, click, field lookup): no hard-coded 190 or 200 left" "[ \$(grep -v '^ *//' \"$DSK\" | grep -o 'FM_PROP_DLG_H' | grep -c .) -eq 4 ] && ! grep -v '^ *//' \"$DSK\" | grep -q 'dh=190\|(d==4)?190:'"
 echo

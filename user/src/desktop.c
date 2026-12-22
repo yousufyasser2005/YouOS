@@ -1584,7 +1584,9 @@ static long long np_clip_text(char*buf,int max){          /* the system clipboar
 #include "setview.h"            /* Settings window: layout, search, hit-testing, scrolling, keys (host-tested) */
 #include "chooser.h"            /* the File Manager as a picture chooser: footer, filter, keys (host-tested) */
 #include "fmview.h"             /* the File Manager window as pure geometry and logic (host-tested) */
-#include "foldersize.h"         /* the size of a folder, measured in the background (host-tested) */
+#include "foldersize.h"
+#include "dircache.h"
+#include "thumbs.h"         /* the size of a folder, measured in the background (host-tested) */
 /* The text fields of the File Manager dialogs (Rename, New Folder, Properties) are LineEdits over buffers in FMState.
  * They are bound with le_init when a dialog opens, so a recycled window slot never keeps a stale pointer. */
 static LineEdit fm_dlg_les[MAX_WINDOWS],fm_prop_les[MAX_WINDOWS];
@@ -6080,27 +6082,71 @@ static FolderSize g_fsz;                         /* the walk in progress, or the
 static char g_fsz_want[FSZ_PATH];                /* the folder the screen asked for most recently */
 static unsigned long long g_fsz_want_tick;       /* ... and when */
 #define FSZ_WANT_TTL 30                          /* a request older than this many ticks is forgotten (the panel closed): a walk in progress is dropped */
-/* Called while DRAWING something that shows a folder's size: remembers the request (fm_fsz_update starts the walk before the
- * next frame) and fills in the two text lines: the size itself and "N files, M folders" / progress. */
-static void fm_fsz_show(const char*path,char*val,int vcap,char*det,int dcap){
-    int n=0;
-    while(path[n]&&n<FSZ_PATH-1){g_fsz_want[n]=path[n];n++;}
-    g_fsz_want[n]=0;g_fsz_want_tick=sys_ticks();
-    det[0]=0;(void)dcap;
-    if(!fsz_matches(&g_fsz,path)){val[0]='.';val[1]='.';val[2]='.';val[3]=0;return;}      /* not measured (yet): the first frame, or another window has the walk */
-    if(g_fsz.state==FSZ_RUN){const char*t="Calculating...";int k=0;while(t[k]&&k+1<vcap){val[k]=t[k];k++;}val[k]=0;}
-    else if(g_fsz.state==FSZ_ERROR){const char*t="unavailable";int k=0;while(t[k]&&k+1<vcap){val[k]=t[k];k++;}val[k]=0;}
-    else{char t[24];fmz_size(g_fsz.bytes,t);int k=0;if(g_fsz.truncated&&k+1<vcap)val[k++]='>';for(int q=0;t[q]&&k+1<vcap;q++)val[k++]=t[q];val[k]=0;}
-    fsz_detail(&g_fsz,det,dcap);
+/* Every size on screen comes from one cache (dircache.h) that the one walker fills. */
+static DirCache g_dc;
+static void fm_fsz_value(const DcEnt*d,char*val,int vcap){
+    char t[24];const char*s=t;int k=0;
+    if(d->state==FSZ_ERROR)s="unavailable";
+    else{fmz_size(d->bytes,t);if(d->truncated&&k+1<vcap)val[k++]='>';}
+    for(int q=0;s[q]&&k+1<vcap;q++)val[k++]=s[q];
+    val[k]=0;
 }
-/* Once per frame: start / restart / advance / drop the walk (a few listing calls per frame, so the desktop never stalls). */
+/* Called while DRAWING the side panel or Properties: remembers the request (it goes first) and fills in the two text
+ * lines: the size itself and "N files, M folders" / progress. */
+static void fm_fsz_show(const char*path,char*val,int vcap,char*det,int dcap){
+    u64 now=sys_ticks();
+    if(fsz_copy(g_fsz_want,path,FSZ_PATH)!=0)g_fsz_want[0]=0;
+    g_fsz_want_tick=now;
+    det[0]=0;
+    DcEnt*d=dc_request(&g_dc,path,now);
+    if(d&&d->state){
+        static FolderSize v;                      /* only its counts are used, for the wording */
+        v.state=d->state;v.truncated=d->truncated;v.files=d->files;v.dirs=d->dirs;
+        fm_fsz_value(d,val,vcap);fsz_detail(&v,det,dcap);
+    }else if(fsz_matches(&g_fsz,path)&&g_fsz.state==FSZ_RUN){
+        const char*t="Calculating...";int k=0;while(t[k]&&k+1<vcap){val[k]=t[k];k++;}val[k]=0;
+        fsz_detail(&g_fsz,det,dcap);
+    }else{val[0]='.';val[1]='.';val[2]='.';val[3]=0;}
+}
+/* The Size column of a folder row. */
+static void fm_fsz_column(const char*path,char*val,int vcap){
+    DcEnt*d=dc_request(&g_dc,path,sys_ticks());
+    if(d&&d->state==FSZ_DONE)fm_fsz_value(d,val,vcap);
+    else{const char*t=(d&&d->state==FSZ_ERROR)?"-":"...";int k=0;while(t[k]&&k+1<vcap){val[k]=t[k];k++;}val[k]=0;}
+}
+/* Once per frame: start / advance / drop walks (2 listing calls per frame, so the desktop never stalls). */
 static void fm_fsz_update(void){
-    unsigned long long now=sys_ticks();
-    int wanted=g_fsz_want[0]&&now>=g_fsz_want_tick&&now-g_fsz_want_tick<=FSZ_WANT_TTL;
-    if(!wanted){if(g_fsz.state==FSZ_RUN)fsz_cancel(&g_fsz);return;}
-    unsigned long long seq=sys_fsseq();
-    if(fsz_wants_restart(&g_fsz,g_fsz_want,seq,now))fsz_start(&g_fsz,g_fsz_want,seq,now);
-    if(g_fsz.state==FSZ_RUN)fsz_run(&g_fsz,2,now);
+    u64 now=sys_ticks(),seq=sys_fsseq();
+    DcEnt*p=g_fsz_want[0]?dc_find(&g_dc,g_fsz_want):0;
+    int urgent=p&&dc_wanted(p,now,FSZ_WANT_TTL)&&dc_needs(p,seq,now);
+    if(g_fsz.state==FSZ_RUN){
+        DcEnt*r=dc_find(&g_dc,g_fsz.root);
+        if(!r||!dc_wanted(r,now,FSZ_WANT_TTL)||(urgent&&r!=p))fsz_cancel(&g_fsz);
+    }
+    int budget=2;
+    for(int k=0;k<8&&budget>0;k++){
+        if(g_fsz.state!=FSZ_RUN){
+            DcEnt*n=(p&&dc_wanted(p,now,FSZ_WANT_TTL)&&dc_needs(p,seq,now))?p:dc_pick(&g_dc,seq,now,FSZ_WANT_TTL);
+            if(!n)break;
+            fsz_start(&g_fsz,n->path,seq,now);
+        }
+        unsigned long c0=g_fsz.calls;
+        fsz_run(&g_fsz,(unsigned long)budget,now);
+        budget-=(int)(g_fsz.calls-c0);
+        if(g_fsz.state==FSZ_RUN)break;
+        dc_store(&g_dc,&g_fsz);
+    }
+}
+/* ---- thumbnails of the grid view (thumbs.h): at most one picture is decoded per frame ---- */
+static ThumbCache g_th;
+#define TH_WANT_TTL 30
+static void fm_thumb_update(void){
+    if(mouse_btn&1)return;                        /* never stall a drag */
+    ThEnt*d=th_pick(&g_th,sys_ticks(),TH_WANT_TTL);
+    if(!d)return;
+    int w,h;                                      /* wall_load decodes into buf[], which the next draw repaints */
+    if(d->size>WALL_MAX_FILE||wall_load(d->path,&w,&h)){d->state=TH_FAILED;return;}
+    th_store(d,buf,w,h);
 }
 /* ---- the sidebar's heading text, the details panel's rows ---- */
 static void fm_detail_row(int x,int y,int w,const char*label,const char*value,u32 bg){
@@ -6282,7 +6328,10 @@ static void draw_files_content(int wi){
             for(int c=0;c<ncol;c++){
                 int cx=bx+cols[c].x;
                 if(cols[c].id==FMC_NAME)fm_text_fit(cx+32,ry+5,e->name,cols[c].w-36,tfg,rbg);
-                else if(cols[c].id==FMC_SIZE){char sz[24];fmz_entry_size(e->size,e->is_dir,sz);fm_text_right(cx+cols[c].w-8,ry+5,sz,DIM,rbg);}
+                else if(cols[c].id==FMC_SIZE){char sz[28];
+                    if(e->is_dir){char full[220];int cf=fm_current;fm_current=wi;fm_entry_full(i,full,(int)sizeof full);fm_current=cf;fm_fsz_column(full,sz,(int)sizeof sz);}
+                    else fmz_entry_size(e->size,0,sz);
+                    fm_text_right(cx+cols[c].w-8,ry+5,sz,DIM,rbg);}
                 else if(cols[c].id==FMC_CREATED){char d[24];fmz_date(tz_file_time(fmz_created_or_modified(e->ctime,e->mtime)),d);text(cx+4,ry+5,d,DIM,rbg);}
                 else if(cols[c].id==FMC_MODIFIED){char d[24];fmz_date(tz_file_time(e->mtime),d);text(cx+4,ry+5,d,DIM,rbg);}
                 else if(cols[c].id==FMC_LOCATION){
@@ -6300,7 +6349,15 @@ static void draw_files_content(int wi){
             if(isel){fm_tint(cx+3,cy+3,r.w-6,r.h-6,cfg_accent,46);outline(cx+3,cy+3,r.w-6,r.h-6,cfg_accent);rbg=0x16273B;}
             else if(ihov){rect(cx+3,cy+3,r.w-6,r.h-6,0x161B22);rbg=0x161B22;}
             const FsEnt*e=&fml_states[wi].entries[i];
-            fm_icon(fmv_icon_kind(e->name,e->is_dir),cx+(r.w-48)/2,cy+12,48);
+            ThEnt*th=0;
+            if(!e->is_dir&&ch_is_image_name(e->name)){
+                char full[220];int cf=fm_current;fm_current=wi;fm_entry_full(i,full,(int)sizeof full);fm_current=cf;
+                th=th_request(&g_th,full,e->size,e->mtime,sys_ticks());
+            }
+            if(th&&th->state==TH_READY){
+                int tx=cx+(r.w-th->w)/2,ty=cy+6+(TH_H-th->h)/2;
+                for(int yy=0;yy<th->h;yy++)for(int xx=0;xx<th->w;xx++)px(tx+xx,ty+yy,th->pix[yy*TH_W+xx]);
+            }else fm_icon(fmv_icon_kind(e->name,e->is_dir),cx+(r.w-48)/2,cy+12,48);
             u32 tfg=(fm_has_clip&&fm_clip_cut&&isel)?DIM:(e->is_dir?0xF2C14B:TEXT);
             int nl=slen(e->name),per=(r.w-12)/8;char l1[16],l2[16];
             int k=0;for(;k<per&&k<nl&&k<14;k++)l1[k]=e->name[k];l1[k]=0;
@@ -7350,7 +7407,8 @@ int main(void){
         fm_frame_input();
         tmenu.hov=tmenu.open?cm_item_at(&tmenu,mouse_x,mouse_y):-1;
         fld_drag_frame();                                   /* a selection being dragged in a dialog field follows the pointer */
-        fm_fsz_update();                                    /* the folder-size walk for the side panel / Properties: a few listing calls */
+        fm_fsz_update();                                    /* folder sizes: a few listing calls */
+        fm_thumb_update();                                  /* one thumbnail at most */
         rctx_hov=-1;
         if(rctx_open){
             const char**hi;int hn;get_rctx(&hi,&hn);

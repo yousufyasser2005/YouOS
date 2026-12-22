@@ -142,6 +142,7 @@ static int DX(void) { return wins[W].x + (wins[W].w - 320) / 2; }
 static int DY(int dh) { return wins[W].y + TITLEBAR_H + (wins[W].h - TITLEBAR_H - dh) / 2; }
 /* the real main loop, one frame: the update step first, then drawing (which renews the request) */
 static void frame(void) { tick(1); fm_fsz_update(); paint(0); }
+static void forget(void) { memset(&g_dc, 0, sizeof g_dc); fsz_cancel(&g_fsz); }
 static void frames(int n) { for (int k = 0; k < n; k++) frame(); }
 /* what the fake disk holds under `path`, found by a different method than the walk: a prefix sum over the rows */
 static void oracle(const char* path, unsigned long long* bytes, unsigned long* files, unsigned long* dirs) {
@@ -179,7 +180,7 @@ int main(void) {
     for (int i = 0; i < 500; i++) { char n[32]; snprintf(n, sizeof n, "f%03d", i); add("/ycfs/many", n, 0, 1000ULL + (unsigned)i * 3, D(5, 8), D(5, 8)); }   /* 16 listing pages */
     add("/ycfs/many", "zsub", 1, 0, D(5, 8), D(5, 8)); add("/ycfs/many/zsub", "inside", 0, 4096, D(5, 8), D(5, 8));
     open_files(); W = focused; fm_current = W; g_now_ticks = 1000; wins[W].x = 60; wins[W].y = 40;
-    fm_load(); cursor_blink = 60; fmv_states[W].details = 1;                   /* the details panel on (the user's "i" button) */
+    fm_load(); cursor_blink = 60; fmv_states[W].details = 1; fmv_states[W].view = FMV_GRID;   /* grid: only the panel asks (the Size column: thumbs_ui_test.c) */                   /* the details panel on (the user's "i" button) */
     FmLayout L0 = lay(); expect(L0.det_on, "the details panel is on in a normal-size window");
     unsigned long long ob; unsigned long of, od; char exp[40], det[80];
 
@@ -206,29 +207,31 @@ int main(void) {
     expect(g_fsz.state == FSZ_DONE && g_fsz.bytes == ob && g_fsz.files == of && g_fsz.dirs == od, "the final totals equal the oracle's (incl. the file inside the subfolder)");
     expect(find_text(exp, TEXT) >= 1 && find_text(det, DIM) >= 1 && find_text("Calculating...", TEXT) == 0, "the panel shows the final numbers, no more \"Calculating...\"");
     printf("== switching the selection restarts the walk; closing the panel drops it\n");
-    sel_name("many"); g_fsz.state = FSZ_IDLE; g_fsz.root[0] = 0; frames(2);
+    sel_name("many"); forget(); frames(2);
     expect(g_fsz.state == FSZ_RUN, "(started again)");
     sel_name("test"); frames(2); oracle("/ycfs/test", &ob, &of, &od);
-    expect(fsz_matches(&g_fsz, "/ycfs/test") && g_fsz.state == FSZ_DONE && g_fsz.bytes == ob, "selecting another folder in the middle of a walk: the old walk is dropped, the new folder is measured");
-    sel_name("many"); frames(2); expect(g_fsz.state == FSZ_RUN, "(running on 'many')");
+    { DcEnt* t = dc_find(&g_dc, "/ycfs/test"); DcEnt* m = dc_find(&g_dc, "/ycfs/many"); expect(t && t->state == FSZ_DONE && t->bytes == ob && m && !m->state, "selecting another folder in the middle of a walk: it is measured first, before the old one is finished"); }
+    forget(); sel_name("many"); frames(2); expect(g_fsz.state == FSZ_RUN, "(running on 'many')");
     tick(40); fm_fsz_update(); expect(g_fsz.state == FSZ_IDLE, "40 ticks without anything asking for the size (panel closed, window hidden): the walk is cancelled");
-    sel_name("test"); frames(3); expect(g_fsz.state == FSZ_DONE, "and it is measured again when asked");
+    sel_name("many"); frames(12); expect(g_fsz.state == FSZ_DONE, "and it is measured again when asked");
+    sel_name("test"); frames(3); { unsigned long long c0 = g_fsz.done_tick; sel_name("many"); frames(1); expect(g_fsz.done_tick == c0 && find_text("Calculating...", TEXT) == 0, "a folder already measured is shown from the cache, with no new walk"); }
+    forget(); sel_name("test"); frames(3);
     printf("== the disk changes\n");
     unsigned long long before = g_fsz.bytes; add("/ycfs/test", "extra.bin", 0, 1000000, D(5, 8), D(5, 8)); fake_seq++;
     frames(50); expect(g_fsz.bytes == before, "the disk changed but only 50 ticks ago: the shown size is kept (no restart storm)");
     frames(60); oracle("/ycfs/test", &ob, &of, &od); expect(g_fsz.bytes == ob && g_fsz.bytes == before + 1000000 && g_fsz.state == FSZ_DONE, "after 100 ticks the folder is measured again and includes the new file");
     { unsigned long long dt = g_fsz.done_tick, sq = g_fsz.seq; frames(200); expect(g_fsz.done_tick == dt && g_fsz.seq == sq && g_fsz.state == FSZ_DONE, "with nothing changing it is not measured again (same start and finish stamps after 200 frames)"); }
     printf("== error and lower-bound displays\n");
-    g_fsz.state = FSZ_ERROR; frame(); expect(find_text("unavailable", TEXT) == 1 && find_text("cannot read this folder", DIM) == 1, "an unreadable folder: \"unavailable\" and the reason");
-    g_fsz.state = FSZ_DONE; g_fsz.truncated = 1; frame(); size_text(g_fsz.bytes, exp); char gt[48]; snprintf(gt, sizeof gt, ">%s", exp);
+    DcEnt* te = dc_find(&g_dc, "/ycfs/test"); te->state = FSZ_ERROR; frame(); expect(find_text("unavailable", TEXT) == 1 && find_text("cannot read this folder", DIM) == 1, "an unreadable folder: \"unavailable\" and the reason");
+    te->state = FSZ_DONE; te->truncated = 1; frame(); size_text(te->bytes, exp); char gt[48]; snprintf(gt, sizeof gt, ">%s", exp);
     expect(find_text(gt, TEXT) == 1, "a lower bound (folder too deep): the size starts with \">\"");
-    g_fsz.truncated = 0;
+    te->truncated = 0;
     printf("== a file still shows its own size\n");
     sel_name("big.bin"); frame(); size_text(20971520ULL, exp);
     expect(find_text(exp, TEXT) >= 1 && find_text("Calculating...", TEXT) == 0, "a file: its size, and no walk");
 
     printf("== Properties: the size line\n");
-    cm_close(&tmenu); sel_name("docs"); g_fsz.state = FSZ_IDLE; g_fsz.root[0] = 0; fm_do_action(FMX_PROPS);
+    cm_close(&tmenu); sel_name("docs"); forget(); fm_do_action(FMX_PROPS);
     expect(fm_dialog == 4, "Properties is open on the folder docs"); frames(3);
     { int dx = DX(), dy = DY(FM_PROP_DLG_H); oracle("/ycfs/docs", &ob, &of, &od); size_text(ob, exp); counts_text(of, od, det);
       expect(text_on(dx + 8, dy + 114, "Size:", DIM, 0x1C2128), "the label \"Size:\" is under the permissions box");
