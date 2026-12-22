@@ -242,6 +242,7 @@ static inline int64_t sys_tty_fg(int64_t owner) {
 #define SYS_READDIR3 62
 #define SYS_FSSEQ    63
 #define SYS_FSSTAT   64
+#define SYS_UNLINKV  65
 static inline long sys_readdir3(const char* path, void* buf, long max, long skip) {
     return (long)_sc(SYS_READDIR3, (uint64_t)path, (uint64_t)buf, (uint64_t)max, (uint64_t)skip, 0);
 }
@@ -253,6 +254,13 @@ static inline uint64_t sys_fsseq(void) {
  * answers -1 for the unknown call number too). No lock, no disk access. */
 static inline long sys_fsstat(void* out) {
     return (long)_sc(SYS_FSSTAT, (uint64_t)out, 0, 0, 0, 0);
+}
+/* Delete several files / empty folders in one call (include/kernel/unlinkv.h has the format: `count` NUL-terminated paths
+ * packed back to back in `len` bytes, at most 32 paths and 8192 bytes). Returns how many were removed from the start of the
+ * list (the next one was refused, as sys_unlink would refuse it), or -1 (bad arguments, or an older kernel that does not
+ * know the call: then delete one by one with sys_unlink). /ycfs paths cost about one delete's disk writes for the lot. */
+static inline long sys_unlink_many(const char* packed, uint64_t len, uint64_t count) {
+    return (long)_sc(SYS_UNLINKV, (uint64_t)packed, len, count, 0, 0);
 }
 
 /* Forcibly terminates another process. Returns 0 on success, -1 if no

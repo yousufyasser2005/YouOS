@@ -1584,6 +1584,7 @@ static long long np_clip_text(char*buf,int max){          /* the system clipboar
 #include "setview.h"            /* Settings window: layout, search, hit-testing, scrolling, keys (host-tested) */
 #include "chooser.h"            /* the File Manager as a picture chooser: footer, filter, keys (host-tested) */
 #include "fmview.h"             /* the File Manager window as pure geometry and logic (host-tested) */
+#include "foldersize.h"         /* the size of a folder, measured in the background (host-tested) */
 /* The text fields of the File Manager dialogs (Rename, New Folder, Properties) are LineEdits over buffers in FMState.
  * They are bound with le_init when a dialog opens, so a recycled window slot never keeps a stale pointer. */
 static LineEdit fm_dlg_les[MAX_WINDOWS],fm_prop_les[MAX_WINDOWS];
@@ -1591,6 +1592,7 @@ static LineEdit fm_dlg_les[MAX_WINDOWS],fm_prop_les[MAX_WINDOWS];
 #define fm_prop_le        (fm_prop_les[fm_current])
 #define fm_dlg_len        (fm_dlg_le.len)
 #define fm_prop_owner_len (fm_prop_le.len)
+#define FM_PROP_DLG_H 222   /* Properties dialog height: owner, permissions, the size (3 lines), one line of error text, the buttons */
 #define FM_NAME_DLG_H 120   /* Rename / New Folder dialog height: label, field, button, one line of error text, all inside the border */
 #define FM_NAME_CAP 39      /* a file or folder name typed into a dialog: at most 38 characters */
 /* ═══ FILE MANAGER (v30) ═════════════════════════════════════════════════════════════════════════════════════
@@ -1736,7 +1738,7 @@ static int fm_dlg_field_at(int wi,int x,int y){
     if(wi<0||wi>=win_count||wi>=MAX_WINDOWS||wins[wi].id!=WIN_FILES||!wins[wi].visible||wins[wi].minimized)return 0;
     fm_current=wi;
     int d=fm_dialog;if(d<2||d>4)return 0;
-    Win*w=&wins[wi];int dw=320,dh=(d==4)?190:FM_NAME_DLG_H;
+    Win*w=&wins[wi];int dw=320,dh=(d==4)?FM_PROP_DLG_H:FM_NAME_DLG_H;
     int ddx=w->x+(w->w-dw)/2,ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
     if(d==4){if(in_box(x,y,ddx+8,ddy+46,dw-16,20))return 2;if(in_box(x,y,ddx+8,ddy+88,60,20))return 1;return 0;}
     return in_box(x,y,ddx+8,ddy+48,dw-16,20)?1:0;
@@ -6073,6 +6075,33 @@ static int fm_tbtn(int ox,int oy,const FmRect*r,int enabled,int active){
     return hot;
 }
 
+/* ---- the size of a folder (side panel and Properties), measured in the background by foldersize.h ---- */
+static FolderSize g_fsz;                         /* the walk in progress, or the last result (zero = idle) */
+static char g_fsz_want[FSZ_PATH];                /* the folder the screen asked for most recently */
+static unsigned long long g_fsz_want_tick;       /* ... and when */
+#define FSZ_WANT_TTL 30                          /* a request older than this many ticks is forgotten (the panel closed): a walk in progress is dropped */
+/* Called while DRAWING something that shows a folder's size: remembers the request (fm_fsz_update starts the walk before the
+ * next frame) and fills in the two text lines: the size itself and "N files, M folders" / progress. */
+static void fm_fsz_show(const char*path,char*val,int vcap,char*det,int dcap){
+    int n=0;
+    while(path[n]&&n<FSZ_PATH-1){g_fsz_want[n]=path[n];n++;}
+    g_fsz_want[n]=0;g_fsz_want_tick=sys_ticks();
+    det[0]=0;(void)dcap;
+    if(!fsz_matches(&g_fsz,path)){val[0]='.';val[1]='.';val[2]='.';val[3]=0;return;}      /* not measured (yet): the first frame, or another window has the walk */
+    if(g_fsz.state==FSZ_RUN){const char*t="Calculating...";int k=0;while(t[k]&&k+1<vcap){val[k]=t[k];k++;}val[k]=0;}
+    else if(g_fsz.state==FSZ_ERROR){const char*t="unavailable";int k=0;while(t[k]&&k+1<vcap){val[k]=t[k];k++;}val[k]=0;}
+    else{char t[24];fmz_size(g_fsz.bytes,t);int k=0;if(g_fsz.truncated&&k+1<vcap)val[k++]='>';for(int q=0;t[q]&&k+1<vcap;q++)val[k++]=t[q];val[k]=0;}
+    fsz_detail(&g_fsz,det,dcap);
+}
+/* Once per frame: start / restart / advance / drop the walk (a few listing calls per frame, so the desktop never stalls). */
+static void fm_fsz_update(void){
+    unsigned long long now=sys_ticks();
+    int wanted=g_fsz_want[0]&&now>=g_fsz_want_tick&&now-g_fsz_want_tick<=FSZ_WANT_TTL;
+    if(!wanted){if(g_fsz.state==FSZ_RUN)fsz_cancel(&g_fsz);return;}
+    unsigned long long seq=sys_fsseq();
+    if(fsz_wants_restart(&g_fsz,g_fsz_want,seq,now))fsz_start(&g_fsz,g_fsz_want,seq,now);
+    if(g_fsz.state==FSZ_RUN)fsz_run(&g_fsz,2,now);
+}
 /* ---- the sidebar's heading text, the details panel's rows ---- */
 static void fm_detail_row(int x,int y,int w,const char*label,const char*value,u32 bg){
     text(x,y,label,DIM,bg);fm_text_fit(x,y+16,value,w,TEXT,bg);
@@ -6104,6 +6133,12 @@ static void fm_draw_details(int wi,const FmLayout*L,int ox,int oy){
         fmz_size(e->size,sz);fmz_size_exact(e->size,ex);
         fm_detail_row(rx,ry,rw,"Size",sz,bg);
         fm_text_fit(rx,ry+34,ex,rw,DIM,bg);ry+=58;                  /* the exact byte count on its own line under the size */
+    }else{                                                          /* a folder: the total of everything inside, measured in the background */
+        char fp[220],fv[28],fd[48];
+        fm_current=wi;fm_entry_full(i,fp,sizeof fp);
+        fm_fsz_show(fp,fv,sizeof fv,fd,sizeof fd);
+        fm_detail_row(rx,ry,rw,"Size",fv,bg);
+        fm_text_fit(rx,ry+34,fd,rw,DIM,bg);ry+=58;                  /* "220 files, 12 folders" (or the progress) under it */
     }
     fmz_date_full(tz_file_time(fmz_created_or_modified(e->ctime,e->mtime)),d1);fmz_date_full(tz_file_time(e->mtime),d2);
     fm_detail_row(rx,ry,rw,"Created",d1,bg);ry+=40;
@@ -6348,7 +6383,7 @@ static void draw_files_content(int wi){
         if(fm_dlg_has_err)text(ddx+8,ddy+98,fm_dlg_err,RED,0x1C2128);
     }
     if(fm_dialog==4){
-        int dw=320,dh=190,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
+        int dw=320,dh=FM_PROP_DLG_H,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
         rect(ddx,ddy,dw,dh,0x1C2128);outline(ddx,ddy,dw,dh,cfg_accent);
         rect(ddx,ddy,dw,24,0x161B22);hline(ddx,ddy+24,dw,BORDER);
         text_center(ddx+dw/2,ddy+4,"Properties",TEXT,0x161B22);
@@ -6358,6 +6393,14 @@ static void draw_files_content(int wi){
         text(ddx+8,ddy+72,"Permissions (octal, e.g. 644):",DIM,0x1C2128);
         int pfx2=ddx+8,pfy=ddy+88,pfw=60,pfh=20;
         fld_draw(pfx2,pfy,pfw,&fm_dlg_le,fm_prop_field==0);
+        if(fm_selected>=0&&fm_selected<fm_count){                                   /* the size: a file's own, a folder's measured in the background */
+            const FsEnt*pe=&fm_entries[fm_selected];char szv[28],szd[48];
+            if(pe->is_dir){char sp[220];fm_entry_full(fm_selected,sp,sizeof sp);fm_fsz_show(sp,szv,sizeof szv,szd,sizeof szd);}
+            else{fmz_size(pe->size,szv);fmz_size_exact(pe->size,szd);}
+            text(ddx+8,ddy+114,"Size:",DIM,0x1C2128);
+            fm_text_fit(ddx+8,ddy+130,szv,dw-16,TEXT,0x1C2128);
+            fm_text_fit(ddx+8,ddy+148,szd,dw-16,DIM,0x1C2128);
+        }
         int ohov=in_box(mouse_x,mouse_y,ddx+dw/2-64,ddy+dh-32,60,22);
         rect(ddx+dw/2-64,ddy+dh-32,60,22,ohov?cfg_accent:0x21262D);
         text_center(ddx+dw/2-34,ddy+dh-29,"Apply",ohov?BG:TEXT,ohov?cfg_accent:0x21262D);
@@ -6470,7 +6513,7 @@ static void fm_click(int hit){
                     }
                     /* dialog: properties (chmod/chown) */
                     if(fm_dialog==4){
-                        int dw=320,dh=190;
+                        int dw=320,dh=FM_PROP_DLG_H;
                         int ddx=w->x+(cw2-dw)/2;
                         int ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
                         int ofx=ddx+8,ofy=ddy+46,ofw=dw-16,ofh=20;
@@ -7307,6 +7350,7 @@ int main(void){
         fm_frame_input();
         tmenu.hov=tmenu.open?cm_item_at(&tmenu,mouse_x,mouse_y):-1;
         fld_drag_frame();                                   /* a selection being dragged in a dialog field follows the pointer */
+        fm_fsz_update();                                    /* the folder-size walk for the side panel / Properties: a few listing calls */
         rctx_hov=-1;
         if(rctx_open){
             const char**hi;int hn;get_rctx(&hi,&hn);

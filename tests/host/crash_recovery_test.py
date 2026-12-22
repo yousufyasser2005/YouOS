@@ -88,7 +88,7 @@ def read_back(img, name):
         return f.read()
 
 
-def power_cut_everywhere(title, base, op, expect_file=None, expect_data=None, max_points=400):
+def power_cut_everywhere(title, base, op, expect_file=None, expect_data=None, max_points=400, expect_many=None):
     """Cut the power before every disk write of `op`; boot; check. Returns the number of crash points tested."""
     work = os.path.join(WORK, "crash.img")
     bad = 0
@@ -123,6 +123,12 @@ def power_cut_everywhere(title, base, op, expect_file=None, expect_data=None, ma
             if got is not None and got != expect_data:
                 bad += 1
                 print("    point %d: %s is present but damaged (%d bytes)" % (n, expect_file, len(got)))
+                continue
+        if expect_many:                                        # files of a multi-file delete: each one whole or gone, never damaged
+            damaged = [nm for nm, data in expect_many.items() if read_back(work, nm) not in (None, data)]
+            if damaged:
+                bad += 1
+                print("    point %d: %s is present but damaged" % (n, damaged[0]))
                 continue
         rc, out2 = run(work, "recover")
         if " ran=0 " not in out2:
@@ -174,6 +180,23 @@ def main():
                          script("s_chunk.txt", "chunkfile /copy.bin %s 262144\n" % chunk_src), max_points=600)
       power_cut_everywhere("make folders, save, rename a file, rename a folder, delete them all", base,
                          script("s_ns.txt", "mkdir /a\nmkdir /a/b\nsave /a/f.txt %s\nrename /a/f.txt /a/b/g.txt\nrename /a /c\nunlink /c/b/g.txt\nunlink /c/b\nunlink /c\n" % small))
+    if not quick:
+        print("== a power cut in the middle of a batch delete (ycfs_unlink_many, syscall 65)")
+        many_files = {"keep.bin": keep}
+        for i in range(1, 13):
+            many_files["b%d.bin" % i] = big if i == 3 else (bytes(rnd.getrandbits(8) for _ in range(300 * 1024)) if i == 7 else bytes(rnd.getrandbits(8) for _ in range(1000 + 700 * i)))
+        base_m = os.path.join(WORK, "base_many.img")
+        fresh(base_m, many_files)
+        batch = {k: v for k, v in many_files.items() if k != "keep.bin"}
+        power_cut_everywhere("deleting 12 files (one of 5 MiB, one of 300 KB) in ONE call", base_m,
+                             script("s_many.txt", "unlink_list 12 " + " ".join("/b%d.bin" % i for i in range(1, 13)) + "\n"), expect_many=batch)
+        base_s = os.path.join(WORK, "base_spread.img")
+        fresh(base_s, {"keep.bin": keep})
+        setup_txt = "".join("mkdir /g%d\nsave /g%d/x %s\n" % (i, i, small) for i in range(1, 31))
+        rc, out = run(base_s, *script("s_spread_setup.txt", setup_txt))
+        expect(rc == 0 and "errors=0" in out, "(setup) 30 folders with a file each")
+        power_cut_everywhere("deleting 30 files in 30 folders in ONE call (the write batch is flushed early)", base_s,
+                             script("s_spread.txt", "unlink_list 30 " + " ".join("/g%d/x" % i for i in range(1, 31)) + "\n"), max_points=800)
     power_cut_everywhere("overwriting a 5 MiB file with a 20 KB one (frees most of its blocks)", base2,
                          script("s_over.txt", "save /big.bin %s\n" % small))
 

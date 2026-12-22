@@ -187,6 +187,11 @@ typedef FsEnt ycfs_entry3_t;
  * (leading "/ycfs/" or bare "ycfs/" prefix optional, stripped internally)
  * and resolve real nested directories via repeated ycfs_lookup(). */
 int ycfs_unlink(const char* path);
+/* Delete up to 32 paths (files or empty folders) in one go, with far fewer disk writes than 32 ycfs_unlink calls: one
+ * journaled transaction for the names and inodes, one flush for the data blocks. Returns how many paths from the start
+ * of the list were removed; the next one (if any) was refused as ycfs_unlink would refuse it and nothing after it was
+ * touched. (SYS_UNLINKV, syscall 65.) */
+int ycfs_unlink_many(const char* const* paths, int n);
 int ycfs_mkdir(const char* path);
 int ycfs_rename(const char* old_path, const char* new_path);
 int ycfs_stat(const char* path, uint32_t* size_out, uint8_t* is_dir_out);

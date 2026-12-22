@@ -134,18 +134,20 @@ check "desktop: the three right-click menus (Notepad, terminal, dialog fields) o
 check "desktop: a pick becomes the clipboard first, then is pasted into the window it came from" "grep -aq 'sys_clip_set(t,(uint64_t)n,1);' $D && grep -aq 'npx_ctx_do(wi,CM_PASTE);pasted=1;' $D"
 UF="-ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -O2 -nostdlib -fno-pic -mcmodel=large"
 check "kernel: scheduler.c and syscall.c compile" "gcc -fsyntax-only -ffreestanding -I include kernel/proc/scheduler.c && gcc -fsyntax-only -ffreestanding -I include kernel/arch/x86_64/syscall.c"
-check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3, FSSEQ and FSSTAT point at their handlers" "python3 - <<'PY'
+check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3, FSSEQ, FSSTAT and UNLINKV point at their handlers" "python3 - <<'PY'
 import re,sys
 s=open('kernel/arch/x86_64/syscall.c').read(); h=open('include/kernel/syscall.h').read()
 i=s.index('static syscall_fn_t syscall_table[SYSCALL_COUNT] = {'); j=s.index('};',i)
 e=[x.strip() for x in s[i:j].split('{',1)[1].split(',') if x.strip()]
 c=int(re.search(r'#define SYSCALL_COUNT\\s+(\\d+)',h).group(1)); n=int(re.search(r'#define SYS_TTYFG\\s+(\\d+)',h).group(1))
 w=int(re.search(r'#define SYS_WAIT_NONBLOCK\\s+(\\d+)',h).group(1))
-r3=int(re.search(r'#define SYS_READDIR3\\s+(\\d+)',h).group(1)); fq=int(re.search(r'#define SYS_FSSEQ\\s+(\\d+)',h).group(1)); fs=int(re.search(r'#define SYS_FSSTAT\\s+(\\d+)',h).group(1))
-sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and e[fs]=='sys_fsstat' and r3==n+1 and fq==c-2 and fs==c-1 and c==65 else 1)
+r3=int(re.search(r'#define SYS_READDIR3\\s+(\\d+)',h).group(1)); fq=int(re.search(r'#define SYS_FSSEQ\\s+(\\d+)',h).group(1)); fs=int(re.search(r'#define SYS_FSSTAT\\s+(\\d+)',h).group(1)); uv=int(re.search(r'#define SYS_UNLINKV\\s+(\\d+)',h).group(1))
+sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and e[fs]=='sys_fsstat' and r3==n+1 and e[uv]=='sys_unlinkv' and fq==c-3 and fs==c-2 and uv==c-1 and c==66 else 1)
 PY"
 check "user library and kernel agree on the SYS_TTYFG number" "[ \"\$(grep -o '#define SYS_TTYFG *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_TTYFG *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
-check "user library and kernel agree on the SYS_READDIR3, SYS_FSSEQ and SYS_FSSTAT numbers" "[ \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
+check "user library and kernel agree on the SYS_READDIR3, SYS_FSSEQ, SYS_FSSTAT and SYS_UNLINKV numbers" "[ \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_UNLINKV *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_UNLINKV *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
+check "kernel: the write batch never holds more blocks than the journal replay can stage (BATCH_MAX <= YCFS_MAX_STAGE)" "[ \$(awk '/define BATCH_MAX/{print \$3}' kernel/fs/ycfs.c) -le \$(awk '/define YCFS_MAX_STAGE/{print \$3}' kernel/fs/ycfs.c) ]"
+check "kernel: SYS_UNLINKV parses its list with unlinkv_split and hands each run of /ycfs paths to ycfs_unlink_many" "[ \$(grep -c 'unlinkv_split(' kernel/arch/x86_64/syscall.c) -eq 1 ] && [ \$(grep -c 'ycfs_unlink_many(&list\[i\],j-i)' kernel/arch/x86_64/syscall.c) -eq 1 ]"
 check "kernel: READDIR3 only serves /ycfs, bounds max and skip, and passes skip on" "grep -q '!path_is_ycfs(p)) return' kernel/arch/x86_64/syscall.c && grep -q 'max > 4096' kernel/arch/x86_64/syscall.c && grep -q 'skip > 1000000' kernel/arch/x86_64/syscall.c && grep -q 'ycfs_list_dir3(p, (void\*)buf, (int)max, (int)skip)' kernel/arch/x86_64/syscall.c"
 check "kernel: every change goes through write_inode, which moves the change counter" "grep -A2 'static int write_inode' kernel/fs/ycfs.c | grep -q 'fs_change_seq++'"
 check "kernel: a new file gets created AND modified time, a write and a truncate set the modified time" "grep -q 'ni.ctime = fs_now();' kernel/fs/ycfs.c && grep -q 'ni.mtime = ni.ctime;' kernel/fs/ycfs.c && [ \$(grep -c 'inode.mtime = now' kernel/fs/ycfs.c) -eq 2 ]"
@@ -317,6 +319,12 @@ grep -c '^  ok' "$W/crash.out" | sed 's/^/  checks passed: /'
 gcc -g -w -fsanitize=address,undefined -DREC_WIN=32768u -I "$ROOT/include" -o "$W/kh_win" "$ROOT/tests/host/ycfs_kernel_harness.c" "$ROOT/kernel/fs/ycfs.c" || { echo "windowed harness build failed"; exit 1; }
 QUICK=1 python3 "$ROOT/tests/host/crash_recovery_test.py" "$W/kh_win" "$W/crashwork_w" > "$W/crashw.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "crash safety again with tiny recovery windows (8 passes over the disk: the many-windows path)" || { grep -E "FAIL|point" "$W/crashw.out" | head -6; bad "crash safety with tiny recovery windows"; }
+echo "== batched delete (ycfs_unlink_many / SYS_UNLINKV): the same disk as deleting one by one, with far fewer disk writes"
+timeout 200 python3 "$ROOT/tests/host/unlink_many_test.py" "$W/kh" "$W/unlinkwork" > "$W/unlink.out" 2>&1; rc=$?
+grep -c '^  ok' "$W/unlink.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "batched delete: byte-for-byte the disk of one-by-one deletes with a fraction of the writes; stops at a missing / non-empty / duplicate path; 32-path cap; empty list; large folders; fsck clean; clean reboot ($(grep -c '^  ok' "$W/unlink.out") checks)" || { grep -E "FAIL" "$W/unlink.out" | head -6; bad "batched delete"; }
+gcc -g -w -fsanitize=address,undefined -I "$ROOT/include" -o "$W/unlinkv_test" "$ROOT/tests/host/unlinkv_test.c" && "$W/unlinkv_test" > "$W/unlinkv.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "SYS_UNLINKV argument format (unlinkv.h): split / pack, every malformed list refused ($(grep -c '^  ok' "$W/unlinkv.out") checks)" || { grep FAIL "$W/unlinkv.out" | head; bad "unlinkv.h"; }
 check "kernel: shutdown and reboot mark the disk clean as their last disk write (syscalls and the console)" "[ \$(grep -c 'ycfs_shutdown_prepare();' \$ROOT/kernel/arch/x86_64/syscall.c) -eq 2 ] && [ \$(grep -c 'ycfs_shutdown_prepare();' \$ROOT/kernel/arch/x86_64/kernel_main.c) -eq 2 ] && grep -B2 'ycfs_shutdown_prepare' \$ROOT/kernel/arch/x86_64/kernel_main.c | grep -q 'before the cli'"
 check "kernel: mounting runs the recovery when the disk is not clean, then marks it in use" "grep -q 'if (sb.state != YCFS_STATE_CLEAN) ycfs_recover();' \$ROOT/kernel/fs/ycfs.c && grep -q 'sb.state = YCFS_STATE_MOUNTED;' \$ROOT/kernel/fs/ycfs.c"
 gcc -g -O0 -Wall -Wno-unused-function -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$ROOT/include" -I "$ROOT" -o "$W/pmm_test" "$ROOT/tests/host/pmm_test.c" || { echo "pmm test build failed"; exit 1; }
@@ -540,6 +548,23 @@ dj=$($F job.img jobdel /ycfs/toomany 1 3 2>&1 | grep '^deljob'); echo "$dj" | gr
 echo "$dj" | grep -q "known=0" && ok "...reported as not countable" || bad "300-entry delete claimed a known total"
 check2 "...and it is gone" "$T absent job.img /toomany"
 dj=$($F job.img jobdel /ycfs/deep1 1 3 2>&1 | grep '^deljob'); echo "$dj" | grep -q "deljob DONE" && ok "7-level-deep tree deleted" || bad "deep delete: $dj"
+
+# ---- batched deletes: a run of files in a listing is ONE sys_unlink_many call (SYS_UNLINKV); folders and leftovers use sys_unlink ----
+truncate -s 64M bd.img; $Y mkfs bd.img --size 1G --yes >/dev/null; $T setup bd.img
+bo=$($F bd.img jobdel /ycfs/toomany 1 3 2>&1); echo "$bo" | grep -q "deljob DONE" && echo "$bo" | grep -qx "unlinks: single=1 batches=10 batched=300 max_batch=32" && ok "300 files are deleted in 10 batched calls of 32 (the folder itself on its own)" || bad "batched delete of 300 files: $bo"
+bo=$($F bd.img jobdel /ycfs/many 1 3 2>&1); echo "$bo" | grep -q "deljob DONE.*items=101/101" && echo "$bo" | grep -qx "unlinks: single=1 batches=4 batched=100 max_batch=32" && ok "100 files: 4 batched calls + the folder, progress counted exactly (101 of 101 items)" || bad "batched delete of 100 files: $bo"
+check2 "...and both folders are gone" "$T absent bd.img /toomany && $T absent bd.img /many"
+$T flat bd.img /dt 100
+bo=$(FT_DENY=a050 $F bd.img jobdel /ycfs/dt 1 3 2>&1); echo "$bo" | grep -q "deljob FAILED.*items=49/101.*cannot delete (no access?)" && ok "a refused file in the middle of a batch: the job stops after exactly the 49 files in front of it, with the exact reason" || bad "refused file: $bo"
+check2 "...the 49 files in front of it were deleted" "$T absent bd.img /dt/a001 && $T absent bd.img /dt/a033 && $T absent bd.img /dt/a049"
+check2 "...the refused file and everything after it are untouched" "$T exists bd.img /dt/a050 && $T exists bd.img /dt/a051 && $T exists bd.img /dt/a100"
+bo=$(FT_NO_BATCH=1 $F bd.img jobdel /ycfs/dt 1 3 2>&1); echo "$bo" | grep -q "deljob DONE" && echo "$bo" | grep -qx "unlinks: single=52 batches=0 batched=0 max_batch=0" && ok "a kernel without the batched call (it answers -1): everything is deleted one by one" || bad "no-batch fallback: $bo"
+check2 "...completely" "$T absent bd.img /dt"
+$T mix bd.img /mix
+bo=$($F bd.img jobdel /ycfs/mix 1 3 2>&1); echo "$bo" | grep -q "deljob DONE.*items=6/6" && echo "$bo" | grep -qx "unlinks: single=2 batches=2 batched=4 max_batch=2" && ok "two files, a folder, two files: two batches of exactly 2 around the folder, which is emptied and removed on its own" || bad "mixed folder: $bo"
+check2 "...and everything is gone" "$T absent bd.img /mix"
+$T flat bd.img /nm 40
+bo=$(PRINT_NAMES=1 $F bd.img jobdel /ycfs/nm 1 3 2>&1); echo "$bo" | grep -qx "name=a032" && ok "the progress line shows the last file of each batch (a032 after the first 32)" || bad "progress names: $(echo "$bo" | grep '^name=' | tr '\n' ' ')"
 $F job.img copy /ycfs/many /ycfs/many2 1 >/dev/null 2>&1
 $F job.img jobdel /ycfs/many2 1 3 20 >/dev/null 2>&1; $Y fsck job.img | tail -1 | grep -q OK && ok "cancelling a delete mid-way leaves a consistent filesystem" || bad "fsck after cancelled delete"
 check2 "...and the not-yet-deleted part is still there" "$T exists job.img /many2"
@@ -550,7 +575,7 @@ $Y fsck job.img | tail -1 | grep -q OK && ok "fsck after every delete scenario" 
 
 echo "== desktop window slots (real desktop.c with stubbed syscalls)"
 DW="$W/deskhost"; mkdir -p "$DW/user/lib" "$DW/user/src"; cp "$ROOT"/user/src/*.h "$ROOT"/user/src/desktop.c "$DW/user/src/"
-mkdir -p "$DW/include/kernel"; cp "$ROOT/include/kernel/fstime.h" "$ROOT/include/kernel/fsent.h" "$ROOT/include/kernel/fsstat.h" "$DW/include/kernel/"   # user headers include these shared kernel headers
+mkdir -p "$DW/include/kernel"; cp "$ROOT/include/kernel/fstime.h" "$ROOT/include/kernel/fsent.h" "$ROOT/include/kernel/fsstat.h" "$ROOT/include/kernel/unlinkv.h" "$DW/include/kernel/"   # user headers include these shared kernel headers
 python3 - "$ROOT" "$DW" << 'PY'
 import sys
 root, w = sys.argv[1:3]
@@ -605,6 +630,15 @@ cp "$ROOT/tests/host/fld_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/fldt" "$DW/fld_ui_test.c" -lm && timeout 120 "$DW/fldt" > "$DW/fldt.out" 2>&1; rc=$?
 grep -c '^  ok' "$DW/fldt.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "File Manager dialog fields on LineEdit: cursor movement, selection, Ctrl+A/C/X/V, mouse caret, 38/31/3 character limits, octal-only permissions, Enter and button commit, error text, scrolling, pixels ($(grep -c '^  ok' "$DW/fldt.out") checks)" || { grep -E "FAIL" "$DW/fldt.out" | head; bad "File Manager dialog fields"; }
+echo "== folder sizes (foldersize.h): the background walk behind the side panel and Properties"
+gcc -g -w -fsanitize=address,undefined -I "$ROOT/include" -o "$W/foldersize_test" "$ROOT/tests/host/foldersize_test.c" && "$W/foldersize_test" > "$W/foldersize.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "folder-size walk on a fake tree: totals, paging (a short page is the last), call budget, depth / entry limits, unreadable folders, errors, restart rules, texts ($(grep -c '^  ok' "$W/foldersize.out") checks)" || { grep FAIL "$W/foldersize.out" | head; bad "foldersize.h"; }
+timeout 120 python3 "$ROOT/tests/host/foldersize_ycfs_test.py" "$W/kh" "$W/fszwork" > "$W/foldersize_ycfs.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "folder-size walk on a REAL YCFS image equals the Python reader's totals (files of every size class, a 75-file folder, nested and empty folders; $(grep -c '^  ok' "$W/foldersize_ycfs.out") checks)" || { grep FAIL "$W/foldersize_ycfs.out" | head; bad "foldersize on a real image"; }
+echo "== folder sizes in the real desktop.c: side panel rows, Properties lines, per-frame walk, request lifetime"
+cp "$ROOT/tests/host/fsize_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/fszt" "$DW/fsize_ui_test.c" -lm && timeout 120 "$DW/fszt" > "$DW/fszt.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "folder sizes in the desktop: Size row for folders (Calculating..., N items so far, totals, lower bound, unavailable), Properties Size lines for files and folders, 2 listing calls per frame, restart / expiry rules, pixels ($(grep -c '^  ok' "$DW/fszt.out") checks)" || { grep -E "FAIL" "$DW/fszt.out" | head; bad "folder sizes in the desktop"; }
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
@@ -638,6 +672,8 @@ check "the four dialog fields are drawn by fld_draw (Rename, New Folder, owner, 
 check "Enter and the dialog button share one commit (fm_dlg_commit: called once from the key and once from the click)" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_commit();' | grep -c . | grep -qx 2"
 check "main loop: a right-click on a File Manager window tries the dialog-field menu (tmenu_open_for) on the very line before the File Manager's own menu (fm_rclick)" "grep -v '^ *//' \"$DSK\" | awk '/tmenu_open_for[(]fmi[)]/{a=NR} /fm_rclick[(]fmi[)];/{b=NR} END{exit !(a&&b&&b==a+1)}'"
 check "main loop: fld_drag_frame() runs once per frame, right after the menu hover is updated" "grep -v '^ *//' \"$DSK\" | awk '/tmenu[.]hov=tmenu[.]open/{a=NR} /fld_drag_frame[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
+check "main loop: fm_fsz_update() runs once per frame, right after fld_drag_frame()" "grep -v '^ *//' \"$DSK\" | awk '/fld_drag_frame[(][)];/{a=NR} /fm_fsz_update[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
+check "the Properties dialog height comes from FM_PROP_DLG_H everywhere (draw, click, field lookup): no hard-coded 190 or 200 left" "[ \$(grep -v '^ *//' \"$DSK\" | grep -o 'FM_PROP_DLG_H' | grep -c .) -eq 4 ] && ! grep -v '^ *//' \"$DSK\" | grep -q 'dh=190\|(d==4)?190:'"
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
 exit $fails

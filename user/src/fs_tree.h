@@ -49,7 +49,9 @@ static Dirent        ft_ents[FT_MAX_DEPTH][FT_MAX_ENTRIES];
  * list again), so it has no entry-count limit and a generous depth limit. */
 #define FT_RM_DEPTH 24
 #define FT_RM_BATCH 32
+#include "../../include/kernel/unlinkv.h"          /* SYS_UNLINKV: the packed list format (batched deletes) */
 static Dirent        ft_rm_ents[FT_RM_DEPTH][FT_RM_BATCH];
+static char          ft_unlinkv_buf[UNLINKV_MAX_BYTES];   /* the paths of one batched delete call */
 
 static int ft_len(const char* s) { int n = 0; while (s[n]) n++; return n; }
 
@@ -407,6 +409,29 @@ static void ftj_del_step(void) {
         ftj_copy_str(j->fr[j->depth].sp, c, FT_PATH_MAX);
         j->fr[j->depth].n = 0; j->fr[j->depth].next = 0; j->fr[j->depth].first[0] = 0;
     } else {
+        /* A run of files in this listing goes in ONE call: a delete costs about a dozen separate disk writes whoever it is
+         * for, and 32 deletes sent together cost about what one does (SYS_UNLINKV, unlinkv.h). When the call removes only
+         * part of the run, or fails, the next step starts at the first file that is still there and (alone) goes through
+         * sys_unlink below, which reports exactly what failed. */
+        {
+            int first = f->next - 1, cnt = 0; uint64_t pl = 0;
+            for (int q = first; q < f->n && cnt < UNLINKV_MAX_PATHS; q++) {
+                Dirent* d = &ft_rm_ents[j->depth][q];
+                char c2[FT_PATH_MAX];
+                if (d->is_dir) break;
+                if (ft_join(c2, sizeof c2, f->sp, d->name) != 0) break;
+                if (unlinkv_add(ft_unlinkv_buf, sizeof ft_unlinkv_buf, &pl, c2) != 0) break;
+                cnt++;
+            }
+            if (cnt >= 2) {
+                long r = sys_unlink_many(ft_unlinkv_buf, pl, (uint64_t)cnt);
+                if (r > 0 && r <= cnt) {
+                    j->done_items += (unsigned)r; f->next = first + (int)r;
+                    ftj_set_name(ft_rm_ents[j->depth][first + (int)r - 1].name);
+                    return;
+                }
+            }
+        }
         if (sys_unlink(c) != 0) { ftj_fail("cannot delete (no access?)"); return; }
         j->done_items++;
     }

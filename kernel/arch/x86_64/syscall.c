@@ -18,6 +18,7 @@
 #include <kernel/clipboard.h>
 #include <kernel/keyev.h>
 #include <kernel/fsstat.h>
+#include <kernel/unlinkv.h>
 uint64_t kernel_stack_top  = 0;
 uint64_t kernel_return_rsp = 0;
 static uint8_t syscall_kernel_stack[262144];
@@ -932,6 +933,31 @@ static uint64_t sys_unlink(uint64_t p,uint64_t a2,uint64_t a3,uint64_t a4,uint64
     }
     return (uint64_t)(int64_t)fat16_unlink(path);
 }
+/* SYS_UNLINKV(packed, len, count): delete several files / empty folders in one call (unlinkv.h). A run of /ycfs paths
+ * is handed to ycfs_unlink_many together; any other path is deleted on its own, as SYS_UNLINK does. */
+static uint64_t sys_unlinkv(uint64_t packed,uint64_t len,uint64_t count,uint64_t a4,uint64_t a5){
+    (void)a4;(void)a5;
+    const char* list[UNLINKV_MAX_PATHS];
+    int n=unlinkv_split((const char*)packed,len,count,list);
+    if(n<0) return (uint64_t)(int64_t)-1;
+    extern int ycfs_unlink_many(const char* const*,int);
+    int removed=0,i=0;
+    while(i<n){
+        if(path_is_ycfs(list[i])){
+            int j=i;
+            while(j<n&&path_is_ycfs(list[j])) j++;
+            int r=ycfs_unlink_many(&list[i],j-i);
+            if(r<0) return removed>0?(uint64_t)removed:(uint64_t)(int64_t)-1;
+            removed+=r;
+            if(r<j-i) return (uint64_t)removed;       /* the next one was refused: stop, like the caller expects */
+            i=j;
+        }else{
+            if(fat16_unlink(list[i])!=0) return (uint64_t)removed;
+            removed++;i++;
+        }
+    }
+    return (uint64_t)removed;
+}
 static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     sys_exit, sys_write, sys_read, sys_getpid, sys_yield, sys_sleep,
     sys_open, sys_close, sys_fread,
@@ -987,7 +1013,8 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     sys_ttyfg,
     sys_readdir3,
     sys_fsseq,
-    sys_fsstat
+    sys_fsstat,
+    sys_unlinkv
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

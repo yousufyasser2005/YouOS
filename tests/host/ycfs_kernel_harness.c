@@ -10,6 +10,10 @@
 #include <kernel/rtc.h>
 #include <kernel/fstime.h>
 
+#define UNLINK_TEST_MAX 32
+#include <kernel/fsent.h>
+static long sys_readdir3(const char* path, void* buf, long max, long skip) { return ycfs_list_dir3(path, (ycfs_entry3_t*)buf, (int)max, (int)skip); }
+#include "../../user/src/foldersize.h"                      /* the File Manager's background folder-size walk, run on the real file system */
 static int fd; static uint64_t max_lba = 0; static long n_r = 0, n_w = 0;
 static long crash_left = -1;        /* >= 0: simulate a power cut -- the process ends just before the Nth disk write after arming */
 int ata_read_sectors(uint64_t lba, uint8_t count, void* buf) {
@@ -149,6 +153,27 @@ int main(int argc, char** argv) {
                 if (m < 0) { printf("FAIL read %s\n", a1); errs++; m = 0; }
                 FILE* o = fopen(a2, "wb"); fwrite(sbuf, 1, m, o); fclose(o);
             } else if (!strcmp(op, "unlink"))  { if (ycfs_unlink(a1)) { printf("FAIL unlink %s\n", a1); errs++; } }
+            else if (!strcmp(op, "unlink_many")) {   /* unlink_many DIR PREFIX COUNT: DIR/PREFIX1 .. DIR/PREFIXCOUNT, in chunks of 32 like the syscall; prints the disk writes used */
+                int cnt = atoi(a3), done = 0; long w0 = n_w;
+                static char pb[UNLINK_TEST_MAX][96]; const char* pp[UNLINK_TEST_MAX];
+                while (done < cnt) {
+                    int m = cnt - done > 32 ? 32 : cnt - done;
+                    for (int i = 0; i < m; i++) { snprintf(pb[i], sizeof pb[i], "%s/%s%d", a1, a2, done + i + 1); pp[i] = pb[i]; }
+                    int r = ycfs_unlink_many(pp, m);
+                    if (r != m) { printf("FAIL unlink_many chunk at %d: removed %d of %d\n", done, r, m); errs++; break; }
+                    done += m;
+                }
+                printf("MANY removed=%d writes=%ld\n", done, n_w - w0);
+            } else if (!strcmp(op, "unlink_list")) {  /* unlink_list EXPECTED_REMOVED PATH PATH ...: one call with exactly these paths (read from the rest of the line) */
+                char* q = line; const char* pp[40]; int m = 0; char* tok; int expect_n = -1; int first = 1;
+                for (tok = strtok(q, " \t\r\n"); tok; tok = strtok(0, " \t\r\n")) {
+                    if (first) { first = 0; continue; }             /* the op name */
+                    if (expect_n < 0) { expect_n = atoi(tok); continue; }
+                    pp[m++] = tok; }
+                long w0 = n_w; int r = ycfs_unlink_many(pp, m);
+                printf("LIST removed=%d expected=%d writes=%ld\n", r, expect_n, n_w - w0);
+                if (r != expect_n) { printf("FAIL unlink_list: removed %d, expected %d\n", r, expect_n); errs++; }
+            }
             else if (!strcmp(op, "unlink_must_fail")) { if (!ycfs_unlink(a1)) { printf("FAIL: unlink %s should have been refused\n", a1); errs++; } }
             else if (!strcmp(op, "mkdir"))     { if (ycfs_mkdir(a1)) { printf("FAIL mkdir %s\n", a1); errs++; } }
             else if (!strcmp(op, "rename"))    { if (ycfs_rename(a1, a2)) { printf("FAIL rename %s %s\n", a1, a2); errs++; } }
@@ -162,6 +187,10 @@ int main(int argc, char** argv) {
         static ycfs_entry3_t e[512]; int n = ycfs_list_dir3(argv[3], e, 512, 0);
         if (n < 0) return die("list3 failed");
         for (int i = 0; i < n; i++) printf("%s %llu %llu %llu %d\n", e[i].name, e[i].size, e[i].mtime, e[i].ctime, e[i].is_dir);
+    } else if (!strcmp(cmd, "fsize")) {          /* fsize PATH: walk the folder with foldersize.h (budget of 5 calls per run, like the desktop) and print the totals */
+        static FolderSize z; fsz_start(&z, argv[3], 0, 0); unsigned long guard = 0;
+        while (fsz_run(&z, 5, 0) == FSZ_RUN && ++guard < 100000000UL) ;
+        printf("FSIZE state=%d bytes=%llu files=%lu dirs=%lu trunc=%d calls=%lu\n", z.state, z.bytes, z.files, z.dirs, z.truncated, z.calls);
     } else if (!strcmp(cmd, "fstest")) {        /* time stamps, the change counter, the extended listing: self-checking */
         int bad = 0;
 #define EXPECT(c, msg) do { if (c) printf("PASS %s\n", msg); else { printf("FAIL %s\n", msg); bad++; } } while (0)

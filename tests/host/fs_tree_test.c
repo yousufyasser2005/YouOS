@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <kernel/ycfs.h>
+#include <kernel/unlinkv.h>
 
 static int dfd;
 int ata_read_sectors(uint64_t lba, uint8_t c, void* b)        { return pread(dfd, b, (size_t)c * 512, (off_t)(lba * 512)) == (ssize_t)c * 512 ? 0 : -1; }
@@ -62,7 +63,24 @@ static uint64_t fake_ms = 0, fake_step = 1;
 static uint64_t sys_ticks(void) { return fake_ms / 10; }
 static int64_t  sys_fsize(int fd) { return (int64_t)fds[fd].size; }
 static int  sys_mkdir(const char* p)                    { return ycfs_mkdir(p); }
-static int  sys_unlink(const char* p)                   { return ycfs_unlink(p); }
+/* Delete calls, counted: the job should send runs of files through sys_unlink_many and use sys_unlink for folders and leftovers.
+ * Fault injection: FT_DENY=text makes both calls refuse any path containing it (a folder or file nobody may delete: the batched call stops in front of it,
+ * like the kernel's does), FT_NO_BATCH=1 makes sys_unlink_many fail with -1 like a kernel that does not know the call. */
+static long n_single = 0, n_batches = 0, n_batched = 0, max_batch = 0;
+static int denied(const char* p) { const char* d = getenv("FT_DENY"); return d && *d && strstr(p, d); }
+static int  sys_unlink(const char* p)                   { n_single++; if (denied(p)) return -1; return ycfs_unlink(p); }
+static long sys_unlink_many(const char* packed, uint64_t len, uint64_t count) {
+    const char* list[UNLINKV_MAX_PATHS];
+    if (getenv("FT_NO_BATCH")) return -1;
+    int n = unlinkv_split(packed, len, count, list);
+    if (n < 0) return -1;
+    n_batches++;
+    int stop = n;
+    for (int i = 0; i < n; i++) if (denied(list[i])) { stop = i; break; }
+    int r = stop > 0 ? ycfs_unlink_many(list, stop) : 0;
+    n_batched += r > 0 ? r : 0; if (n > max_batch) max_batch = n;
+    return r;
+}
 static int  sys_rename(const char* a, const char* b)    { return ycfs_rename(a, b); }
 static long sys_readdir2(const char* p, void* b, long m){ return ycfs_list_dir(p, b, (int)m); }
 static int64_t sys_save_chunk(const char* p, const void* b, uint64_t l, uint64_t o) { return ycfs_write_chunk(p, o, b, (uint32_t)l); }
@@ -120,9 +138,11 @@ static int run_del_job(const char* path, int is_dir, unsigned budget, int cancel
     while (ftj_active()) {
         if (cancel_after >= 0 && steps == cancel_after) { ft_job_cancel(); break; }
         ft_job_step(budget); steps++;
+        if (getenv("PRINT_NAMES")) printf("name=%s\n", ft_job.cur_name);
         int pct = ft_job_percent(); if (pct < last_pct) regress = 1; last_pct = pct;
         if (steps > 5000000) { printf("deljob did not finish\n"); return 4; }
     }
+    printf("unlinks: single=%ld batches=%ld batched=%ld max_batch=%ld\n", n_single, n_batches, n_batched, max_batch);
     printf("deljob %s: steps=%d items=%u/%u known=%d pct_regressed=%d%s%s\n",
         ft_job.state == FTJ_DONE ? "DONE" : ft_job.state == FTJ_CANCELLED ? "CANCELLED" : "FAILED",
         steps, ft_job.done_items, ft_job.total_items, ft_job.total_known, regress,

@@ -136,8 +136,13 @@
 /* SYS_FSSTAT(FsStat* out) -> 0, or -1 when out is NULL. Fills in how full /ycfs is (fsstat.h: block size, total and free
  * blocks, total and free inodes). Takes no lock and does no disk access, so it is safe to call every frame. */
 #define SYS_FSSTAT        64
+/* SYS_UNLINKV(packed, len, count) -> how many of the `count` paths packed (NUL-terminated, back to back) in `packed` were
+ * removed, from the start of the list; the next one was refused as SYS_UNLINK would refuse it. -1 for bad arguments
+ * (unlinkv.h has the exact rules). Files and empty folders, at most 32 paths / 8192 bytes. /ycfs paths go through ONE
+ * journaled transaction and one flush, so 32 deletes cost about what one does (12 disk writes instead of ~400). */
+#define SYS_UNLINKV       65
 
-#define SYSCALL_COUNT  65
+#define SYSCALL_COUNT  66
 
 void syscall_init(void);
 #endif

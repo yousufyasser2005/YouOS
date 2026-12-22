@@ -253,16 +253,16 @@ int main(void) {
     typs("7"); expect(is("7"), "an octal digit replaces the selection"); typs("5"); expect(is("75"), "75");
     memcpy(fake_clip, "1234", 4); fake_clip_len = 4; K('v', 0, 1); expect(is("751"), "pasting 1234 adds only what fits: 751");
     K('a', 0, 1); memcpy(fake_clip, "99", 2); fake_clip_len = 2; K('v', 0, 1); expect(is("751") && le_has_sel(&fm_dlg_le), "pasting 99 (no octal digit) changes nothing and keeps the selection");
-    { int dx = DX(), dy = DY(190);
+    { int dx = DX(), dy = DY(FM_PROP_DLG_H);
       dclick(dx + 8 + 10, dy + 46 + 10); expect(fm_prop_field == 1, "a click in the owner box moves the focus there");
       typs("root"); expect(!strcmp(fm_prop_owner_buf, "root") && fm_prop_owner_len == 4 && is("751"), "typing goes to the owner field; the permissions are untouched");
       K('a', 0, 1); for (int i = 0; i < 40; i++) typs("x"); expect(fm_prop_owner_len == 31 && fm_prop_owner_buf[31] == 0, "the owner name holds at most 31 characters");
       K('a', 0, 1); typs("root"); K(KL, 0, 0); typs("o"); expect(!strcmp(fm_prop_owner_buf, "rooot"), "the owner field edits like the others");
       paint("fld_props"); expect(pxl(dx + 8, dy + 46 + 10) == cfg_accent && pxl(dx + 8, dy + 88 + 10) == BORDER, "only the focused field has the accent outline");
       dclick(dx + 8 + 4 + 8, dy + 88 + 10); expect(fm_prop_field == 0 && fm_dlg_le.cursor == 1, "a click in the permissions box focuses it and places the cursor");
-      K('a', 0, 1); typs("64"); dclick(dx + 160 - 64 + 10, dy + 190 - 32 + 5);
+      K('a', 0, 1); typs("64"); dclick(dx + 160 - 64 + 10, dy + FM_PROP_DLG_H - 32 + 5);
       expect(fm_dialog == 4 && fm_dlg_has_err && !strcmp(fm_dlg_err, "Perm must be 3 digits 0-7") && n_chmod == 0, "Apply with 2 digits is refused");
-      typs("4"); expect(!fm_dlg_has_err, "typing in the permissions field clears the error"); dclick(dx + 160 - 64 + 10, dy + 190 - 32 + 5);
+      typs("4"); expect(!fm_dlg_has_err, "typing in the permissions field clears the error"); dclick(dx + 160 - 64 + 10, dy + FM_PROP_DLG_H - 32 + 5);
       expect(n_chmod == 1 && last_chmod == 0644 && fm_dialog == 0, "Apply with 644 sets the mode and closes"); }
     sel_name("hello.py"); fm_do_action(FMX_DELETE); expect(fm_dialog == 1 && K('a', 0, 0) == 0 && K('\n', 0, 0) == 0, "other dialogs (Delete) are not touched by the field keys");
     fm_dialog = 0; expect(K('a', 0, 0) == 0, "with no dialog open the field keys do nothing");
@@ -291,7 +291,7 @@ int main(void) {
       cm_close(&tmenu); open_rename(); clear_field(); mouse_x = fx + 100; mouse_y = fy + 10; tmenu_open_for(W); expect(tmenu.en[5] == 0 && tmenu.en[0] == 0, "an empty field: Select All (and Cut) dimmed"); cm_close(&tmenu);
       cm_close(&tmenu); fm_dialog = 0; tmenu_open_for(W); expect(!tmenu.open, "with no dialog open there is no field menu");
       printf("== right-click menu: Properties fields, octal filter\n");
-      sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(190);
+      sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(FM_PROP_DLG_H);
       mouse_x = dx + 8 + 20; mouse_y = dy + 46 + 10; cm_close(&tmenu);
       expect(tmenu_open_for(W) == 1 && tmenu.aux == 2 && fm_prop_field == 1, "right-click on the owner box opens the menu for it and focuses it");
       typs("root"); tmenu_do(CM_SELALL); tmenu_do(CM_COPY); expect(fake_clip_len == 4 && !memcmp(fake_clip, "root", 4), "Copy takes the owner text");
@@ -379,7 +379,7 @@ int main(void) {
       { int c0 = fm_dlg_le.cursor; mouse_x = fx + 4 + 9 * 8; fld_drag_frame(); expect(fm_dlg_le.cursor == c0, "afterwards moving the pointer changes nothing"); }
       K('c', 0, 1); expect(fake_clip_len == 2 && !memcmp(fake_clip, "ll", 2), "the dragged selection (\"ll\") can be copied");
       mouse_btn = 1; dclick(fx + 4 + 3 * 8, fy + 10); fm_dialog = 0; mouse_x = fx + 4 + 8 * 8; fld_drag_frame(); expect(g_fld_drag.wi == -1, "closing the dialog during a drag cancels it"); mouse_btn = 0;
-      sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(190); mouse_btn = 1;
+      sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(FM_PROP_DLG_H); mouse_btn = 1;
       dclick(dx + 8 + 4 + 8, dy + 46 + 10); K('a', 0, 1); K(8, 0, 0); typs("administrator"); mouse_y = dy + 46 + 10; dclick(dx + 8 + 4 + 8, dy + 46 + 10);
       mouse_x = dx + 8 + 4 + 5 * 8; fld_drag_frame(); expect(g_fld_drag.which == 2 && fm_prop_le.anchor == 1 && fm_prop_le.cursor == 5 && fm_prop_field == 1, "dragging in the owner box selects in the owner field");
       mouse_x = dx + 8 + 20; mouse_y = dy + 88 + 10; fld_drag_frame(); expect(fm_prop_le.cursor == 2 && fm_dlg_le.anchor == fm_dlg_le.cursor, "moving over the permissions box does not select there (the owner drag follows x only)");

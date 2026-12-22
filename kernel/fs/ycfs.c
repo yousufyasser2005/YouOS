@@ -33,7 +33,38 @@ static int clear_dirent(uint32_t dir_inode, const char* name);
 
 /* 64-bit LBA math: a block number can reach 2^32 (16TB) and the sector
  * index of block N is N*8, which overflows 32 bits from 2TB up. */
+/* ---- write batch (v47): many operations, every block written once ----
+ * Each disk write is a separate synchronous command (a measured delete of ONE file costs 12 of them, ~0.13 s), so
+ * deleting many files one by one is slow. While a batch is open, write_block() keeps the new contents of a block in
+ * this overlay instead of writing it, and read_block() / the bulk read path in ycfs_read_impl() see the overlay first, so
+ * the operations behave exactly as if every write had happened. When the batch ends (or the overlay fills up) each
+ * distinct block is written ONCE, in the order it was first changed: as one journaled transaction (txn = 1, the name
+ * and inode half of a delete) or as plain writes (txn = 0, the block-freeing half, which is not journaled either).
+ * Only ycfs_unlink_many_impl() uses it, with the storage lock held. */
+#define BATCH_MAX 24                       /* distinct blocks held; must not exceed YCFS_MAX_STAGE (the replay table) */
+static int      batch_on = 0, batch_txn = 0, batch_n = 0;
+static uint32_t batch_blk[BATCH_MAX];
+static uint8_t  batch_dat[BATCH_MAX][YCFS_BLOCK_SIZE];
+static int batch_find(uint32_t b) {
+    for (int i = 0; i < batch_n; i++) if (batch_blk[i] == b) return i;
+    return -1;
+}
+/* The blocks [first, first+count) of a bulk read just came from the disk: put the batch's newer contents over them. */
+static void batch_patch(uint32_t first, uint32_t count, uint8_t* dst) {
+    if (!batch_on) return;
+    for (int i = 0; i < batch_n; i++) {
+        uint32_t b = batch_blk[i];
+        if (b < first || b >= first + count) continue;
+        uint8_t* d = dst + (uint64_t)(b - first) * YCFS_BLOCK_SIZE;
+        for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) d[k] = batch_dat[i][k];
+    }
+}
+static void batch_flush(int txn);
 static int read_block(uint32_t block_num, void* buf) {
+    if (batch_on) {
+        int i = batch_find(block_num);
+        if (i >= 0) { uint8_t* d = (uint8_t*)buf; for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) d[k] = batch_dat[i][k]; return 0; }
+    }
     uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)block_num * SECTORS_PER_BLOCK;
     return ata_read_sectors(lba, (uint8_t)SECTORS_PER_BLOCK, buf);
 }
@@ -186,6 +217,7 @@ static int64_t ycfs_read_impl(uint32_t inode_num, uint64_t offset, uint32_t size
             }
             uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)phys_block * SECTORS_PER_BLOCK;
             if (ata_read_sectors(lba, (uint8_t)(run * SECTORS_PER_BLOCK), dst + bytes_read) != 0) break;
+            batch_patch(phys_block, run, dst + bytes_read);             /* a batch in progress has newer contents than the disk */
             bytes_read += run * YCFS_BLOCK_SIZE;
             offset     += (uint64_t)run * YCFS_BLOCK_SIZE;
             continue;
@@ -382,9 +414,33 @@ static void txn_commit(void) {
 }
 
 static int write_block(uint32_t block_num, const void* buf) {
+    if (batch_on) {
+        int i = batch_find(block_num);
+        if (i < 0) {
+            int cap = BATCH_MAX;                                       /* a journaled flush must fit the journal: 2 blocks per entry + the commit record */
+            if (batch_txn && sb.journal_num_blocks != 0) { int jc = (int)((sb.journal_num_blocks - 1) / 2); if (jc < 1) jc = 1; if (jc < cap) cap = jc; }
+            if (batch_n >= cap) batch_flush(batch_txn);                /* full: write what is held (in order), then go on */
+            i = batch_n++; batch_blk[i] = block_num;
+        }
+        const uint8_t* s = (const uint8_t*)buf;
+        for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) batch_dat[i][k] = s[k];
+        return 0;
+    }
     if (current_txn_id != 0) journal_log(current_txn_id, block_num, buf);
     return raw_write_block(block_num, buf);
 }
+/* Write every block the batch holds, once each, in the order they were first changed (one transaction when `txn`). */
+static void batch_flush(int txn) {
+    int n = batch_n, on = batch_on;
+    if (n == 0) return;
+    batch_on = 0;                                                      /* these writes go to the disk */
+    if (txn) txn_begin();
+    for (int i = 0; i < n; i++) write_block(batch_blk[i], batch_dat[i]);
+    if (txn) txn_commit();
+    batch_n = 0; batch_on = on;
+}
+static void batch_begin(int txn) { batch_on = 1; batch_txn = txn; batch_n = 0; }
+static void batch_end(void) { batch_flush(batch_txn); batch_on = 0; batch_n = 0; }
 
 /* Replay any committed-but-possibly-unapplied transactions, discard any
  * incomplete (no matching commit) ones, then wipe the journal so the
@@ -817,7 +873,7 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
         if (run == 0) break;
 
         int werr = 0;
-        if (current_txn_id != 0) {                      /* inside a transaction: every block is journaled */
+        if (current_txn_id != 0 || batch_on) {          /* inside a transaction (or a write batch, which becomes one): every block goes through write_block */
             for (uint32_t i = 0; i < run && !werr; i++)
                 if (write_block(run_start + i, wbuf + (uint64_t)i * YCFS_BLOCK_SIZE) != 0) werr = 1;
         } else {
@@ -1522,60 +1578,103 @@ static int dir_is_empty(uint32_t dir_inode) {
     return 1;
 }
 
-static int ycfs_unlink_impl(const char* path) {
-    if (!initialized) return -1;
-    uint32_t parent; char name[56];
-    if (ycfs_resolve_parent(path, &parent, name) != 0) return -1;
-    if (!ycfs_check_access(parent, YCFS_WANT_W)) return -1;
+/* The checks of an unlink, with no side effect: the parent and name, the inode (and a copy of it for the block-freeing half). */
+static int unlink_check(const char* path, uint32_t* parent, char* name, uint32_t* target_inode, ycfs_inode_t* ti, int* have_inode) {
+    if (ycfs_resolve_parent(path, parent, name) != 0) return -1;
+    if (!ycfs_check_access(*parent, YCFS_WANT_W)) return -1;
 
-    uint32_t target_inode, target_type; uint64_t target_size;
-    if (ycfs_lookup(parent, name, &target_inode, &target_type, &target_size) != 0) return -1;
+    uint32_t target_type; uint64_t target_size;
+    if (ycfs_lookup(*parent, name, target_inode, &target_type, &target_size) != 0) return -1;
 
     /* Never orphan a directory's contents: removing a non-empty directory
      * must be done child by child (the file manager does this). */
-    if (target_type == YCFS_TYPE_DIR && !dir_is_empty(target_inode)) return -1;
+    if (target_type == YCFS_TYPE_DIR && !dir_is_empty(*target_inode)) return -1;
+
+    *have_inode = (read_inode(*target_inode, ti) == 0);
+    return 0;
+}
+
+/* Phase 2 of an unlink (not journaled): release the data and pointer blocks. A crash in here leaks blocks but cannot
+ * corrupt anything, and doing it outside the journal matters -- a multi-GB file has hundreds of thousands of blocks,
+ * far more than the journal region can log. The caller does free_flush(). */
+static void unlink_free_blocks(const ycfs_inode_t* ti) {
+    static uint32_t l1[PPB], l2[PPB];
+    for (int i = 0; i < YCFS_DIRECT_BLOCKS; i++)
+        if (ti->direct[i]) free_block_num(ti->direct[i]);
+    if (ti->indirect) {
+        if (read_block(ti->indirect, l1) == 0)
+            for (uint32_t i = 0; i < PPB; i++)
+                if (l1[i]) free_block_num(l1[i]);
+        free_block_num(ti->indirect);
+    }
+    if (ti->dindirect) {
+        if (read_block(ti->dindirect, l1) == 0) {
+            for (uint32_t i = 0; i < PPB; i++) {
+                if (!l1[i]) continue;
+                if (read_block(l1[i], l2) == 0)
+                    for (uint32_t j = 0; j < PPB; j++)
+                        if (l2[j]) free_block_num(l2[j]);
+                free_block_num(l1[i]);
+            }
+        }
+        free_block_num(ti->dindirect);
+    }
+    ps_invalidate();   /* freed pointer blocks must not be served from cache */
+}
+
+static int ycfs_unlink_impl(const char* path) {
+    if (!initialized) return -1;
+    uint32_t parent, target_inode; char name[56];
+    ycfs_inode_t ti; int have_inode;
+    if (unlink_check(path, &parent, name, &target_inode, &ti, &have_inode) != 0) return -1;
 
     /* Phase 1 (journaled): remove the directory entry and release the
      * inode. After this the file is gone as far as the namespace goes. */
-    ycfs_inode_t ti;
-    int have_inode = (read_inode(target_inode, &ti) == 0);
-
     txn_begin();
     if (clear_dirent(parent, name) != 0) { txn_commit(); return -1; }
     free_inode_num(target_inode);
     free_flush();
     txn_commit();
 
-    /* Phase 2 (not journaled): release the data and pointer blocks. A
-     * crash in here leaks blocks but cannot corrupt anything, and doing
-     * it outside the journal matters -- a multi-GB file has hundreds of
-     * thousands of blocks, far more than the journal region can log. */
+    /* Phase 2 (not journaled): the data. */
     if (have_inode) {
-        static uint32_t l1[PPB], l2[PPB];
-        for (int i = 0; i < YCFS_DIRECT_BLOCKS; i++)
-            if (ti.direct[i]) free_block_num(ti.direct[i]);
-        if (ti.indirect) {
-            if (read_block(ti.indirect, l1) == 0)
-                for (uint32_t i = 0; i < PPB; i++)
-                    if (l1[i]) free_block_num(l1[i]);
-            free_block_num(ti.indirect);
-        }
-        if (ti.dindirect) {
-            if (read_block(ti.dindirect, l1) == 0) {
-                for (uint32_t i = 0; i < PPB; i++) {
-                    if (!l1[i]) continue;
-                    if (read_block(l1[i], l2) == 0)
-                        for (uint32_t j = 0; j < PPB; j++)
-                            if (l2[j]) free_block_num(l2[j]);
-                    free_block_num(l1[i]);
-                }
-            }
-            free_block_num(ti.dindirect);
-        }
-        ps_invalidate();   /* freed pointer blocks must not be served from cache */
+        unlink_free_blocks(&ti);
         free_flush();
     }
     return 0;
+}
+
+/* Delete up to UNLINK_MANY_MAX paths (files or empty folders) in one go: the same two phases as ycfs_unlink_impl, but
+ * phase 1 of ALL of them is one journaled transaction and phase 2 of all of them one plain flush, and inside each phase
+ * every block is written once (the write batch above). A folder's entries, the folder's inode, the inode bitmap and the
+ * superblock are changed by every delete, so they cost one write for the whole list instead of one per file.
+ * Returns how many paths, counted from the start of the list, were removed; the next one (if any) was refused, exactly
+ * as ycfs_unlink would refuse it, and nothing after it was touched. */
+#define UNLINK_MANY_MAX 32
+static int ycfs_unlink_many_impl(const char* const* paths, int n) {
+    if (n <= 0) return 0;
+    if (!initialized) return -1;
+    if (n > UNLINK_MANY_MAX) n = UNLINK_MANY_MAX;
+    static ycfs_inode_t tis[UNLINK_MANY_MAX];
+    static int have[UNLINK_MANY_MAX];
+    int k = 0;
+    batch_begin(1);
+    while (k < n) {
+        uint32_t parent, ino; char name[56];
+        if (unlink_check(paths[k], &parent, name, &ino, &tis[k], &have[k]) != 0) break;
+        if (clear_dirent(parent, name) != 0) break;
+        free_inode_num(ino);
+        k++;
+    }
+    free_flush();
+    batch_end();                                   /* phase 1 of all k, one transaction */
+    if (k > 0) {
+        batch_begin(0);
+        for (int i = 0; i < k; i++) if (have[i]) unlink_free_blocks(&tis[i]);
+        free_flush();
+        batch_end();                               /* phase 2 of all k, plain writes */
+    }
+    return k;
 }
 
 static int ycfs_rename_impl(const char* old_path, const char* new_path) {
@@ -1866,6 +1965,12 @@ int ycfs_mkdir(const char* path) {
 int ycfs_unlink(const char* path) {
     storage_lock();
     int r = ycfs_unlink_impl(path);
+    storage_unlock();
+    return r;
+}
+int ycfs_unlink_many(const char* const* paths, int n) {
+    storage_lock();
+    int r = ycfs_unlink_many_impl(paths, n);
     storage_unlock();
     return r;
 }

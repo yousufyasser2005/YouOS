@@ -51,5 +51,15 @@ if __name__ == "__main__":
     c = sys.argv[1]
     if c == "setup": setup(sys.argv[2])
     elif c == "compare": sys.exit(compare(sys.argv[2], sys.argv[3], sys.argv[4]))
+    elif c == "flat":                                                     # flat IMG DIR N: a folder with N small files a001..aNNN
+        img = ycfs.Image(sys.argv[2], write=True); img.mkdir(sys.argv[3])
+        for i in range(1, int(sys.argv[4]) + 1): img.put_bytes("%s/a%03d" % (sys.argv[3], i), b"x%d" % i)
+        img.close()
+    elif c == "mix":                                                      # mix IMG DIR: a1 a2 | folder dd | b1 b2  (runs of exactly two files around a folder)
+        img = ycfs.Image(sys.argv[2], write=True); d = sys.argv[3]; img.mkdir(d)
+        for n in ("a1", "a2"): img.put_bytes(d + "/" + n, b"x")
+        img.mkdir(d + "/dd")
+        for n in ("b1", "b2"): img.put_bytes(d + "/" + n, b"y")
+        img.close()
     elif c == "exists": sys.exit(exists(sys.argv[2], sys.argv[3]))
     elif c == "absent": sys.exit(1 - exists(sys.argv[2], sys.argv[3]))   # exit 0 when the path does NOT exist
