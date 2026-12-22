@@ -516,6 +516,21 @@ static uint64_t sys_rtc(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint
            ((uint64_t)t.minute << 8) | (uint64_t)t.second;
 }
 
+/* SYS_RTCSET, see syscall.h. */
+static uint64_t sys_rtcset(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2;(void)a3;(void)a4;(void)a5;
+    if ((a1 >> 40) > 2099) return (uint64_t)-1;
+    rtc_time_t t = { (uint16_t)(a1 >> 40), (uint8_t)(a1 >> 32), (uint8_t)(a1 >> 24),
+                     (uint8_t)(a1 >> 16), (uint8_t)(a1 >> 8), (uint8_t)a1 };
+    if (rtc_write(&t) != 0) return (uint64_t)-1;
+    char m[] = "[rtc] clock set to 0000-00-00 00:00 UTC\n";
+    unsigned v[5] = { t.year, t.month, t.day, t.hour, t.minute };
+    static const int end[5] = { 22, 25, 28, 31, 34 }, len[5] = { 4, 2, 2, 2, 2 };
+    for (int i = 0; i < 5; i++) for (int k = 0; k < len[i]; k++, v[i] /= 10) m[end[i] - k] = (char)('0' + v[i] % 10);
+    vga_serial_write(m, sizeof m - 1);
+    return 0;
+}
+
 static uint64_t sys_fseek(uint64_t fd, uint64_t off, uint64_t whence, uint64_t a4, uint64_t a5) {
     (void)a4;(void)a5;
     return (uint64_t)vfs_seek((int)fd, (int64_t)off, (int)whence);
@@ -1014,7 +1029,8 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     sys_readdir3,
     sys_fsseq,
     sys_fsstat,
-    sys_unlinkv
+    sys_unlinkv,
+    sys_rtcset,
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

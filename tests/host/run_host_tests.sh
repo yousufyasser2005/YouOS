@@ -134,7 +134,7 @@ check "desktop: the three right-click menus (Notepad, terminal, dialog fields) o
 check "desktop: a pick becomes the clipboard first, then is pasted into the window it came from" "grep -aq 'sys_clip_set(t,(uint64_t)n,1);' $D && grep -aq 'npx_ctx_do(wi,CM_PASTE);pasted=1;' $D"
 UF="-ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -O2 -nostdlib -fno-pic -mcmodel=large"
 check "kernel: scheduler.c and syscall.c compile" "gcc -fsyntax-only -ffreestanding -I include kernel/proc/scheduler.c && gcc -fsyntax-only -ffreestanding -I include kernel/arch/x86_64/syscall.c"
-check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3, FSSEQ, FSSTAT and UNLINKV point at their handlers" "python3 - <<'PY'
+check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3, FSSEQ, FSSTAT, UNLINKV and RTCSET point at their handlers" "python3 - <<'PY'
 import re,sys
 s=open('kernel/arch/x86_64/syscall.c').read(); h=open('include/kernel/syscall.h').read()
 i=s.index('static syscall_fn_t syscall_table[SYSCALL_COUNT] = {'); j=s.index('};',i)
@@ -142,7 +142,7 @@ e=[x.strip() for x in s[i:j].split('{',1)[1].split(',') if x.strip()]
 c=int(re.search(r'#define SYSCALL_COUNT\\s+(\\d+)',h).group(1)); n=int(re.search(r'#define SYS_TTYFG\\s+(\\d+)',h).group(1))
 w=int(re.search(r'#define SYS_WAIT_NONBLOCK\\s+(\\d+)',h).group(1))
 r3=int(re.search(r'#define SYS_READDIR3\\s+(\\d+)',h).group(1)); fq=int(re.search(r'#define SYS_FSSEQ\\s+(\\d+)',h).group(1)); fs=int(re.search(r'#define SYS_FSSTAT\\s+(\\d+)',h).group(1)); uv=int(re.search(r'#define SYS_UNLINKV\\s+(\\d+)',h).group(1))
-sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and e[fs]=='sys_fsstat' and r3==n+1 and e[uv]=='sys_unlinkv' and fq==c-3 and fs==c-2 and uv==c-1 and c==66 else 1)
+sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and e[fs]=='sys_fsstat' and r3==n+1 and e[uv]=='sys_unlinkv' and fq==c-4 and fs==c-3 and uv==c-2 and e[c-1]=='sys_rtcset' and c==67 else 1)
 PY"
 check "user library and kernel agree on the SYS_TTYFG number" "[ \"\$(grep -o '#define SYS_TTYFG *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_TTYFG *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
 check "user library and kernel agree on the SYS_READDIR3, SYS_FSSEQ, SYS_FSSTAT and SYS_UNLINKV numbers" "[ \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_UNLINKV *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_UNLINKV *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
@@ -645,6 +645,13 @@ gcc -g -w -fsanitize=address,undefined -I "$ROOT" -I "$ROOT/include" -o "$W/thum
 cp "$ROOT/tests/host/thumbs_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/tht" "$DW/thumbs_ui_test.c" -lm && timeout 120 "$DW/tht" > "$DW/tht.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "Size column and grid thumbnails in the real desktop.c ($(grep -c '^  ok' "$DW/tht.out") checks)" || { grep FAIL "$DW/tht.out" | head; bad "thumbnails UI test"; }
+echo "== set the clock by hand: rtc_write on a fake CMOS, the editor, then Settings -> Date & time in the real desktop.c"
+gcc -g -w -fsanitize=address,undefined -I "$ROOT" -I "$ROOT/include" -o "$W/rtc_test" "$ROOT/tests/host/rtc_test.c" && "$W/rtc_test" > "$W/rtc.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "rtc_write (all four register formats, refusals, clock held while writing) and the clock editor ($(grep -c '^  ok' "$W/rtc.out") checks)" || { grep FAIL "$W/rtc.out" | head; bad "rtc test"; }
+cp "$ROOT/tests/host/clock_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/clkt" "$DW/clock_ui_test.c" -lm && timeout 120 "$DW/clkt" > "$DW/clkt.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "Set date and time in the real desktop.c: steppers, UTC conversion, refusal, cancel ($(grep -c '^  ok' "$DW/clkt.out") checks)" || { grep FAIL "$DW/clkt.out" | head; bad "clock UI test"; }
+check "SYS_RTCSET: kernel and user library agree on 66, and it is table entry 66, right after UNLINKV" "grep -q '^#define SYS_RTCSET  *66' \"$ROOT/include/kernel/syscall.h\" && grep -q '^#define SYS_RTCSET  *66' \"$ROOT/user/lib/syscall.h\" && awk '/^    sys_unlinkv,/{a=NR} /^    sys_rtcset,/{b=NR} END{exit !(a&&b==a+1)}' \"$ROOT/kernel/arch/x86_64/syscall.c\""
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""

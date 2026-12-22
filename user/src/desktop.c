@@ -1584,9 +1584,10 @@ static long long np_clip_text(char*buf,int max){          /* the system clipboar
 #include "setview.h"            /* Settings window: layout, search, hit-testing, scrolling, keys (host-tested) */
 #include "chooser.h"            /* the File Manager as a picture chooser: footer, filter, keys (host-tested) */
 #include "fmview.h"             /* the File Manager window as pure geometry and logic (host-tested) */
-#include "foldersize.h"
+#include "foldersize.h"         /* the size of a folder, measured in the background (host-tested) */
 #include "dircache.h"
-#include "thumbs.h"         /* the size of a folder, measured in the background (host-tested) */
+#include "thumbs.h"
+#include "clockset.h"         /* the "Set date and time" editor */
 /* The text fields of the File Manager dialogs (Rename, New Folder, Properties) are LineEdits over buffers in FMState.
  * They are bound with le_init when a dialog opens, so a recycled window slot never keeps a stale pointer. */
 static LineEdit fm_dlg_les[MAX_WINDOWS],fm_prop_les[MAX_WINDOWS];
@@ -4494,6 +4495,11 @@ static void tz_pick(int m){
     if(!tz_valid(m)||m==cfg_tz_min)return;
     cfg_tz_min=m;g_rtc_polled=0;cfg_save();
 }
+static ClockEdit g_ce;                 /* the "Set date and time" editor */
+static void clock_apply(void){
+    if(sys_rtcset(ce_utc_packed(&g_ce,cfg_tz_min))!=0){g_ce.failed=1;return;}
+    g_ce.open=0;g_rtc_polled=0;          /* the next frame re-reads the clock */
+}
 static void sp_datetime(SetUI*u){
     int sy,cx=u->x+16;
     su_card(u,92,"Current date and time","Hardware clock plus your time zone");
@@ -4517,11 +4523,30 @@ static void sp_datetime(SetUI*u){
       int g=su_segment(u,cx,sy+52,110,28,l,2,cfg_showsecs?0:1);
       if(g>=0){cfg_showsecs=g==0;cfg_save();} }
     su_end(u,92);
-    su_card(u,92,"Set date and time","Change the clock by hand");
-    sy=u->oy+u->y;
-    su_button(u,cx,sy+52,120,28,"Change...",2);
-    su_note(u,cx+132,sy+54,u->w-32-132,"Coming next.",DIM,1);
-    su_end(u,92);
+    { int h=g_ce.open?220:92;
+      su_card(u,h,"Set date and time","Change the clock by hand");
+      sy=u->oy+u->y;
+      if(!g_ce.open){
+          if(su_button(u,cx,sy+52,120,28,"Change...",g_rtc_ok?0:2))ce_open(&g_ce,g_yr,g_mo,g_dy,g_hh,g_mi);
+      }else{
+          static const char*const nm[CE_FIELDS]={"Year","Month","Day","Hour","Min"};
+          for(int f=0;f<CE_FIELDS;f++){
+              int fx=cx+f*60;char t[8];int p=0;
+              if(f==CE_YEAR)p=fmz_put_u64(t,0,(u64)g_ce.v[f]);else su_put2(t,&p,g_ce.v[f]);
+              t[p]=0;
+              if(u->mode==1)text_center(fx+24,sy+52,nm[f],DIM,SU_CARD);
+              if(su_button(u,fx,sy+72,48,24,"+",0))ce_step(&g_ce,f,1);
+              if(u->mode==1)text_center(fx+24,sy+102,t,TEXT,SU_CARD);
+              if(su_button(u,fx,sy+124,48,24,"-",0))ce_step(&g_ce,f,-1);
+          }
+          if(su_button(u,cx,sy+158,80,28,"Set",1))clock_apply();
+          if(su_button(u,cx+88,sy+158,80,28,"Cancel",0))g_ce.open=0;
+          if(u->mode==1){
+              if(g_ce.failed)text(cx+180,sy+164,"Refused",RED,SU_CARD);
+              text(cx,sy+194,"Local time, 24-hour.",DIM,SU_CARD);
+          }
+      }
+      su_end(u,h); }
     su_card(u,92,"Set time automatically","From a network time server");
     sy=u->oy+u->y;
     su_note(u,cx,sy+54,u->w-32,"Needs a network time source, which YouOS does not have yet.",DIM,2);
@@ -4710,6 +4735,7 @@ static void draw_settings_content(int wi){
     if(!sv_inited){sv_init(&sv_st);sv_inited=1;}
     SvLayout L;sv_layout(cw,ch,&L);
     int searching=sv_searching(&sv_st);
+    if(searching||sv_st.page!=SV_P_DATETIME)g_ce.open=0;   /* leaving the page cancels the clock editor */
     int ph=settings_page_height(w,&L,sv_st.page);
     int content_h=sv_cur_content_h(&sv_st,ph);
     sv_set_scroll(&sv_st,sv_clamp_scroll(&L,content_h,sv_cur_scroll(&sv_st)));

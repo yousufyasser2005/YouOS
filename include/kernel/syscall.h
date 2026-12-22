@@ -142,7 +142,9 @@
  * journaled transaction and one flush, so 32 deletes cost about what one does (12 disk writes instead of ~400). */
 #define SYS_UNLINKV       65
 
-#define SYSCALL_COUNT  66
+/* SYS_RTCSET(packed) -> 0, or -1. Sets the CMOS clock; `packed` is UTC in SYS_RTC's format. */
+#define SYS_RTCSET        66
+#define SYSCALL_COUNT  67
 
 void syscall_init(void);
 #endif

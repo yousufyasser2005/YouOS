@@ -323,6 +323,11 @@ static inline uint64_t sys_procinfo(void) {
 static inline uint64_t sys_rtc(void) {
     return _sc(SYS_RTC, 0, 0, 0, 0, 0);
 }
+/* Set the clock: UTC in sys_rtc's format. 0, or -1 when refused. */
+#define SYS_RTCSET 66
+static inline int64_t sys_rtcset(uint64_t packed) {
+    return (int64_t)_sc(SYS_RTCSET, packed, 0, 0, 0, 0);
+}
 static inline uint64_t sys_rtc_debug(int mode) {
     return _sc(SYS_RTC, (uint64_t)mode + 1, 0, 0, 0, 0);
 }

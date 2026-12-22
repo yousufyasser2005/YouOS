@@ -24,4 +24,8 @@ int rtc_read(rtc_time_t* out);
  * (mode 0), or century | (rtc_read() return code & 0xFF)<<8 (mode 1). */
 uint64_t rtc_debug(int mode);
 
+/* Sets the clock (the caller passes UTC, like everything stored in it). Returns 0, or -1 and writes nothing when the
+ * date or time does not exist or the year is outside 2000..2099. */
+int rtc_write(const rtc_time_t* t);
+
 #endif
