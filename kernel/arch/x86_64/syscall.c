@@ -516,6 +516,13 @@ static uint64_t sys_rtc(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint
            ((uint64_t)t.minute << 8) | (uint64_t)t.second;
 }
 
+/* SYS_MODS, see syscall.h. */
+static uint64_t sys_mods(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+    extern int keyboard_mods(void);
+    return (uint64_t)keyboard_mods();
+}
+
 /* SYS_RTCSET, see syscall.h. */
 static uint64_t sys_rtcset(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2;(void)a3;(void)a4;(void)a5;
@@ -1031,6 +1038,7 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     sys_fsstat,
     sys_unlinkv,
     sys_rtcset,
+    sys_mods,
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

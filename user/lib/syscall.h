@@ -324,6 +324,12 @@ static inline uint64_t sys_rtc(void) {
     return _sc(SYS_RTC, 0, 0, 0, 0, 0);
 }
 /* Set the clock: UTC in sys_rtc's format. 0, or -1 when refused. */
+#define SYS_MODS 67
+#define MOD_SHIFT 1
+#define MOD_CTRL  2
+static inline int sys_mods(void) {
+    return (int)_sc(SYS_MODS, 0, 0, 0, 0, 0);
+}
 #define SYS_RTCSET 66
 static inline int64_t sys_rtcset(uint64_t packed) {
     return (int64_t)_sc(SYS_RTCSET, packed, 0, 0, 0, 0);

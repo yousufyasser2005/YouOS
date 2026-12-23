@@ -144,7 +144,9 @@
 
 /* SYS_RTCSET(packed) -> 0, or -1. Sets the CMOS clock; `packed` is UTC in SYS_RTC's format. */
 #define SYS_RTCSET        66
-#define SYSCALL_COUNT  67
+/* SYS_MODS() -> the modifier keys held right now: 1 Shift, 2 Ctrl, 4 Alt. For clicks; key events carry their own. */
+#define SYS_MODS          67
+#define SYSCALL_COUNT  68
 
 void syscall_init(void);
 #endif

@@ -81,6 +81,8 @@ void keyboard_init(void) {
     pic_unmask(IRQ_KEYBOARD);
 }
 
+/* The modifier keys held right now: 1 Shift, 2 Ctrl, 4 Alt (SYS_MODS). */
+int  keyboard_mods(void)                { return (shift_held?1:0)|(ctrl_held?2:0)|(alt_held?4:0); }
 int  keyboard_get_event(key_event_t* e) { return kb_pop(e); }
 int  keyboard_available(void)           { return kb_head!=kb_tail; }
 void keyboard_set_callback(void(*cb)(key_event_t*)) { key_callback=cb; }

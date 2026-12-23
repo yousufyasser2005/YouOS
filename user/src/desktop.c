@@ -1587,6 +1587,7 @@ static long long np_clip_text(char*buf,int max){          /* the system clipboar
 #include "foldersize.h"         /* the size of a folder, measured in the background (host-tested) */
 #include "dircache.h"
 #include "thumbs.h"
+#include "msel.h"
 #include "clockset.h"         /* the "Set date and time" editor */
 /* The text fields of the File Manager dialogs (Rename, New Folder, Properties) are LineEdits over buffers in FMState.
  * They are bound with le_init when a dialog opens, so a recycled window slot never keeps a stale pointer. */
@@ -3471,13 +3472,14 @@ static unsigned long long xfer_input_ms=0;   /* when the user last touched the m
 static void xfer_open_window(const char*name,const char*title){
     {int k=0;while(name[k]&&k<39){xfer_name[k]=name[k];k++;}xfer_name[k]=0;}
     int i=find_win(WIN_TRANSFER);
+    int was=i>=0&&wins[i].visible;           /* between two items of a selection: no animation, no focus steal */
     if(i<0)i=wm_new(WIN_TRANSFER,(int)FB_W/2-210,(int)FB_H/2-110,420,190,title,GREEN);
     if(i>=0){
         wins[i].visible=1;wins[i].minimized=0;wins[i].w=420;wins[i].h=190;
         wins[i].min_w=420;wins[i].min_h=190;
-        wins[i].anim=ANIM_TICKS;wins[i].anim_type=1;
+        if(!was){wins[i].anim=ANIM_TICKS;wins[i].anim_type=1;}
         {int k=0;while(title[k]&&k<30){wins[i].title[k]=title[k];k++;}wins[i].title[k]=0;}
-        wm_focus(i);
+        if(!was)wm_focus(i);
     }
     xfer_win=i;
 }
@@ -3516,6 +3518,8 @@ static int xfer_remote_start(int kind,int is_dir,const char*src,const char*dst){
     j->t_start=ft_now_ms();
     return 0;
 }
+/* A multi-selection is worked through one item at a time by fm_queue_pump(): kind FTK_COPY or FTK_DELETE. */
+static int g_qn=0,g_qi=0,g_qkind=0;
 static int xfer_begin(const char*src,const char*dst,int is_dir,const char*name){
     ft_tsc_calibrate();
     xfer_input_ms=ft_now_ms();
@@ -3581,7 +3585,9 @@ static void xfer_dbg_print(int idle){
 }
 static void xfer_job_ended_ui(void){
     int isdel=ft_job.kind==FTK_DELETE;
-    if(ft_job.state==FTJ_DONE){
+    if(ft_job.state==FTJ_ERROR)g_qn=0;             /* a failure stops the rest of a selection */
+    if(ft_job.state==FTJ_DONE&&g_qn&&g_qi<g_qn){}    /* more to do: the window stays, one notification at the end */
+    else if(ft_job.state==FTJ_DONE){
         xfer_hide_window();
         xfer_notify(isdel?"Deleted ":"Copied ",0);
     } else if(ft_job.state==FTJ_ERROR){
@@ -3655,7 +3661,8 @@ static void xfer_pump(void){
     xfer_job_ended_ui();                                   /* the job just ended */
 }
 static void xfer_cancel(void){
-    if(!ftj_active())return;
+    if(!ftj_active()){if(g_qn){g_qn=0;xfer_hide_window();xfer_refresh_filemanagers();}return;}
+    g_qn=0;
     int isdel=ft_job.kind==FTK_DELETE;
     if(xfer_remote){xr_cancel();xfer_cancelling=1;ft_job.state=FTJ_CANCELLED;}   /* the worker removes what it wrote, then exits */
     else ft_job_cancel();
@@ -3686,7 +3693,7 @@ static void kill_and_reap(int64_t pid){
 static void wm_close(int i){
     Win*w=&wins[i];
     int id=w->id;
-    if(id==WIN_TRANSFER&&ftj_active()){xfer_cancel();return;}      /* closing a running copy cancels it */
+    if(id==WIN_TRANSFER&&(ftj_active()||g_qn)){xfer_cancel();return;}      /* closing a running copy cancels it */
     if(id==WIN_PTERM){
         if(!pterm_states[i].exited){
             kill_and_reap(pterm_states[i].pid);
@@ -5859,9 +5866,120 @@ static int fm_is_media_name(const char*n){
 }
 static int fm_is_image_name(const char*n){return ch_is_image_name(n);}
 /* The right-click menu for the current selection (a picture also gets "Set as wallpaper"). */
+/* ---- multi-selection (msel.h) ---- */
+static MSel g_msel[MAX_WINDOWS];
+typedef struct { char path[220]; u8 is_dir; } PathItem;
+static PathItem g_q[MS_MAX];                       /* the running queue */
+static PathItem g_pick[MS_MAX];static int g_npick=0;   /* what the Delete dialog asks about */
+static PathItem g_clips[MS_MAX];static int g_nclips=0; /* copied / cut selection (0: the single-item clipboard) */
+static char g_qdst[220];
+static unsigned long long fm_hash_at(int i){char p[220];fm_entry_full(i,p,(int)sizeof p);return ms_hash(p);}
+/* Is there a selection of its own (the primary item is a member)? */
+static int fm_multi(void){
+    MSel*m=&g_msel[fm_current];
+    if(!m->n)return 0;
+    if(fm_selected<0||fm_selected>=fm_count||!ms_has(m,fm_hash_at(fm_selected))){ms_clear(m);return 0;}
+    return 1;
+}
+static int fm_is_sel(int i){return i==fm_selected||(fm_multi()&&ms_has(&g_msel[fm_current],fm_hash_at(i)));}
+static int fm_sel_list(PathItem*out){              /* the selected entries, in listing order */
+    int n=0,multi=fm_multi();
+    for(int i=0;i<fm_count&&n<MS_MAX;i++){
+        if(!(i==fm_selected||(multi&&ms_has(&g_msel[fm_current],fm_hash_at(i)))))continue;
+        fm_entry_full(i,out[n].path,(int)sizeof out[n].path);out[n].is_dir=fm_entries[i].is_dir;n++;
+    }
+    return n;
+}
+static int fm_sel_count(void){
+    if(!fm_multi())return fm_selected>=0&&fm_selected<fm_count?1:0;
+    int n=0;for(int i=0;i<fm_count;i++)n+=fm_is_sel(i);
+    return n;
+}
+static void fm_select_one(int i){ms_clear(&g_msel[fm_current]);fm_selected=i;}
+static void fm_seed(void){                         /* start a set from the single selection */
+    MSel*m=&g_msel[fm_current];
+    if(!fm_multi()){ms_clear(m);if(fm_selected>=0&&fm_selected<fm_count){m->anchor=fm_hash_at(fm_selected);ms_add(m,m->anchor);}}
+}
+static void fm_toggle(int i){                      /* Ctrl+click */
+    fm_seed();
+    MSel*m=&g_msel[fm_current];unsigned long long h=fm_hash_at(i);
+    if(ms_has(m,h)){
+        ms_remove(m,h);
+        if(fm_selected==i){fm_selected=-1;for(int k=0;k<fm_count;k++)if(ms_has(m,fm_hash_at(k))){fm_selected=k;break;}}
+    }else{ms_add(m,h);fm_selected=i;}
+    m->anchor=h;
+}
+static void fm_range(int i,int add){               /* Shift+click / Shift+arrows: anchor .. i */
+    fm_seed();
+    MSel*m=&g_msel[fm_current];int a=-1;
+    for(int k=0;m->n&&k<fm_count;k++)if(fm_hash_at(k)==m->anchor){a=k;break;}
+    if(a<0){a=i;m->anchor=fm_hash_at(i);}
+    if(!add)ms_clear(m);
+    for(int k=a<i?a:i;k<=(a<i?i:a);k++)ms_add(m,fm_hash_at(k));
+    fm_selected=i;
+}
+static void fm_select_all(void){
+    MSel*m=&g_msel[fm_current];
+    if(!fm_count)return;
+    ms_clear(m);for(int i=0;i<fm_count;i++)ms_add(m,fm_hash_at(i));
+    if(fm_selected<0||fm_selected>=fm_count)fm_selected=0;
+    m->anchor=fm_hash_at(fm_selected);
+}
+static const char* fm_base(const char*p){const char*b=p;for(;*p;p++)if(*p=='/')b=p+1;return b;}
+static void fm_q_error(const char*why){notif_add("File transfer",why);}
+static void fm_queue_start(int kind,const PathItem*src,int n,const char*dstdir){
+    for(int i=0;i<n;i++)g_q[i]=src[i];
+    fmv_pcopy(g_qdst,dstdir,(int)sizeof g_qdst);
+    g_qkind=kind;g_qi=0;g_qn=n;
+}
+/* Once per frame: when no transfer is running, take the next item (or a run of up to 32 files to delete). */
+static void fm_queue_pump(void){
+    if(!g_qn||ftj_active()||xfer_remote)return;
+    if(g_qi>=g_qn){
+        g_qn=0;xfer_hide_window();xfer_refresh_filemanagers();
+        notif_add("File transfer",g_qkind==FTK_DELETE?"Selected items deleted":"Selected items copied");
+        return;
+    }
+    PathItem*it=&g_q[g_qi];
+    if(g_qkind==FTK_DELETE){
+        if(!ft_exists(it->path)){g_qi++;return;}                  /* already gone with a selected parent */
+        if(it->is_dir){
+            g_qi++;
+            if(xfer_begin_delete(it->path,1,fm_base(it->path))!=0){g_qn=0;fm_q_error(ft_err);xfer_refresh_filemanagers();}
+            return;
+        }
+        const char*list[UNLINKV_MAX_PATHS];static char pack[UNLINKV_MAX_BYTES];int k=0,len=0;
+        while(g_qi+k<g_qn&&k<UNLINKV_MAX_PATHS){
+            PathItem*f=&g_q[g_qi+k];int l=slen(f->path)+1;
+            if(f->is_dir||len+l>UNLINKV_MAX_BYTES||!ft_exists(f->path))break;
+            list[k]=pack+len;for(int q=0;q<l;q++)pack[len+q]=f->path[q];
+            len+=l;k++;
+        }
+        long done=(long)sys_unlink_many(pack,(unsigned long)len,k);
+        if(done<0){done=0;while(done<k&&(long)sys_unlink(list[done])==0)done++;}
+        g_qi+=(int)done;
+        if(done<k){g_qn=0;fm_q_error("could not delete every item");xfer_refresh_filemanagers();}
+        else xfer_refresh_filemanagers();
+        return;
+    }
+    g_qi++;
+    const char*name=fm_base(it->path);char dname[40],dpath[220];int di=0;
+    fm_build_path(dpath,sizeof dpath,g_qdst,name);
+    if(ft_exists(dpath)){const char*c="copy_";while(*c)dname[di++]=*c++;}
+    while(*name&&di<38)dname[di++]=*name++;
+    dname[di]=0;
+    fm_build_path(dpath,sizeof dpath,g_qdst,dname);
+    const char*why=0;
+    if(!ft_exists(it->path))why="source no longer exists";
+    else if(ft_exists(dpath))why="copy_ name already exists here";
+    else if(xfer_begin(it->path,dpath,it->is_dir,dname)!=0)why=ft_err;
+    if(why){g_qn=0;fm_q_error(why);xfer_hide_window();xfer_refresh_filemanagers();}
+}
 static int fm_menu_build(FmMenuItem*mi,int result,int sel){
     int img=sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_image_name(fm_entries[sel].name);
-    return fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img);
+    int n=fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img);
+    if(sel>=0&&fm_sel_count()>1)for(int q=0;q<n;q++){int id=mi[q].id;if(id==FMX_OPEN||id==FMX_OPENLOC||id==FMX_WALLPAPER||id==FMX_RENAME||id==FMX_PROPS)mi[q].enabled=0;}
+    return n;
 }
 static void fm_open_item(int i){
     if(i<0||i>=fm_count)return;
@@ -5922,13 +6040,36 @@ static void fm_do_action(int id){
         return;
     }
     if(id==FMX_NEWFOLDER){if(!fm_result_mode()){le_init(&fm_dlg_le,fm_dlg_buf,FM_NAME_CAP,0);fm_dialog=3;fm_dlg_has_err=0;}return;}
+    int multi=sel>=0&&fm_sel_count()>1;
+    if(multi&&(id==FMX_OPEN||id==FMX_OPENLOC||id==FMX_WALLPAPER||id==FMX_RENAME||id==FMX_PROPS))return;
+    if((id==FMX_COPY||id==FMX_CUT)&&multi){
+        g_nclips=fm_sel_list(g_clips);
+        int p=fmz_put_u64(fm_clip,0,(u64)g_nclips);p=fmz_put_str(fm_clip,p," items");fm_clip[p]=0;
+        fm_has_clip=1;fm_clip_cut=(id==FMX_CUT);
+        return;
+    }
     if((id==FMX_COPY||id==FMX_CUT)&&sel>=0){
+        g_nclips=0;
         int ci=0;while(fm_entries[sel].name[ci]&&ci<31){fm_clip[ci]=fm_entries[sel].name[ci];ci++;}fm_clip[ci]=0;
         fm_has_clip=1;fm_clip_cut=(id==FMX_CUT);fm_clip_is_dir=fm_entries[sel].is_dir;
         fm_entry_rel_dir(sel,fm_clip_path,(int)sizeof fm_clip_path);
         return;
     }
     if(id==FMX_PASTE&&fm_has_clip&&!fm_result_mode()){
+        if(g_qn){fm_q_error("the previous transfer is still finishing");return;}
+        if(g_nclips){
+            if(!fm_clip_cut){fm_queue_start(FTK_COPY,g_clips,g_nclips,fm_path);return;}
+            int failed=0;                                    /* move: one rename each */
+            for(int i=0;i<g_nclips;i++){
+                char to[220];fm_build_path(to,sizeof to,fm_path,fm_base(g_clips[i].path));
+                if(fmv_pstreq(to,g_clips[i].path))continue;  /* already here */
+                if(ft_exists(to)||sys_rename(g_clips[i].path,to)!=0)failed++;
+            }
+            fm_has_clip=0;g_nclips=0;
+            fm_fill(1);
+            if(failed)fm_q_error("some items could not be moved");
+            return;
+        }
         char spath[220];
         fm_build_path(spath,sizeof(spath),fm_clip_path,fm_clip);
         char dpath_probe[220];
@@ -6345,7 +6486,7 @@ static void draw_files_content(int wi){
         int vis=fmv_list_vis(&L);
         for(int i=scroll;i<cnt&&i<scroll+vis;i++){
             FmRect r;if(!fmv_item_rect(&L,cnt,scroll,i,&r))continue;
-            int ry=y+r.y,isel=(i==sel),ihov=(i==hov);u32 rbg=0x0D1117;
+            int ry=y+r.y,isel=fm_is_sel(i),ihov=(i==hov);u32 rbg=0x0D1117;
             if(isel){fm_tint(bx,ry,r.w,r.h,cfg_accent,46);rbg=0x16273B;}
             else if(ihov){rect(bx,ry,r.w,r.h,0x161B22);rbg=0x161B22;}
             const FsEnt*e=&fml_states[wi].entries[i];
@@ -6371,7 +6512,7 @@ static void draw_files_content(int wi){
     }else{
         for(int i=0;i<cnt;i++){
             FmRect r;if(!fmv_item_rect(&L,cnt,scroll,i,&r))continue;
-            int cx=x+r.x,cy=y+r.y,isel=(i==sel),ihov=(i==hov);u32 rbg=0x0D1117;
+            int cx=x+r.x,cy=y+r.y,isel=fm_is_sel(i),ihov=(i==hov);u32 rbg=0x0D1117;
             if(isel){fm_tint(cx+3,cy+3,r.w-6,r.h-6,cfg_accent,46);outline(cx+3,cy+3,r.w-6,r.h-6,cfg_accent);rbg=0x16273B;}
             else if(ihov){rect(cx+3,cy+3,r.w-6,r.h-6,0x161B22);rbg=0x161B22;}
             const FsEnt*e=&fml_states[wi].entries[i];
@@ -6415,8 +6556,9 @@ static void draw_files_content(int wi){
     if(fm_paste_err[0])text(x+10,sb+3,fm_paste_err,RED,0x161B22);
     else{
         char stat[120];long long ssz=-1;
-        if(sel>=0&&sel<cnt&&!fml_states[wi].entries[sel].is_dir)ssz=(long long)fml_states[wi].entries[sel].size;
-        fmv_status(stat,(int)sizeof stat,cnt,sel>=0?1:0,ssz,result&&g_li.state==LI_SCANNING,g_li.nfiles);
+        int nsel=fm_sel_count();
+        if(nsel==1&&sel>=0&&sel<cnt&&!fml_states[wi].entries[sel].is_dir)ssz=(long long)fml_states[wi].entries[sel].size;
+        fmv_status(stat,(int)sizeof stat,cnt,nsel,ssz,result&&g_li.state==LI_SCANNING,g_li.nfiles);
         text(x+10,sb+3,stat,DIM,0x161B22);
         int sl=slen(stat)*8;
         if(v->trunc)text(x+10+sl+16,sb+3,"(more items than can be shown)",YELLOW,0x161B22);
@@ -6433,7 +6575,9 @@ static void draw_files_content(int wi){
         rect(ddx,ddy,dw,dh,0x1C2128);outline(ddx,ddy,dw,dh,RED);
         rect(ddx,ddy,dw,24,0x2A1010);hline(ddx,ddy+24,dw,0x5A2020);
         text_center(ddx+dw/2,ddy+4,"Delete?",RED,0x2A1010);
-        text_center(ddx+dw/2,ddy+34,fm_entries[fm_selected].name,TEXT,0x1C2128);
+        {int ns=fm_sel_count();char what[24];
+         if(ns>1){int p=fmz_put_u64(what,0,(u64)ns);p=fmz_put_str(what,p," items");what[p]=0;}
+         text_center(ddx+dw/2,ddy+34,ns>1?what:fm_entries[fm_selected].name,TEXT,0x1C2128);}
         int yhov=in_box(mouse_x,mouse_y,ddx+30,ddy+60,80,22);
         int nhov=in_box(mouse_x,mouse_y,ddx+dw-110,ddy+60,80,22);
         rect(ddx+30,ddy+60,80,22,yhov?RED:0x6B1010);outline(ddx+30,ddy+60,80,22,RED);
@@ -6580,6 +6724,12 @@ static void fm_click(int hit){
                         int ddx=w->x+(cw2-dw)/2;
                         int ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
                         if(in_box(mouse_x,mouse_y,ddx+30,ddy+60,80,22)){
+                            if(g_qn){fm_q_error("the previous transfer is still finishing");fm_dialog=0;return;}
+                            if(fm_sel_count()>1){
+                                int n=fm_sel_list(g_pick);
+                                fm_queue_start(FTK_DELETE,g_pick,n,"");
+                                fm_selected=-1;fm_dialog=0;return;
+                            }
                             char dpath[220];
                             fm_entry_full(fm_selected,dpath,sizeof(dpath));
                             ft_err="";
@@ -6711,9 +6861,15 @@ static void fm_click(int hit){
     /* the files */
     if(fmv_in(&L.body,rx,ry)){
         int it=fmv_item_at(&L,fm_count,fm_scroll,rx,ry);
-        if(it<0){fm_selected=-1;fm_last_fi=-1;fm_dialog=0;fm_ctx_open=0;return;}
+        int mods=fm_chooser==CH_F_NONE?sys_mods()&(MOD_SHIFT|MOD_CTRL):0;
+        if(it<0){if(!mods)fm_select_one(-1);fm_last_fi=-1;fm_dialog=0;fm_ctx_open=0;return;}
+        if(mods){                                            /* Ctrl toggles, Shift takes a range; neither is half a double-click */
+            if(mods&MOD_SHIFT)fm_range(it,(mods&MOD_CTRL)!=0);else fm_toggle(it);
+            fm_last_fi=-1;fm_dialog=0;fm_ctx_open=0;FV.search_focus=0;
+            return;
+        }
         if(it==fm_last_fi&&(g_now_ticks-fm_last_tick)<FM_DBLCLICK_TICKS){fm_last_fi=-1;fm_last_tick=0;fm_activate(it);return;}
-        fm_selected=it;fm_last_fi=it;fm_last_tick=g_now_ticks;fm_dialog=0;fm_ctx_open=0;
+        fm_select_one(it);fm_last_fi=it;fm_last_tick=g_now_ticks;fm_dialog=0;fm_ctx_open=0;
         if(FV.det_auto)FV.details=1;
         {FmLayout L2;fm_layout(hit,&L2);fm_scroll=fmv_reveal(&L2,fm_count,fm_scroll,it);}      /* the details panel opening can change the width */
     }
@@ -6727,7 +6883,9 @@ static void fm_rclick(int wi){
     int rx=mouse_x-w->x,ry=mouse_y-(w->y+TITLEBAR_H);
     if(!fmv_in(&L.body,rx,ry))return;                     /* only the file area has a menu */
     int it=fmv_item_at(&L,fm_count,fm_scroll,rx,ry);
-    fm_selected=it;fm_dialog=0;FV.search_focus=0;
+    if(it>=0&&fm_multi()&&fm_is_sel(it))fm_selected=it;      /* on a selected item: the menu is for the whole selection */
+    else fm_select_one(it);
+    fm_dialog=0;FV.search_focus=0;
     fm_ctx_x=mouse_x;fm_ctx_y=mouse_y;fm_ctx_hov=-1;fm_ctx_open=1;
 }
 
@@ -6752,6 +6910,7 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
     }
     if(ctrl){
         if(ch=='f'||ch=='F'){FV.search_focus=1;return 1;}
+        if((ch=='a'||ch=='A')&&fm_chooser==CH_F_NONE){fm_select_all();return 1;}
         if(ch=='c'||ch=='C'){fm_do_action(FMX_COPY);return 1;}
         if(ch=='x'||ch=='X'){fm_do_action(FMX_CUT);return 1;}
         if(ch=='v'||ch=='V'){fm_do_action(FMX_PASTE);return 1;}
@@ -6759,7 +6918,8 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
         return 0;
     }
     if((ch>=FMK_UP&&ch<=FMK_END)||ch==FMK_PGUP||ch==FMK_PGDN){
-        fm_selected=fmv_nav(&L,fm_count,fm_selected,ch);
+        {int to=fmv_nav(&L,fm_count,fm_selected,ch);
+         if(shift&&to>=0&&fm_selected>=0&&fm_chooser==CH_F_NONE)fm_range(to,0);else fm_select_one(to);}
         if(FV.det_auto&&fm_selected>=0)FV.details=1;
         {FmLayout L2;fm_layout(wi,&L2);fm_scroll=fmv_reveal(&L2,fm_count,fm_scroll,fm_selected);}
         return 1;
@@ -6767,7 +6927,7 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
     if(ch=='\n'||ch=='\r'){fm_activate(fm_selected);return 1;}
     if(ch==8||ch==127){fm_go_up();return 1;}
     if(ch==FMK_DELETE){fm_do_action(FMX_DELETE);return 1;}
-    if(ch==27){if(fm_ctx_open)fm_ctx_open=0;else if(fm_search_active())fm_search_clear();else fm_selected=-1;return 1;}
+    if(ch==27){if(fm_ctx_open)fm_ctx_open=0;else if(fm_search_active())fm_search_clear();else fm_select_one(-1);return 1;}
     if(ch>=32&&ch<127){FV.search_focus=1;{char c=(char)ch;le_type(&FV.le,c);}fm_search_changed();return 1;}   /* typing starts a search */
     return 0;
 }
@@ -7483,6 +7643,7 @@ int main(void){
             draw_calendar(cardx+SC(2),y2+SC(16),cardw-SC(4),g_mo,g_yr,g_dy);
         }
         xfer_pump();   /* give a running file copy its slice of this frame */
+        fm_queue_pump(); /* the next item of a multi-selection */
         reap_poll();   /* finish off processes whose kill had to wait for a disk operation */
         wm_sort();
         for(int si=0;si<win_count;si++){

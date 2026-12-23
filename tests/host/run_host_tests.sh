@@ -134,7 +134,7 @@ check "desktop: the three right-click menus (Notepad, terminal, dialog fields) o
 check "desktop: a pick becomes the clipboard first, then is pasted into the window it came from" "grep -aq 'sys_clip_set(t,(uint64_t)n,1);' $D && grep -aq 'npx_ctx_do(wi,CM_PASTE);pasted=1;' $D"
 UF="-ffreestanding -fno-stack-protector -mno-red-zone -mno-mmx -mno-sse -mno-sse2 -O2 -nostdlib -fno-pic -mcmodel=large"
 check "kernel: scheduler.c and syscall.c compile" "gcc -fsyntax-only -ffreestanding -I include kernel/proc/scheduler.c && gcc -fsyntax-only -ffreestanding -I include kernel/arch/x86_64/syscall.c"
-check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3, FSSEQ, FSSTAT, UNLINKV and RTCSET point at their handlers" "python3 - <<'PY'
+check "kernel: the syscall table has exactly SYSCALL_COUNT entries; TTYFG, READDIR3, FSSEQ, FSSTAT, UNLINKV, RTCSET and MODS point at their handlers" "python3 - <<'PY'
 import re,sys
 s=open('kernel/arch/x86_64/syscall.c').read(); h=open('include/kernel/syscall.h').read()
 i=s.index('static syscall_fn_t syscall_table[SYSCALL_COUNT] = {'); j=s.index('};',i)
@@ -142,7 +142,7 @@ e=[x.strip() for x in s[i:j].split('{',1)[1].split(',') if x.strip()]
 c=int(re.search(r'#define SYSCALL_COUNT\\s+(\\d+)',h).group(1)); n=int(re.search(r'#define SYS_TTYFG\\s+(\\d+)',h).group(1))
 w=int(re.search(r'#define SYS_WAIT_NONBLOCK\\s+(\\d+)',h).group(1))
 r3=int(re.search(r'#define SYS_READDIR3\\s+(\\d+)',h).group(1)); fq=int(re.search(r'#define SYS_FSSEQ\\s+(\\d+)',h).group(1)); fs=int(re.search(r'#define SYS_FSSTAT\\s+(\\d+)',h).group(1)); uv=int(re.search(r'#define SYS_UNLINKV\\s+(\\d+)',h).group(1))
-sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and e[fs]=='sys_fsstat' and r3==n+1 and e[uv]=='sys_unlinkv' and fq==c-4 and fs==c-3 and uv==c-2 and e[c-1]=='sys_rtcset' and c==67 else 1)
+sys.exit(0 if len(e)==c and e[n]=='sys_ttyfg' and e[w]=='sys_wait_nonblock' and e[r3]=='sys_readdir3' and e[fq]=='sys_fsseq' and e[fs]=='sys_fsstat' and r3==n+1 and e[uv]=='sys_unlinkv' and fq==c-5 and fs==c-4 and uv==c-3 and e[c-2]=='sys_rtcset' and e[c-1]=='sys_mods' and c==68 else 1)
 PY"
 check "user library and kernel agree on the SYS_TTYFG number" "[ \"\$(grep -o '#define SYS_TTYFG *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_TTYFG *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
 check "user library and kernel agree on the SYS_READDIR3, SYS_FSSEQ, SYS_FSSTAT and SYS_UNLINKV numbers" "[ \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSTAT *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_READDIR3 *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_FSSEQ *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ] && [ \"\$(grep -o '#define SYS_UNLINKV *[0-9]*' include/kernel/syscall.h | grep -o '[0-9]*\$')\" = \"\$(grep -o '#define SYS_UNLINKV *[0-9]*' user/lib/syscall.h | grep -o '[0-9]*\$')\" ]"
@@ -159,7 +159,7 @@ check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manage
 check "desktop: every frame drives the library index and the pointer / drag state" "grep -aq 'fm_index_frame();' $D && grep -aq 'fm_frame_input();' $D"
 check "desktop: file operations take their paths from fm_entry_full / fm_entry_sibling (so they work on library and search results)" "[ \$(grep -ac 'fm_entry_full(fm_selected' $D) -ge 4 ] && [ \$(grep -ac 'fm_entry_sibling(fm_selected,fm_dlg_buf,np,' $D) -eq 1 ] && ! grep -aq 'fm_build_path(op,sizeof(op),fm_path' $D && ! grep -aq 'fm_build_path(dpath,sizeof(dpath),fm_path,fm_entries' $D"
 check "desktop: the File Manager window opens 900x580 with a 600x360 minimum and a fresh view state" "grep -aq 'open_files_ex(CH_F_NONE,\"File Manager\",900,580,0)' $D && grep -aq 'wm_new(WIN_FILES,ox,oy,ww,wh,title' $D && grep -aq 'wins\[i\].min_w=600;wins\[i\].min_h=360;' $D && grep -aq 'zero_bytes(&fmv_states\[i\]' $D"
-check "desktop: the context menu is drawn from the tested menu model, over everything else in the window" "grep -aq 'fm_menu_build(mi,result,sel)' $D && grep -aq 'return fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img)' $D && grep -aq 'fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W' $D"
+check "desktop: the context menu is drawn from the tested menu model, over everything else in the window" "grep -aq 'fm_menu_build(mi,result,sel)' $D && grep -aq 'int n=fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img)' $D && grep -aq 'fmv_menu_place(fm_ctx_x,fm_ctx_y,FMV_MENU_W' $D"
 check "desktop: the diagnostic commands fsseq / lsl / lib run before the built-in command chain" "grep -aq 'if(tcmd_fs(cmd))return;' $D && grep -aq 'tc_word(cmd,\"lib\")' $D && grep -aq 'sys_readdir3(path,ents,64,0)' $D && grep -aq 'li_run(&g_li,li_sys_list,0,100000)' $D"
 check "kernel: a program's stdout AND stdin use its terminal owner's queues" "[ \$(grep -c 'term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid)' kernel/arch/x86_64/syscall.c) -eq 2 ]"
 check "kernel: spawn mode 2 attaches the child to the caller's terminal" "grep -q 'if (a3 == 2)' kernel/arch/x86_64/syscall.c && grep -q 'child->tty_pid = tty_owner(me->pid, me->tty_pid)' kernel/arch/x86_64/syscall.c"
@@ -652,6 +652,12 @@ cp "$ROOT/tests/host/clock_ui_test.c" "$DW/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/clkt" "$DW/clock_ui_test.c" -lm && timeout 120 "$DW/clkt" > "$DW/clkt.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "Set date and time in the real desktop.c: steppers, UTC conversion, refusal, cancel ($(grep -c '^  ok' "$DW/clkt.out") checks)" || { grep FAIL "$DW/clkt.out" | head; bad "clock UI test"; }
 check "SYS_RTCSET: kernel and user library agree on 66, and it is table entry 66, right after UNLINKV" "grep -q '^#define SYS_RTCSET  *66' \"$ROOT/include/kernel/syscall.h\" && grep -q '^#define SYS_RTCSET  *66' \"$ROOT/user/lib/syscall.h\" && awk '/^    sys_unlinkv,/{a=NR} /^    sys_rtcset,/{b=NR} END{exit !(a&&b==a+1)}' \"$ROOT/kernel/arch/x86_64/syscall.c\""
+echo "== File Manager multi-select in the real desktop.c"
+cp "$ROOT/tests/host/msel_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/mst" "$DW/msel_ui_test.c" -lm && timeout 120 "$DW/mst" > "$DW/mst.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "multi-select: Ctrl/Shift clicks, keys, menu, delete, move, copy queue ($(grep -c '^  ok' "$DW/mst.out") checks)" || { grep FAIL "$DW/mst.out" | head; bad "multi-select UI test"; }
+check "SYS_MODS: kernel and user library agree on 67, and the driver exports keyboard_mods" "grep -q '^#define SYS_MODS  *67' \"$ROOT/include/kernel/syscall.h\" && grep -q '^#define SYS_MODS  *67' \"$ROOT/user/lib/syscall.h\" && grep -q '^int  *keyboard_mods' \"$ROOT/kernel/drivers/keyboard.c\""
+check "main loop: fm_queue_pump() runs right after xfer_pump()" "grep -v '^ *//' \"$ROOT/user/src/desktop.c\" | awk '/ xfer_pump[(][)];/{a=NR} / fm_queue_pump[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
