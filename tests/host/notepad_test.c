@@ -175,6 +175,8 @@ int main(void) {
     expect(tx_row_of(D(), D()->cursor) == tx_rows(D()) - 1 && D()->anchor != D()->cursor, "dragging below the text selects down to the last row");
     npx_mouse_down(wi, G().ta_x + 1, G().ta_y + 4, 1); npx_mouse_drag(wi, G().ta_x + 600, G().ta_y + 4 + 16); npx_mouse_up(wi);
     expect(D()->cursor == D()->len, "dragging past the right end of the last line selects to its end");
+    { click_text(0, 2); npx_shift = 1; click_text(1, 4); int at = D()->cursor; expect(D()->anchor == 2 && at > 2 && tx_row_of(D(), at) == 1, "Shift+click selects from the cursor to the pointer");
+      click_fast(G().ta_x + 8 * 8 + 1, G().ta_y + 4); npx_mouse_up(wi); click_fast(G().ta_x + 8 * 8 + 1, G().ta_y + 4); npx_mouse_up(wi); expect(D()->anchor == 2 && D()->cursor == 8, "a quick second Shift+click keeps the start: no word select"); npx_shift = 0; click_text(0, 0); }
     KS(1005); K(1003); expect(!tx_has_sel(D()), "an arrow key without Shift collapses the selection");
     K(1005); KS(1004); KS(1004); KS(1004); expect(tx_has_sel(D()) && D()->cursor - D()->anchor == 3, "Shift+Right extends the selection one character at a time");
     K('X'); expect(doc_is("Xha beta gamma\nsecond line here") && !tx_has_sel(D()), "typing replaces the selection (\"alp\" became \"X\") and leaves a plain caret");

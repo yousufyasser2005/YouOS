@@ -54,3 +54,6 @@ Rename, New Folder and Properties (owner, permissions) used to append and backsp
 ## Not done
 Shift+click (the desktop learns about Shift only from key events, not at a click: it needs a modifier-state source from the kernel),
 double-click to select a word, the lock-screen / account / youdo password boxes (still append-only `text_input_key`).
+
+Since v52 Shift+click extends the selection here, in the File Manager and Settings search boxes and in Notepad
+(the held keys come from `SYS_MODS`).

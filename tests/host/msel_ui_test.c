@@ -239,6 +239,15 @@ int main(void) {
     printf("== a selection does not follow into another folder\n");
     fm_goto(FMV_FOLDER, 0, "test", 1); paint(0); expect(fm_sel_count() == 0, "nothing is selected after navigating");
     mclick("test.jpg", 0); expect(fm_sel_count() == 1, "and a click there selects only that");
+    printf("== Shift+click in text fields\n");
+    { fm_goto(FMV_FOLDER, 0, "", 1); paint(0); mclick("big.bin", 0); fm_do_action(FMX_RENAME);
+      int fx = (900 - 320) / 2 + 8 + 4, fy = (720 - TITLEBAR_H - FM_NAME_DLG_H) / 2 + 48 + 10; LineEdit* e = fm_dlg_le_of(W, 1); int a, b;
+      click(fx + 8 * 1, fy); mouse_btn = 0; fld_drag_frame(); expect(!le_has_sel(e) && e->cursor == 1, "a plain click places the cursor");
+      fake_mods = MOD_SHIFT; click(fx + 8 * 5, fy); le_sel(e, &a, &b); expect(a == 1 && b == 5, "Shift+click in the Rename field selects up to there");
+      click(fx + 8 * 3, fy); le_sel(e, &a, &b); expect(a == 1 && b == 3, "another Shift+click keeps the same start");
+      fake_mods = 0; fm_dialog = 0;
+      FmLayout L = lay(); le_set(&fmv_states[W].le, "abcdefgh"); int sx = L.search.x + 26, sy = L.search.y + L.search.h / 2; LineEdit* q = &fmv_states[W].le;
+      click(sx + 8 * 2, sy); fake_mods = MOD_SHIFT; click(sx + 8 * 6, sy); fake_mods = 0; le_sel(q, &a, &b); expect(a == 2 && b == 6, "Shift+click in the search box selects"); }
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

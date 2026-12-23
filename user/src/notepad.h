@@ -581,6 +581,7 @@ static void npx_draw(int wi) {
     if (n->mode == NPM_FILE) npx_draw_dialog(wi, &g);
     else if (n->mode == NPM_CONFIRM || n->mode == NPM_MSG) npx_draw_box(wi, &g);
 }
+static int npx_shift;                  /* Shift was held at this click: set by the desktop before npx_mouse_down() */
 /* the desktop skips redrawing an idle frame; Notepad needs frames while a message is fading or a drag is active */
 static int npx_needs_frames(int wi) { NpWin* n = &npx[wi]; return n->used && (n->drag || (n->status[0] && (long long)g_now_ticks < n->status_until)); }
 
@@ -617,7 +618,7 @@ static int npx_mouse_down(int wi, int mx, int my, int button) {
         int fx = dl.x + 10 + 11 * NPX_CW, fw = dl.w - 20 - 11 * NPX_CW;
         if (in_box(mx, my, fx, dl.name_y, fw, 22)) {
             int first = n->fn.cursor > (fw - 12) / NPX_CW - 1 ? n->fn.cursor - ((fw - 12) / NPX_CW - 1) : 0;
-            le_click(&n->fn, first + (mx - fx - 6 + NPX_CW / 2) / NPX_CW, 0);
+            le_click(&n->fn, first + (mx - fx - 6 + NPX_CW / 2) / NPX_CW, npx_shift);
         }
         return 1;
     }
@@ -668,8 +669,9 @@ static int npx_mouse_down(int wi, int mx, int my, int button) {
         tx_layout(d, g.cols);
         int row, col; npx_text_pos(wi, mx, my, &row, &col);
         n->click_n = np_click_count(n->click_n, n->click_tick, n->click_x, n->click_y, (long long)g_now_ticks, mx, my, NPX_DBLCLICK_TICKS);
+        if (npx_shift) n->click_n = 1;               /* Shift+click extends; it never picks a word or a line */
         n->click_tick = (long long)g_now_ticks; n->click_x = mx; n->click_y = my;
-        tx_click(d, row, col, 0);
+        tx_click(d, row, col, npx_shift);
         if (n->click_n == 2) tx_select_word_at(d, d->cursor);
         else if (n->click_n == 3) tx_select_line_at(d, d->cursor);
         n->drag = 1; cursor_blink = 0;

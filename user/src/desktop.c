@@ -6656,7 +6656,8 @@ static void fm_search_changed(void){fm_fill(0);}
 static void fm_search_clear(void){le_init(&FV.le,FV.sbuf,(int)sizeof FV.sbuf,0);FV.search_focus=0;fm_fill(0);}
 
 /* ---- the Rename / New Folder / Properties text fields: mouse, keyboard, commit ---- */
-static void fld_click(int x,int w,LineEdit*e){le_click(e,le_col_at(e,mouse_x-(x+4),(w-8)/8),0);}      /* x,w = the box drawn by fld_draw */
+static int click_shift(void){return (sys_mods()&MOD_SHIFT)!=0;}        /* Shift+click extends the selection */
+static void fld_click(int x,int w,LineEdit*e){le_click(e,le_col_at(e,mouse_x-(x+4),(w-8)/8),click_shift());}      /* x,w = the box drawn by fld_draw */
 /* a press in a field (which: 1 = fm_dlg_le, 2 = fm_prop_le) places the cursor and starts a drag: while the button stays down the selection follows the pointer */
 static struct{int wi,which,x,w;}g_fld_drag={-1,0,0,0};
 static void fld_press(int x,int w,int which){fld_click(x,w,fm_dlg_le_of(fm_current,which));g_fld_drag.wi=fm_current;g_fld_drag.which=which;g_fld_drag.x=x;g_fld_drag.w=w;}
@@ -6828,7 +6829,7 @@ static void fm_click(int hit){
         FV.search_focus=1;
         int col=(rx-(L.search.x+26))/8;if(col<0)col=0;
         int first=0,maxc=(L.search.w-26-22)/8;if(FV.le.cursor>maxc-1)first=FV.le.cursor-(maxc-1);
-        le_click(&FV.le,fmv_imin(col+first,FV.le.len),0);
+        le_click(&FV.le,fmv_imin(col+first,FV.le.len),click_shift());
         return;
     }
     if(fmv_in(&L.addr,rx,ry)){
@@ -6985,7 +6986,7 @@ static void settings_click(Win*w){
         int vs=sv_st.q.cursor>14?sv_st.q.cursor-14:0;
         int col=vs+(rx-(L.search.x+32)+4)/8;
         if(col<0)col=0;if(col>sv_st.q.len)col=sv_st.q.len;
-        le_click(&sv_st.q,col,0);
+        le_click(&sv_st.q,col,click_shift());
         return;
     }
     if(h.kind==SV_H_BODY&&!sv_searching(&sv_st)){
@@ -7384,6 +7385,7 @@ int main(void){
                     /* error dialog click — checked first (only meaningful
                      * for the Notepad window actually being clicked) */
                 if(w->id==WIN_NOTEPAD&&!w->minimized){
+                    npx_shift=click_shift();
                     npx_mouse_down(hit,mouse_x,mouse_y,1);
                     goto click_done;
                 }

@@ -658,6 +658,8 @@ gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/mst" "$DW/ms
 [ $rc -eq 0 ] && ok "multi-select: Ctrl/Shift clicks, keys, menu, delete, move, copy queue ($(grep -c '^  ok' "$DW/mst.out") checks)" || { grep FAIL "$DW/mst.out" | head; bad "multi-select UI test"; }
 check "SYS_MODS: kernel and user library agree on 67, and the driver exports keyboard_mods" "grep -q '^#define SYS_MODS  *67' \"$ROOT/include/kernel/syscall.h\" && grep -q '^#define SYS_MODS  *67' \"$ROOT/user/lib/syscall.h\" && grep -q '^int  *keyboard_mods' \"$ROOT/kernel/drivers/keyboard.c\""
 check "main loop: fm_queue_pump() runs right after xfer_pump()" "grep -v '^ *//' \"$ROOT/user/src/desktop.c\" | awk '/ xfer_pump[(][)];/{a=NR} / fm_queue_pump[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
+check "Shift+click reaches Notepad: npx_shift is set right before npx_mouse_down()" "grep -v '^ *//' \"$ROOT/user/src/desktop.c\" | awk '/npx_shift=click_shift[(][)];/{a=NR} /npx_mouse_down[(]hit/{b=NR} END{exit !(a&&b==a+1)}'"
+check "Shift+click: the Settings search box extends the selection" "grep -q 'le_click(&sv_st.q,col,click_shift())' \"$ROOT/user/src/desktop.c\""
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
