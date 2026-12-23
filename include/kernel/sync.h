@@ -34,6 +34,7 @@ void sync_process_died(uint32_t pid);
 extern kmutex_t storage_lock_m;
 void storage_lock(void);
 void storage_unlock(void);
+int  storage_lock_held(void);              /* held by anyone, the caller included */
 int  storage_busy_by_other(void);          /* true when another process holds it (best-effort callers skip work) */
 void storage_lock_init(void);
 

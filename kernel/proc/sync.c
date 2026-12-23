@@ -96,4 +96,5 @@ void storage_lock_info(uint32_t* owner, uint32_t* depth, uint32_t* waiters, uint
 }
 void storage_lock(void)      { kmutex_lock(&storage_lock_m); }
 void storage_unlock(void)    { kmutex_unlock(&storage_lock_m); }
+int  storage_lock_held(void) { return storage_lock_m.owner != 0; }
 int  storage_busy_by_other(void) { return kmutex_held_by_other(&storage_lock_m); }

@@ -650,6 +650,7 @@ static uint64_t sys_get_exec_arg(uint64_t buf, uint64_t bufsize, uint64_t a3, ui
 static uint64_t sys_shutdown(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5){
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
     syslog_write("SHUTDOWN","Clean shutdown");
+    syslog_flush();
     { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }   /* last disk write: the disk now says "clean" */
     __asm__ volatile("outw %0, %1"::"a"((uint16_t)0x2000),"Nd"((uint16_t)0x604));
     __asm__ volatile("outw %0, %1"::"a"((uint16_t)0x2000),"Nd"((uint16_t)0xB004));
@@ -658,6 +659,8 @@ static uint64_t sys_shutdown(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uin
 }
 static uint64_t sys_reboot(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5){
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+    syslog_write("SHUTDOWN","Reboot");
+    syslog_flush();
     { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }   /* the disk says "clean" before the reset */
     uint8_t tmp;
     do { __asm__ volatile("inb $0x64,%0":"=a"(tmp)); } while(tmp & 0x02);
@@ -735,6 +738,7 @@ static uint64_t sys_ticks(uint64_t a1,uint64_t a2,uint64_t a3,
     extern uint64_t scheduler_get_ticks(void);
     extern void sched_note_progress(void);
     sched_note_progress();                       /* the freeze detective: this process is alive and finishing frames */
+    syslog_tick();                               /* process context: a safe place to save new log lines */
     return scheduler_get_ticks();
 }
 static uint64_t sys_mouseread(uint64_t buf, uint64_t a2, uint64_t a3,

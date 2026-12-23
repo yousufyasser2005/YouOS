@@ -430,8 +430,13 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
             vga_puts_color("  [OK] /ycfs mounted\n", VGA_LIGHT_GREEN, VGA_BLACK);
             {   /* if the last session ended without a proper shutdown, the mount repaired the disk: say so in the log */
                 extern int ycfs_recovery_summary(char*, int);
+                extern const char* ycfs_recovery_note(void);
                 char rb[320];
-                if (ycfs_recovery_summary(rb, (int)sizeof rb)) syslog_write("YCFS", rb);
+                syslog_ready();                                  /* the saved log + this boot's marker; lines below belong to this boot */
+                if (ycfs_recovery_summary(rb, (int)sizeof rb)) {
+                    syslog_write("YCFS", rb);
+                    syslog_write("RECOVERY", ycfs_recovery_note());   /* the desktop shows this one as a notification */
+                }
             }
 
             /* Phase 3 self-test: deliberately simulates a crash mid-
@@ -693,6 +698,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
 
         } else if (kstrcmp(line, "reboot") == 0) {
             vga_puts_color("  Rebooting...\n", VGA_YELLOW, VGA_BLACK);
+            syslog_flush();
             { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }   /* needs interrupts: before the cli */
             /* Pulse the 8042 keyboard controller reset line */
             __asm__ volatile("cli");
@@ -704,6 +710,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
             __asm__ volatile("cli; hlt");
         } else if (kstrcmp(line, "shutdown") == 0) {
             vga_puts_color("  Shutting down...\n", VGA_YELLOW, VGA_BLACK);
+            syslog_flush();
             { extern void ycfs_shutdown_prepare(void); ycfs_shutdown_prepare(); }
             /* QEMU/Bochs debug exit port */
             __asm__ volatile("outw %0, %1" : : "a"((uint16_t)0x2000), "Nd"((uint16_t)0x604));

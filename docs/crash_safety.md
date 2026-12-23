@@ -32,9 +32,18 @@ The superblock carries `state` (0 = clean, 1 = mounted), `mount_count` and `reco
   5. free-inode counter recomputed.
   It never frees a block a file owns. A clean boot skips all of this (2 disk reads); the sweep costs a few hundred.
 * When the sweep ran, the boot screen says so and prints what it did ("freed N leaked block(s), moved N file(s) to
-  /lost+found, ..."); the syslog gets the same `YCFS` line (the syslog lives in RAM and starts empty at every boot, so
-  it only shows the current boot; `syslog ycfs` in the terminal shows just that line).
+  /lost+found, ..."); the syslog gets the same `YCFS` line (`syslog ycfs` in the terminal). After login the desktop
+  shows an "Unclean shutdown" notification, also when the sweep found nothing to repair.
 * `tools/ycfs.py` preserves the new fields, `info` shows them, `fsck --repair` leaves the disk marked clean.
+
+## The system log across restarts (v53)
+* The newest 8 KB of log lines are kept in `/ycfs/syslog.log` (root, 0644). Each boot adds `=== boot <date> UTC ===`.
+* `syslog_write` only changes RAM, because it also runs in interrupts. The file is written from the desktop's
+  per-frame `SYS_TICKS` (at most every 2 s, skipped while another operation holds the disk), at mount, and at
+  shutdown / reboot.
+* The file is always 8192 bytes, so rewriting it allocates nothing.
+* Lines not yet written are lost if the machine stops: up to about 2 s normally, more if the desktop itself is hung
+  or a long disk operation was running. A kernel panic line is not saved here (`crashlog` has the panic record).
 
 ## Limits
 * A file whose extension was cut short can keep blocks beyond its size (at most one chunk, 1 MiB); they belong to the

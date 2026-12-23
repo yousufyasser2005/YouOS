@@ -207,6 +207,10 @@ uint64_t ycfs_change_seq(void);
  * write: blocks a running write has set aside count as free, and the numbers may be off by a few blocks of that write. */
 void ycfs_get_stats(FsStat* out);
 int64_t ycfs_savefile(const char* path, const void* buf, uint32_t size);
+/* A file of the kernel's own in the root folder (the system log): written whoever is logged in, owned by root, 0644. */
+int64_t ycfs_save_system(const char* name, const void* buf, uint32_t size);
+/* One short line about this boot's repair, for the desktop's notification; 0 if no repair sweep ran. */
+const char* ycfs_recovery_note(void);
 /* Piecewise write: offset 0 creates/empties the file, later offsets append. */
 int64_t ycfs_write_chunk(const char* path, uint64_t offset, const void* buf, uint32_t len);
 int64_t ycfs_read_file(const char* path, void* buf, uint32_t max_size);

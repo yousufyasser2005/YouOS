@@ -696,6 +696,17 @@ check "main loop: fld_drag_frame() runs once per frame, right after the menu hov
 check "main loop: fm_thumb_update() runs once per frame, right after fm_fsz_update()" "grep -v '^ *//' \"$DSK\" | awk '/fm_fsz_update[(][)];/{a=NR} /fm_thumb_update[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 check "main loop: fm_fsz_update() runs once per frame, right after fld_drag_frame()" "grep -v '^ *//' \"$DSK\" | awk '/fld_drag_frame[(][)];/{a=NR} /fm_fsz_update[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 check "the Properties dialog height comes from FM_PROP_DLG_H everywhere (draw, click, field lookup): no hard-coded 190 or 200 left" "[ \$(grep -v '^ *//' \"$DSK\" | grep -o 'FM_PROP_DLG_H' | grep -c .) -eq 4 ] && ! grep -v '^ *//' \"$DSK\" | grep -q 'dh=190\|(d==4)?190:'"
+echo "== persistent system log (real syslog.c on the real ycfs.c, power cuts) and the repair notification"
+gcc -g -w -DSYSLOG_HOST_TEST -fsanitize=address,undefined -I "$ROOT/include" -o "$W/slog" "$ROOT/tests/host/syslog_test.c" "$ROOT/kernel/syslog.c" "$ROOT/kernel/fs/ycfs.c" && timeout 120 python3 "$ROOT/tests/host/syslog_test.py" "$W/slog" "$W/slogd" > "$W/slog.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "persistent system log ($(grep -c '^  ok' "$W/slog.out") checks)" || { grep -E 'FAIL|rror' "$W/slog.out" | head; bad "persistent system log"; }
+cp "$ROOT/tests/host/bootnote_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/bnt" "$DW/bootnote_ui_test.c" -lm && timeout 60 "$DW/bnt" > "$DW/bnt.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "repair notification in the real desktop.c ($(grep -c '^  ok' "$DW/bnt.out") checks)" || { grep FAIL "$DW/bnt.out" | head; bad "repair notification"; }
+K="$ROOT/kernel"
+check "main: the repair note is checked once, after login and before the main loop" "grep -v '^ *//' \"$DSK\" | awk '/lock_screen_run[(]LOCK_MODE_BOOT[)];/{a=NR} /^ *boot_note_check[(][)];/{b=NR;n++} /u64 last_ticks=0;/{c=NR} END{exit !(a&&n==1&&a<b&&b<c)}'"
+check "kernel: SYS_TICKS saves new log lines" "grep -qE '^ *syslog_tick[(][)];' $K/arch/x86_64/syscall.c"
+check "kernel: shutdown and reboot (syscalls and console) save the log before the disk is marked clean" "for f in $K/arch/x86_64/syscall.c $K/arch/x86_64/kernel_main.c; do awk '/^ *syslog_flush[(][)];/{a=NR} /ycfs_shutdown_prepare[(][)]; }/{n++; if(!a||NR-a>2)bad=1} END{exit !(n==2&&!bad)}' \$f || exit 1; done"
+check "kernel: the saved log is loaded at mount, before this boot's repair lines" "awk '/^ *syslog_ready[(][)];/{a=NR} /syslog_write[(]\"RECOVERY\"/{b=NR} END{exit !(a&&b&&a<b)}' $K/arch/x86_64/kernel_main.c"
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
 exit $fails

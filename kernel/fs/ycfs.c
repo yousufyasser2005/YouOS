@@ -21,6 +21,7 @@ static int initialized = 0;
 static void ycfs_journal_replay(void);
 static ycfs_recovery_t rec_info;
 static void ycfs_recover(void);
+static int rec_repaired(void);
 static int write_superblock(void);
 static int clear_dirent(uint32_t dir_inode, const char* name);
 
@@ -161,8 +162,7 @@ int ycfs_init(void) {
     write_superblock();
     ata_flush_now();
     if (rec_info.ran)
-        vga_puts_color(rec_info.leaked_freed || rec_info.remarked || rec_info.counter_fixed || rec_info.orphans_relinked || rec_info.counts_fixed
-                       || rec_info.inode_bits_fixed || rec_info.orphans_discarded || rec_info.inode_counter_fixed || rec_info.dup_names_removed
+        vga_puts_color(rec_repaired()
                        ? "  [OK] YCFS: unclean shutdown detected, disk repaired\n"
                        : "  [OK] YCFS: unclean shutdown detected, disk checked (nothing to repair)\n",
                        VGA_YELLOW, VGA_BLACK);
@@ -1272,6 +1272,20 @@ const ycfs_recovery_t* ycfs_recovery_info(void) { return &rec_info; }
 
 /* One line for the system log, e.g. "unclean shutdown: freed 257 leaked block(s), 1 file(s) examined ...". Returns 0
  * (and writes nothing) when no recovery ran this boot. */
+static int rec_repaired(void) {
+    return rec_info.leaked_freed || rec_info.remarked || rec_info.counter_fixed || rec_info.orphans_relinked || rec_info.counts_fixed
+        || rec_info.inode_bits_fixed || rec_info.orphans_discarded || rec_info.inode_counter_fixed || rec_info.dup_names_removed;
+}
+
+/* At most 61 characters: the desktop's notification text holds no more. */
+const char* ycfs_recovery_note(void) {
+    if (!rec_info.ran) return 0;
+    if (rec_info.double_claimed || rec_info.bad_pointers) return "Disk has errors. In Terminal, type: syslog ycfs";
+    if (rec_info.orphans_relinked) return "Disk repaired; some files were moved to /lost+found";
+    if (rec_repaired()) return "Disk repaired. In Terminal, type: syslog ycfs";
+    return "Disk checked, nothing needed repair";
+}
+
 int ycfs_recovery_summary(char* out, int cap) {
     if (!rec_info.ran || cap < 16) return 0;
     int pos = 0;
@@ -1879,6 +1893,25 @@ static int64_t ycfs_savefile_impl(const char* path, const void* buf, uint32_t si
     return w;
 }
 
+/* The kernel's own root-folder files. No permission check: the writer is whichever process happens to be running. */
+static int64_t ycfs_save_system_impl(const char* name, const void* buf, uint32_t size) {
+    if (!initialized) return -1;
+    uint32_t inode, type; uint64_t existing_size = 0;
+    if (ycfs_lookup(sb.root_inode, name, &inode, &type, &existing_size) != 0) {
+        if (ycfs_create(sb.root_inode, name, YCFS_TYPE_FILE, &inode) != 0) return -1;
+        existing_size = 0;
+    } else if (type != YCFS_TYPE_FILE) return -1;
+    ycfs_inode_t ni;
+    if (read_inode(inode, &ni) != 0) return -1;
+    if (ni.uid != YCFS_ROOT_UID || ni.gid != YCFS_ROOT_GID || ni.perm != 0644) {
+        ni.uid = YCFS_ROOT_UID; ni.gid = YCFS_ROOT_GID; ni.perm = 0644;
+        if (write_inode(inode, &ni) != 0) return -1;
+    }
+    int64_t w = ycfs_write(inode, 0, size, buf);
+    if (w >= 0 && existing_size > size) ycfs_truncate(inode, size);
+    return w;
+}
+
 /* Write a piece of a file: offset 0 creates the file (or empties an
  * existing one, keeping its owner and permissions); later pieces append at
  * the given offset. This is what lets the file manager copy files of any
@@ -2019,6 +2052,12 @@ int ycfs_list_dir3(const char* path, ycfs_entry3_t* entries, int max_entries, in
 int64_t ycfs_savefile(const char* path, const void* buf, uint32_t size) {
     storage_lock();
     int64_t r = ycfs_savefile_impl(path, buf, size);
+    storage_unlock();
+    return r;
+}
+int64_t ycfs_save_system(const char* name, const void* buf, uint32_t size) {
+    storage_lock();
+    int64_t r = ycfs_save_system_impl(name, buf, size);
     storage_unlock();
     return r;
 }

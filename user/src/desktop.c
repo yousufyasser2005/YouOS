@@ -19,6 +19,7 @@ typedef signed long    s64;
 #include "notiflist.h"          /* notification centre: which card is under the pointer, Copy / Copy All text (host-tested) */
 #include "cliphist.h"           /* clipboard history: the store, previews and the panel's keys / geometry (host-tested) */
 #include "fmtsize.h"            /* sizes and dates as text: 20 MB reads "20.0 MB" (host-tested) */
+#include "bootnote.h"           /* this boot's disk-repair line in the system log (host-tested) */
 #include "textwrap.h"           /* word wrap for notification text (host-tested) */
 #include "cfgstore.h"           /* versioned key=value settings store (host-tested) */
 #include "libindex.h"           /* library index (Pictures, Music, Videos ...), sorting and search (host-tested) */
@@ -972,13 +973,13 @@ static int tc_ieq(const char*a,const char*b,int n){for(int k=0;k<n;k++){char x=a
  * twenty lines, or just before them, never appeared. */
 #define SYSLOG_VIEW_LINES 24
 static void tc_syslog(const char*filter){
-    static char sbuf[8192];static int starts[512];
+    static char sbuf[8192];static int starts[1024];
     int n=(int)sys_readsyslog(sbuf,(int)sizeof sbuf-1);
     if(n<=0){tprint("Syslog empty.");return;}
     sbuf[n]=0;
     int lc=0,fl=0;while(filter[fl])fl++;
     starts[lc++]=0;
-    for(int i=0;i<n&&lc<511;i++)if(sbuf[i]=='\n')starts[lc++]=i+1;
+    for(int i=0;i<n&&lc<1023;i++)if(sbuf[i]=='\n')starts[lc++]=i+1;
     int shown[SYSLOG_VIEW_LINES],ns=0,total=0;
     for(int k=lc-1;k>=0;k--){                               /* newest first, keep the newest 24 that match */
         int a=starts[k],b=a;while(sbuf[b]&&sbuf[b]!='\n')b++;
@@ -7047,6 +7048,15 @@ static void wheel_dispatch(long wdelta){
                 }
 }
 
+/* After login: if the last session did not shut down properly, the kernel repaired or checked the disk at mount. */
+static void boot_note_check(void){
+    static char lb[8192];char msg[63];
+    int n=(int)sys_readsyslog(lb,(int)sizeof lb);
+    if(n<=0||!bn_find(lb,n,msg,(int)sizeof msg))return;
+    g_now_ticks=sys_ticks();            /* the popup's expiry counts from now */
+    notif_add("Unclean shutdown",msg);
+}
+
 int main(void){
     u64 info[5];
     {const char*bl="[desktop] build " YOUOS_BUILD "\n";int n=0;while(bl[n])n++;sys_write(1,bl,(u64)n);}
@@ -7068,6 +7078,7 @@ int main(void){
     tprint("YouOS Desktop v0.3");
     tprint("File manager + Notepad ready");
     tprint("Type 'help' for commands");
+    boot_note_check();
     u64 last_ticks=0;
 
     while(1){
