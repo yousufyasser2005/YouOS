@@ -8,13 +8,14 @@
  *   - word-wrapped layout for any column count, cursor <-> (row, column) mapping, and cursor
  *     movement over the wrapped rows (arrows, Home/End, words, pages, document ends)
  *   - line / column / character counters and the "modified" flag
- * Text is bytes, one column each, except Tab which advances to the next multiple of TX_TAB.
+ * Text is UTF-8, one column per character (utf8.h), except Tab which advances to the next multiple of TX_TAB.
  *
  * Userspace has no libc, so nothing here may turn into a memcpy/memset call: GCC's loop-to-memcpy
  * conversion is switched off for this whole header and structures are only copied field by field. */
 #ifndef TEXTEDIT_H
 #define TEXTEDIT_H
 #include "txarena.h"
+#include "utf8.h"
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -160,7 +161,9 @@ static int tx_edit(TxDoc* d, int pos, int del, const char* ins, int n, int kind)
     if (pos < 0) pos = 0; if (pos > d->len) pos = d->len;
     if (del < 0) del = 0; if (del > d->len - pos) del = d->len - pos;
     if (n < 0) n = 0;
-    if (d->len - del + n > TX_MAX_DOC) { n = TX_MAX_DOC - (d->len - del); if (n < 0) n = 0; d->flags |= TXF_TRUNC; }
+    if (d->len - del + n > TX_MAX_DOC) {
+        int room = TX_MAX_DOC - (d->len - del); n = room > 0 ? u8_snap(ins, n, room) : 0; d->flags |= TXF_TRUNC;   /* never half a character */
+    }
     if (del == 0 && n == 0) return 0;
     if (tx_reserve(d, d->len - del + n) != 0) { d->flags |= TXF_OOM; return 0; }
     tx_undo_push(d, pos, del, ins, n, kind);
@@ -201,7 +204,7 @@ static void tx_sel(const TxDoc* d, int* a, int* b) {
 }
 static int tx_has_sel(const TxDoc* d) { return d->anchor != d->cursor; }
 static void tx_set_cursor(TxDoc* d, int off, int extend) {
-    d->cursor = tx_clamp(d, off); if (!extend) d->anchor = d->cursor; d->merge_barrier = 1;
+    d->cursor = u8_snap(d->buf, d->len, tx_clamp(d, off)); if (!extend) d->anchor = d->cursor; d->merge_barrier = 1;
 }
 static void tx_select_all(TxDoc* d) { d->anchor = 0; d->cursor = d->len; d->merge_barrier = 1; d->want_col = -1; }
 static int tx_get_sel(const TxDoc* d, char* out, int max) {      /* selected bytes copied to out (not NUL terminated); returns the full length */
@@ -244,12 +247,13 @@ static int tx_delete_sel(TxDoc* d) { int a, b; tx_sel(d, &a, &b); return b > a ?
 static int tx_backspace(TxDoc* d) {
     if (tx_has_sel(d)) return tx_delete_sel(d);
     if (d->cursor <= 0) return 0;
-    tx_edit(d, d->cursor - 1, 1, 0, 0, TXK_BKSP); return 1;
+    int p = u8_prev(d->buf, d->len, d->cursor);
+    tx_edit(d, p, d->cursor - p, 0, 0, TXK_BKSP); return 1;
 }
 static int tx_delete_fwd(TxDoc* d) {
     if (tx_has_sel(d)) return tx_delete_sel(d);
     if (d->cursor >= d->len) return 0;
-    tx_edit(d, d->cursor, 1, 0, 0, TXK_DEL); return 1;
+    tx_edit(d, d->cursor, u8_size(d->buf, d->len, d->cursor), 0, 0, TXK_DEL); return 1;
 }
 /* Clean text from outside (a file, the clipboard) for the editor: CRLF and lone CR become LF, control
  * characters other than Tab and LF are dropped. Writes at most n bytes to dst (dst may equal src). */
@@ -300,12 +304,12 @@ static void tx_layout(TxDoc* d, int cols) {
         if (col + w > cols && col > 0) {
             if (last_break > rowstart) {
                 rowstart = last_break; if (tx_row_push(d, rowstart) != 0) goto trunc;
-                col = 0; for (int k = rowstart; k < i; k++) col += (d->buf[k] == '\t') ? tx_tabw(col) : 1;
+                col = 0; for (int k = rowstart; k < i; k = u8_next(d->buf, d->len, k)) col += (d->buf[k] == '\t') ? tx_tabw(col) : 1;
             } else { rowstart = i; col = 0; if (tx_row_push(d, i) != 0) goto trunc; }
             last_break = -1;
             continue;
         }
-        col += w; i++;
+        col += w; i = u8_next(d->buf, d->len, i);
         if (c == ' ' || c == '\t') last_break = i;
     }
     return;
@@ -326,14 +330,14 @@ static int tx_row_of(const TxDoc* d, int off) {                    /* the displa
 }
 static int tx_col_of(const TxDoc* d, int row, int off) {           /* display column of an offset within its row */
     int col = 0;
-    for (int k = d->rows[row]; k < off && k < d->len; k++) col += (d->buf[k] == '\t') ? tx_tabw(col) : 1;
+    for (int k = d->rows[row]; k < off && k < d->len; k = u8_next(d->buf, d->len, k)) col += (d->buf[k] == '\t') ? tx_tabw(col) : 1;
     return col;
 }
 /* Offset for a display column on a row. round = 1: nearest character boundary (mouse clicks);
  * 0: the character that covers the column (keeping a column while moving up and down). */
 static int tx_off_at(const TxDoc* d, int row, int col, int round) {
     int e = tx_row_end(d, row), c = 0, k = d->rows[row];
-    for (; k < e; k++) {
+    for (; k < e; k = u8_next(d->buf, d->len, k)) {
         int w = (d->buf[k] == '\t') ? tx_tabw(c) : 1;
         if (round ? (col < c + (w + 1) / 2) : (col < c + w)) return k;
         c += w;
@@ -344,19 +348,19 @@ static int tx_off_at(const TxDoc* d, int row, int col, int round) {
 static void tx_logical_pos(const TxDoc* d, int off, int* line, int* col) {
     int ln = 0, ls = 0;
     for (int k = 0; k < off && k < d->len; k++) if (d->buf[k] == '\n') { ln++; ls = k + 1; }
-    *line = ln + 1; *col = off - ls + 1;
+    *line = ln + 1; *col = u8_count(d->buf, d->len, ls, off) + 1;
 }
 
 /* ---- movement (call tx_layout first) ---- */
 static void tx_move_left(TxDoc* d, int extend) {
     if (!extend && tx_has_sel(d)) { int a, b; tx_sel(d, &a, &b); tx_set_cursor(d, a, 0); }
-    else if (d->cursor > 0) tx_set_cursor(d, d->cursor - 1, extend);
+    else if (d->cursor > 0) tx_set_cursor(d, u8_prev(d->buf, d->len, d->cursor), extend);
     else tx_set_cursor(d, 0, extend);
     d->want_col = -1;
 }
 static void tx_move_right(TxDoc* d, int extend) {
     if (!extend && tx_has_sel(d)) { int a, b; tx_sel(d, &a, &b); tx_set_cursor(d, b, 0); }
-    else tx_set_cursor(d, d->cursor + 1, extend);
+    else tx_set_cursor(d, u8_next(d->buf, d->len, d->cursor), extend);
     d->want_col = -1;
 }
 static void tx_move_rows(TxDoc* d, int delta, int extend) {         /* up (<0) or down (>0) by display rows, keeping the column */
@@ -372,7 +376,7 @@ static void tx_move_rows(TxDoc* d, int delta, int extend) {         /* up (<0) o
 static void tx_move_home(TxDoc* d, int extend) { tx_set_cursor(d, d->rows[tx_row_of(d, d->cursor)], extend); d->want_col = -1; }
 static void tx_move_end(TxDoc* d, int extend) {
     int r = tx_row_of(d, d->cursor), e = tx_row_end(d, r);
-    if (r + 1 < d->nrows && d->rows[r + 1] == e && e > d->rows[r]) e--;     /* a wrapped row: stay on it, before its last character */
+    if (r + 1 < d->nrows && d->rows[r + 1] == e && e > d->rows[r]) e = u8_prev(d->buf, d->len, e);     /* a wrapped row: stay on it, before its last character */
     tx_set_cursor(d, e, extend); d->want_col = -1;
 }
 static void tx_move_doc_home(TxDoc* d, int extend) { tx_set_cursor(d, 0, extend); d->want_col = -1; }

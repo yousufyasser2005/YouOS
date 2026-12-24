@@ -1,3 +1,4 @@
+#include "utf8.h"             /* characters in UTF-8 text (host-tested) */
 #include "start_icon.h"
 /* Compile-time stamp of THIS build. Shown in the transfer window and printed to the serial
  * console at start-up, so it is always obvious which desktop binary is really running. */
@@ -328,31 +329,36 @@ static const u8 font[96][16]={
 {0x00,0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
 {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
 };
-static void glyph(int x,int y,char c,u32 fg,u32 bg){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++)px(x+col,y+r,(b&(0x80>>col))?fg:bg);}
+/* Stage 1 of UTF-8 (docs/utf8.md): the font still holds ASCII only, so any other character is one box. */
+static const u8 font_box[16]={0,0,0,0,0x7E,0x42,0x42,0x42,0x42,0x42,0x42,0x7E,0,0,0,0};
+static const u8*glyph_rows(u32 cp){if(cp>=128)return font_box;return font[cp>=32?cp-32:0];}
+static void glyph(int x,int y,u32 c,u32 fg,u32 bg){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++)px(x+col,y+r,(b&(0x80>>col))?fg:bg);}
 }
-static void text(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph(x,y,*str++,fg,bg);x+=8;}}
-static void text_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=0;const char*p=str;while(*p++)l++;text(cx-l*4,y,str,fg,bg);}
-static void glyph2x(int x,int y,char c,u32 fg,u32 bg){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++){
+static void text(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph(x,y,u8_step(&str),fg,bg);x+=8;}}
+/* Terminals keep one cell per byte (their wrapping and selection count bytes). */
+static void text_bytes(int x,int y,const char*str,u32 fg,u32 bg){while(*str){u8 c=(u8)*str++;glyph(x,y,c<128?c:' ',fg,bg);x+=8;}}
+static void text_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=u8_chars(str);text(cx-l*4,y,str,fg,bg);}
+static void glyph2x(int x,int y,u32 c,u32 fg,u32 bg){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
         u32 cl=(b&(0x80>>col))?fg:bg;
         px(x+col*2,y+r*2,cl);px(x+col*2+1,y+r*2,cl);
         px(x+col*2,y+r*2+1,cl);px(x+col*2+1,y+r*2+1,cl);
     }}
 }
-static void text_big(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph2x(x,y,*str++,fg,bg);x+=16;}}
-static void text_big_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=0;const char*p=str;while(*p++)l++;text_big(cx-l*8,y,str,fg,bg);}
-static void glyph_bold(int x,int y,char c,u32 fg,u32 bg){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++){
+static void text_big(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph2x(x,y,u8_step(&str),fg,bg);x+=16;}}
+static void text_big_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=u8_chars(str);text_big(cx-l*8,y,str,fg,bg);}
+static void glyph_bold(int x,int y,u32 c,u32 fg,u32 bg){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
         if(b&(0x80>>col)){px(x+col,y+r,fg);if(col<7)px(x+col+1,y+r,fg);}
         else px(x+col,y+r,bg);
     }}
 }
-static void text_bold(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph_bold(x,y,*str++,fg,bg);x+=8;}}
-static void text_bold_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=0;const char*p=str;while(*p++)l++;text_bold(cx-l*4,y,str,fg,bg);}
+static void text_bold(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph_bold(x,y,u8_step(&str),fg,bg);x+=8;}}
+static void text_bold_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=u8_chars(str);text_bold(cx-l*4,y,str,fg,bg);}
 
 /* ═══ TRANSPARENT-BACKGROUND / DROP-SHADOW TEXT ═══════════════════
  * glyph()/glyph2x() above always paint a full, opaque background for
@@ -372,25 +378,25 @@ static void text_bold_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=0;
  * all. text_shadow()/text_big_shadow() pair that with a soft, offset,
  * partially-transparent dark copy drawn first -- a floating drop
  * shadow for legibility instead of a flat panel. */
-static void glyph_nobg(int x,int y,char c,u32 fg){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++)if(b&(0x80>>col))px(x+col,y+r,fg);}
+static void glyph_nobg(int x,int y,u32 c,u32 fg){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++)if(b&(0x80>>col))px(x+col,y+r,fg);}
 }
-static void text_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph_nobg(x,y,*str++,fg);x+=8;}}
-static void text_nobg_center(int cx,int y,const char*str,u32 fg){int l=0;const char*p=str;while(*p++)l++;text_nobg(cx-l*4,y,str,fg);}
-static void glyph_bold_nobg(int x,int y,char c,u32 fg){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++){
+static void text_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph_nobg(x,y,u8_step(&str),fg);x+=8;}}
+static void text_nobg_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);text_nobg(cx-l*4,y,str,fg);}
+static void glyph_bold_nobg(int x,int y,u32 c,u32 fg){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
         if(b&(0x80>>col)){px(x+col,y+r,fg);if(col<7)px(x+col+1,y+r,fg);}
     }}
 }
-static void text_bold_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph_bold_nobg(x,y,*str++,fg);x+=8;}}
-static void text_bold_nobg_center(int cx,int y,const char*str,u32 fg){int l=0;const char*p=str;while(*p++)l++;int x=cx-l*4;while(*str){glyph_bold_nobg(x,y,*str++,fg);x+=8;}}
-static void glyph_nobg_alpha(int x,int y,char c,u32 fg,int a){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++)if(b&(0x80>>col))px_alpha(x+col,y+r,fg,a);}
+static void text_bold_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph_bold_nobg(x,y,u8_step(&str),fg);x+=8;}}
+static void text_bold_nobg_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);int x=cx-l*4;while(*str){glyph_bold_nobg(x,y,u8_step(&str),fg);x+=8;}}
+static void glyph_nobg_alpha(int x,int y,u32 c,u32 fg,int a){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++)if(b&(0x80>>col))px_alpha(x+col,y+r,fg,a);}
 }
-static void text_nobg_alpha(int x,int y,const char*str,u32 fg,int a){while(*str){glyph_nobg_alpha(x,y,*str++,fg,a);x+=8;}}
+static void text_nobg_alpha(int x,int y,const char*str,u32 fg,int a){while(*str){glyph_nobg_alpha(x,y,u8_step(&str),fg,a);x+=8;}}
 /* Two soft shadow passes at different offsets/alphas rather than one
  * hard-edged copy -- approximates a little blur without an actual
  * blur pass. */
@@ -399,32 +405,32 @@ static void text_shadow(int x,int y,const char*str,u32 fg){
     text_nobg_alpha(x+1,y+1,str,0x000000,130);
     text_nobg(x,y,str,fg);
 }
-static void text_shadow_center(int cx,int y,const char*str,u32 fg){int l=0;const char*p=str;while(*p++)l++;text_shadow(cx-l*4,y,str,fg);}
+static void text_shadow_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);text_shadow(cx-l*4,y,str,fg);}
 
-static void glyph2x_nobg(int x,int y,char c,u32 fg){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++){
+static void glyph2x_nobg(int x,int y,u32 c,u32 fg){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
         if(!(b&(0x80>>col)))continue;
         px(x+col*2,y+r*2,fg);px(x+col*2+1,y+r*2,fg);
         px(x+col*2,y+r*2+1,fg);px(x+col*2+1,y+r*2+1,fg);
     }}
 }
-static void text_big_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph2x_nobg(x,y,*str++,fg);x+=16;}}
-static void glyph2x_nobg_alpha(int x,int y,char c,u32 fg,int a){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
-    for(int r=0;r<16;r++){u8 b=font[idx][r];for(int col=0;col<8;col++){
+static void text_big_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph2x_nobg(x,y,u8_step(&str),fg);x+=16;}}
+static void glyph2x_nobg_alpha(int x,int y,u32 c,u32 fg,int a){
+    const u8*g=glyph_rows(c);
+    for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
         if(!(b&(0x80>>col)))continue;
         px_alpha(x+col*2,y+r*2,fg,a);px_alpha(x+col*2+1,y+r*2,fg,a);
         px_alpha(x+col*2,y+r*2+1,fg,a);px_alpha(x+col*2+1,y+r*2+1,fg,a);
     }}
 }
-static void text_big_nobg_alpha(int x,int y,const char*str,u32 fg,int a){while(*str){glyph2x_nobg_alpha(x,y,*str++,fg,a);x+=16;}}
+static void text_big_nobg_alpha(int x,int y,const char*str,u32 fg,int a){while(*str){glyph2x_nobg_alpha(x,y,u8_step(&str),fg,a);x+=16;}}
 static void text_big_shadow(int x,int y,const char*str,u32 fg){
     text_big_nobg_alpha(x+3,y+3,str,0x000000,90);
     text_big_nobg_alpha(x+2,y+2,str,0x000000,130);
     text_big_nobg(x,y,str,fg);
 }
-static void text_big_shadow_center(int cx,int y,const char*str,u32 fg){int l=0;const char*p=str;while(*p++)l++;text_big_shadow(cx-l*8,y,str,fg);}
+static void text_big_shadow_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);text_big_shadow(cx-l*8,y,str,fg);}
 
 /* ═══ FRACTIONAL-SCALE TEXT ═══════════════════════════════════════
  * The bitmap font is 8x16 and only exists at 1x. Scaling it by a
@@ -441,14 +447,14 @@ static void sc_text_init(void){
     for(int i=0;i<160;i++)sc_rowmap[i]=(u8)((i*25)/UIS>31?31:(i*25)/UIS);
 }
 static int sc_gw(void){return (8*UIS+99)/100;}
-static void glyph_sc(int x,int y,char c,u32 fg,int bold,int amul){
-    int idx=(u8)c-32;if(idx<0||idx>=96)idx=0;
+static void glyph_sc(int x,int y,u32 c,u32 fg,int bold,int amul){
+    const u8*g=glyph_rows(c);
     int gw=sc_gw()+(bold?1:0), gh=(16*UIS+99)/100;
     for(int dy=0;dy<gh;dy++)for(int dx=0;dx<gw;dx++){
         int cnt=0;
         for(int sy=0;sy<4;sy++){
             int row=sc_rowmap[dy*4+sy]; if(row>15)continue;
-            u8 b=font[idx][row];
+            u8 b=g[row];
             for(int sx=0;sx<4;sx++){
                 int col=sc_colmap[dx*4+sx];
                 int on=(col<8&&(b&(0x80>>col)))||(bold&&col>=1&&col<=8&&(b&(0x80>>(col-1))));
@@ -458,9 +464,9 @@ static void glyph_sc(int x,int y,char c,u32 fg,int bold,int amul){
         if(cnt){int a=(cnt*255/16)*amul/255; if(a>0)px_alpha(x+dx,y+dy,fg,a);}
     }
 }
-static int text_sc_w(const char*str){int l=0;while(*str++)l++;return (l*8*UIS)/100;}
+static int text_sc_w(const char*str){return (u8_chars(str)*8*UIS)/100;}
 static void text_sc_a(int x,int y,const char*str,u32 fg,int bold,int amul){
-    for(int i=0;str[i];i++)glyph_sc(x+(i*8*UIS)/100,y,str[i],fg,bold,amul);
+    for(int i=0;*str;i++)glyph_sc(x+(i*8*UIS)/100,y,u8_step(&str),fg,bold,amul);
 }
 static void text_sc(int x,int y,const char*str,u32 fg,int bold){text_sc_a(x,y,str,fg,bold,255);}
 static void text_sc_center(int cx,int y,const char*str,u32 fg,int bold){text_sc(cx-text_sc_w(str)/2,y,str,fg,bold);}
@@ -583,8 +589,8 @@ static void notif_add(const char*title,const char*msg){
         }
         notif_count=NOTIF_MAX-1;
     }
-    int j=0;while(title[j]&&j<30){notif_title[notif_count][j]=title[j];j++;}notif_title[notif_count][j]=0;
-    j=0;while(msg[j]&&j<62){notif_msg[notif_count][j]=msg[j];j++;}notif_msg[notif_count][j]=0;
+    u8_copy(notif_title[notif_count],31,title,30);
+    u8_copy(notif_msg[notif_count],63,msg,62);
     notif_count++;
     notif_popup_active=1;
     notif_popup_expire=g_now_ticks+NOTIF_POPUP_TICKS;
@@ -728,7 +734,7 @@ static int wm_new(int id,int x,int y,int w,int h,const char*title,u32 accent){
     wins[i].anim=ANIM_TICKS;wins[i].anim_type=1;
     wins[i].min_w=200;wins[i].min_h=120;
     wins[i].maxed=0;wins[i].rx=x;wins[i].ry=y;wins[i].rw=w;wins[i].rh=h;
-    int k=0;while(title[k]&&k<39){wins[i].title[k]=title[k];k++;}wins[i].title[k]=0;
+    u8_copy(wins[i].title,40,title,39);
     focused=i;return i;
 }
 static void wm_focus(int i){
@@ -1441,7 +1447,7 @@ static void term_draw_sel(const TermView*tv,const TermSel*s,int r,int x,int y,in
     char sub[128];int q=0;const char*l=ts_line(tv,r);
     for(int k=a;k<b;k++)sub[q++]=l[k];
     sub[q]=0;
-    text(x+a*8,y,sub,fg,TERM_SELBG);
+    text_bytes(x+a*8,y,sub,fg,TERM_SELBG);
 }
 static void draw_terminal_content(int i){
     Win*w=&wins[i];int pad=8;
@@ -1454,7 +1460,7 @@ static void draw_terminal_content(int i){
     for(int r=start;r<trow;r++){
         u32 fg=TEXT;if(tlines[r][0]=='$')fg=GREEN;else if(tlines[r][0]=='?')fg=RED;
         char clip[128];int k=0;while(tlines[r][k]&&k<max_cols&&k<127){clip[k]=tlines[r][k];k++;}clip[k]=0;
-        text(cx,cy+(r-start)*16,clip,fg,0x0D1117);
+        text_bytes(cx,cy+(r-start)*16,clip,fg,0x0D1117);
         if(hv&&tsel.active)term_draw_sel(&tv,&tsel,r,cx,cy+(r-start)*16,max_cols,fg);
     }
     int iy=w->y+w->h-24;
@@ -1462,7 +1468,7 @@ static void draw_terminal_content(int i){
     text(w->x+pad,iy+3,"$ ",GREEN,0x0A0D10);
     int input_max=(w->w-pad*2-16)/8;if(input_max<0)input_max=0;
     char iclip[128];int k=0;while(tinput[k]&&k<input_max&&k<127){iclip[k]=tinput[k];k++;}iclip[k]=0;
-    text(w->x+pad+16,iy+3,iclip,TEXT,0x0A0D10);
+    text_bytes(w->x+pad+16,iy+3,iclip,TEXT,0x0A0D10);
     int cur_x=w->x+pad+16+tinput_len*8;
     if(cursor_blink<50&&cur_x+8<w->x+w->w)rect(cur_x,iy+2,8,14,cfg_accent);
 }
@@ -1485,7 +1491,7 @@ static void draw_pterm_content(int i){
     for(int r=start;r<total;r++){
         char clip[128];int k=0;while(p->tlines[r][k]&&k<max_cols&&k<127){clip[k]=p->tlines[r][k];k++;}clip[k]=0;
         int ry=cy+(r-start)*16;
-        text(cx,ry,clip,TEXT,0x0D1117);
+        text_bytes(cx,ry,clip,TEXT,0x0D1117);
         if(hv&&p->sel.active)term_draw_sel(&tv,&p->sel,r,cx,ry,max_cols,TEXT);
         if(r==p->trow&&cursor_blink<50){
             int cw=0;while(p->tlines[r][cw]&&cw<max_cols)cw++;
@@ -1979,7 +1985,7 @@ static void draw_cbpanel(void){
         rect(x+CBP_INSET,ry,rw,rh,bg);
         if(sel)rect(x+CBP_INSET,ry,3,rh,cfg_accent);
         if(idx<9){char d[2]={(char)('1'+idx),0};text(x+CBP_INSET+12,ry+(rh-14)/2,d,sel?TEXT:DIM,bg);}
-        char pv[64];cbh_preview(cbh_text(&g_cbh,idx),cbh_len(&g_cbh,idx),pv,(int)sizeof pv,46);
+        char pv[192];cbh_preview(cbh_text(&g_cbh,idx),cbh_len(&g_cbh,idx),pv,(int)sizeof pv,46);
         text(x+CBP_INSET+34,ry+(rh-14)/2,pv,TEXT,bg);
         char lb[24];int ll=cbh_label(cbh_text(&g_cbh,idx),cbh_len(&g_cbh,idx),lb,(int)sizeof lb);
         int dx=cbp_del_x(x);
@@ -2114,7 +2120,7 @@ static void play_wav_file(const char*path, const char*shortname){
      * and a decorative "now playing" indicator (draw_media_audio_content). */
     media_kind=3;
     {
-        int k=0;while(shortname[k]&&k<39){media_filename[k]=shortname[k];k++;}
+        int k=u8_copy(media_filename,40,shortname,39);
         media_filename[k]=0;
     }
     {
@@ -3462,7 +3468,7 @@ static void xfer_hide_window(void){
 static void xfer_notify(const char*head,const char*tail){
     char m[64];int k=0,j=0;
     while(head[j]&&k<40){m[k++]=head[j++];}
-    j=0;while(xfer_name[j]&&k<62){m[k++]=xfer_name[j++];}
+    k+=u8_copy(m+k,63-k,xfer_name,62);j=0;
     j=0;while(tail&&tail[j]&&k<62){m[k++]=tail[j++];}
     m[k]=0;
     notif_add("File transfer",m);
@@ -3471,7 +3477,7 @@ static void xfer_notify(const char*head,const char*tail){
  * with the reason in ft_err. */
 static unsigned long long xfer_input_ms=0;   /* when the user last touched the mouse or keyboard */
 static void xfer_open_window(const char*name,const char*title){
-    {int k=0;while(name[k]&&k<39){xfer_name[k]=name[k];k++;}xfer_name[k]=0;}
+    u8_copy(xfer_name,40,name,39);
     int i=find_win(WIN_TRANSFER);
     int was=i>=0&&wins[i].visible;           /* between two items of a selection: no animation, no focus steal */
     if(i<0)i=wm_new(WIN_TRANSFER,(int)FB_W/2-210,(int)FB_H/2-110,420,190,title,GREEN);
@@ -3479,7 +3485,7 @@ static void xfer_open_window(const char*name,const char*title){
         wins[i].visible=1;wins[i].minimized=0;wins[i].w=420;wins[i].h=190;
         wins[i].min_w=420;wins[i].min_h=190;
         if(!was){wins[i].anim=ANIM_TICKS;wins[i].anim_type=1;}
-        {int k=0;while(title[k]&&k<30){wins[i].title[k]=title[k];k++;}wins[i].title[k]=0;}
+        u8_copy(wins[i].title,31,title,30);
         if(!was)wm_focus(i);
     }
     xfer_win=i;
@@ -3719,7 +3725,7 @@ static void draw_transfer_content(int i){
     int isdel=ft_job.kind==FTK_DELETE;
     const char*verb=st==FTJ_SCAN?"Preparing: ":st==FTJ_COPY?(isdel?"Deleting: ":"Copying: "):st==FTJ_DONE?"Finished: ":st==FTJ_ERROR?(isdel?"Delete failed: ":"Copy failed: "):"Cancelled: ";
     while(verb[j]&&k<40)ln[k++]=verb[j++];
-    j=0;while(xfer_name[j]&&k<47)ln[k++]=xfer_name[j++];
+    k+=u8_copy(ln+k,48-k,xfer_name,47);
     ln[k]=0;
     text(x,y,ln,TEXT,0x0D1117);
 
@@ -4112,7 +4118,7 @@ static void open_media_player(const char*path, const char*shortname){
     p=fmz_put_str(ln,p,media_ok?": opened in ":": FAILED (");
     if(!media_ok){p=fmz_put_str(ln,p,why);p=fmz_put_str(ln,p,") after ");}
     p=fmz_put_u64(ln,p,ms);p=fmz_put_str(ln,p," ms\n");ln[p]=0;sys_dbglog(ln,(u64)p);
-    if(!media_ok){char t[40];int q=fmz_put_str(t,0,"Cannot open ");int k=0;while(shortname[k]&&q<39)t[q++]=shortname[k++];t[q]=0;notif_add(t,why);}
+    if(!media_ok){char t[40];int q=fmz_put_str(t,0,"Cannot open ");q+=u8_copy(t+q,40-q,shortname,39);notif_add(t,why);}
 }
 
 /* ═══ MAIN ══════════════════════════════════════════════════════ */
@@ -4442,14 +4448,14 @@ static void sp_personal(SetUI*u){
         const char*bn=wall_path;for(int k=0;wall_path[k];k++)if(wall_path[k]=='/')bn=wall_path+k+1;
         if(u->mode==1){
             char nm[40];int q=0;
-            if(wall_path[0]){for(int k=0;bn[k]&&q<(rw/8);k++)nm[q++]=bn[k];}else q=fmz_put_str(nm,0,"Default");
+            if(wall_path[0])q=u8_copy(nm,(int)sizeof nm,bn,rw/8);else q=fmz_put_str(nm,0,"Default");
             nm[q]=0;
             text_bold(rx,sy+54,nm,TEXT,SU_CARD);
             if(wall_path[0]){
-                char pth[64];int pq=0;int pl=0;while(wall_path[pl])pl++;int cols=rw/8;
-                if(pl<=cols){for(int k=0;k<pl;k++)pth[pq++]=wall_path[k];}
-                else{pq=fmz_put_str(pth,0,"...");for(int k=pl-(cols-3);k<pl&&pq<62;k++)pth[pq++]=wall_path[k];}
-                pth[pq]=0;text(rx,sy+74,pth,DIM,SU_CARD);
+                char pth[256];int cols=rw/8,pl=u8_chars(wall_path),bytes=slen(wall_path);
+                if(pl<=cols)u8_copy(pth,(int)sizeof pth,wall_path,cols);
+                else{int pq=fmz_put_str(pth,0,"...");u8_copy(pth+pq,(int)sizeof pth-pq,wall_path+u8_skip(wall_path,bytes,0,pl-(cols-3)),cols-3);}
+                text(rx,sy+74,pth,DIM,SU_CARD);
                 if(!wallpaper_loaded)text(rx,sy+92,"Could not load",RED,SU_CARD);
             } else text(rx,sy+74,"Built-in picture",DIM,SU_CARD);
         }
@@ -4724,14 +4730,14 @@ static void sv_draw_search(int x,int y,const SvLayout*L){
     int tx=sx+32;
     if(sv_st.q.len==0){if(!sv_st.q_focus)text(tx,sy+7,"Search settings",DIM,SU_CARD);}
     else{
-        int vs=sv_st.q.cursor>14?sv_st.q.cursor-14:0;
+        int vs=le_first(&sv_st.q,15);
         int a,b;le_sel(&sv_st.q,&a,&b);
-        for(int i=vs;i<sv_st.q.len&&i-vs<15;i++){
+        for(int i=vs,col=0;i<sv_st.q.len&&col<15;i=u8_next(sv_st.qbuf,sv_st.q.len,i),col++){
             int hl=i>=a&&i<b;
-            glyph(tx+(i-vs)*8,sy+7,sv_st.qbuf[i],hl?BG:TEXT,hl?cfg_accent:SU_CARD);
+            glyph(tx+col*8,sy+7,le_display_char(&sv_st.q,i),hl?BG:TEXT,hl?cfg_accent:SU_CARD);
         }
     }
-    if(sv_st.q_focus&&((g_now_ticks/50)&1)==0){int cxp=tx+(sv_st.q.cursor-(sv_st.q.cursor>14?sv_st.q.cursor-14:0))*8;vline(cxp,sy+6,18,TEXT);}
+    if(sv_st.q_focus&&((g_now_ticks/50)&1)==0){int cxp=tx+u8_count(sv_st.qbuf,sv_st.q.len,le_first(&sv_st.q,15),sv_st.q.cursor)*8;vline(cxp,sy+6,18,TEXT);}
     if(sv_st.q.len>0){
         const SvRect*c=&L->clear;int hov=in_box(mouse_x,mouse_y,x+c->x,y+c->y,c->w,c->h);
         text_center(x+c->x+c->w/2,y+c->y+(c->h-16)/2,"x",hov?TEXT:DIM,SU_CARD);
@@ -5254,7 +5260,7 @@ static void auth_self_test(void){
  * Ctrl+C / Ctrl+X go through the same line-edit code as every other field, which NEVER copies or cuts
  * from a password field (password != 0): the clipboard is untouched and nothing is deleted. */
 static void text_input_key(char*buf,int*len,int maxlen,s64 ch,int ctrl,int password){
-    LineEdit e; e.buf=buf;e.cap=maxlen;e.password=password;e.len=*len;e.cursor=e.anchor=*len;
+    LineEdit e; e.buf=buf;e.cap=maxlen;e.password=password;e.ascii_only=1;e.len=*len;e.cursor=e.anchor=*len;
     if(ctrl){
         if(ch=='v'||ch=='V'||ch=='c'||ch=='C'||ch=='x'||ch=='X')le_key(&e,(int)ch,0,1);
     }
@@ -5967,8 +5973,7 @@ static void fm_queue_pump(void){
     const char*name=fm_base(it->path);char dname[40],dpath[220];int di=0;
     fm_build_path(dpath,sizeof dpath,g_qdst,name);
     if(ft_exists(dpath)){const char*c="copy_";while(*c)dname[di++]=*c++;}
-    while(*name&&di<38)dname[di++]=*name++;
-    dname[di]=0;
+    di+=u8_copy(dname+di,39-di,name,38);
     fm_build_path(dpath,sizeof dpath,g_qdst,dname);
     const char*why=0;
     if(!ft_exists(it->path))why="source no longer exists";
@@ -5995,7 +6000,7 @@ static void fm_open_item(int i){
     char full[220];fm_entry_full(i,full,(int)sizeof full);
     if(fm_is_text_name(n))open_notepad_p(n,full);
     else if(fm_is_media_name(n))open_media_player(full,n);
-    else{char t[40];int q=fmz_put_str(t,0,"Cannot open ");int k=0;while(n[k]&&q<39)t[q++]=n[k++];t[q]=0;notif_add(t,"No program can open this kind of file yet.");}
+    else{char t[40];int q=fmz_put_str(t,0,"Cannot open ");q+=u8_copy(t+q,40-q,n,39);notif_add(t,"No program can open this kind of file yet.");}
 }
 /* ---- chooser: what Select, Enter and a double-click do ---- */
 static int fm_chooser_can_pick(void){
@@ -6091,7 +6096,7 @@ static void fm_do_action(int id){
             /* Copy keeps the original name unless that name is taken at the destination, then it gets a "copy_" prefix. */
             char dname[40];int di=0;
             if(name_collision){dname[di++]='c';dname[di++]='o';dname[di++]='p';dname[di++]='y';dname[di++]='_';}
-            int sj=0;while(fm_clip[sj]&&di<38){dname[di++]=fm_clip[sj++];}dname[di]=0;
+            di+=u8_copy(dname+di,39-di,fm_clip,38);
             char dpath[220];
             fm_build_path(dpath,sizeof(dpath),fm_path,dname);
             if(name_collision&&ft_exists(dpath)){ft_err="copy_ name already exists here";rc=-1;}
@@ -6147,12 +6152,12 @@ static void fm_tri(int x0,int y0,int x1,int y1,int x2,int y2,u32 c){
 /* text that is cut with a ~ when it does not fit into maxpx pixels */
 static void fm_text_fit(int x,int y,const char*s,int maxpx,u32 fg,u32 bg){
     int maxc=maxpx/8;if(maxc<=0)return;
-    int n=slen(s);
+    int n=u8_chars(s);
     if(n<=maxc){text(x,y,s,fg,bg);return;}
-    char t[72];int k=0;for(;k<maxc-1&&k<70;k++)t[k]=s[k];
+    char t[72];int k=u8_copy(t,70,s,maxc-1);
     t[k++]='~';t[k]=0;text(x,y,t,fg,bg);
 }
-static void fm_text_right(int rx,int y,const char*s,u32 fg,u32 bg){text(rx-slen(s)*8,y,s,fg,bg);}
+static void fm_text_right(int rx,int y,const char*s,u32 fg,u32 bg){text(rx-u8_chars(s)*8,y,s,fg,bg);}
 
 /* ---- icons: drawn from rectangles, so they scale (16 in lists, 48 in the grid, 64 in the details panel) ---- */
 #define FM_ICON_DISK  100
@@ -6332,11 +6337,11 @@ static void fm_draw_details(int wi,const FmLayout*L,int ox,int oy){
     }
     const FsEnt*e=&fml_states[wi].entries[i];
     fm_icon(fmv_icon_kind(e->name,e->is_dir),dx+(dw-64)/2,dy+18,64);
-    int ny=dy+96,maxc=(dw-24)/8,nl=slen(e->name);
-    char l1[40],l2[40];int k=0;
-    for(;k<maxc&&k<nl&&k<38;k++)l1[k]=e->name[k];l1[k]=0;
-    int k2=0;for(int q=k;q<nl&&k2<maxc&&k2<38;q++)l2[k2++]=e->name[q];l2[k2]=0;
-    if(nl>maxc*2&&k2>0)l2[k2-1]='~';
+    int ny=dy+96,maxc=(dw-24)/8,nl=u8_chars(e->name);
+    char l1[128],l2[128];
+    int k=u8_copy(l1,(int)sizeof l1,e->name,maxc<38?maxc:38);
+    int k2=u8_copy(l2,(int)sizeof l2,e->name+k,maxc<38?maxc:38);
+    if(nl>maxc*2&&k2>0){int q=u8_prev(l2,k2,k2);l2[q]='~';l2[q+1]=0;}
     text_center(dx+dw/2,ny,l1,TEXT,bg);if(l2[0])text_center(dx+dw/2,ny+16,l2,TEXT,bg);
     int ry=ny+(l2[0]?44:28),rw=dw-32,rx=dx+16;
     hline(dx+16,ry-8,dw-32,BORDER);
@@ -6385,8 +6390,8 @@ static void fm_chooser_footer(int x,int y,int cw,int ch){
 static void fld_draw(int x,int y,int w,const LineEdit*e,int focus){
     rect(x,y,w,20,0x0D1117);outline(x,y,w,20,focus?cfg_accent:BORDER);
     int maxc=(w-8)/8,first=le_first(e,maxc),a,b;le_sel(e,&a,&b);
-    for(int k=first;k<e->len&&k-first<maxc;k++)glyph(x+4+(k-first)*8,y+2,le_display_char(e,k),TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
-    if(focus&&cursor_blink<50)rect(x+4+(e->cursor-first)*8,y+2,2,16,cfg_accent);
+    for(int k=first,col=0;k<e->len&&col<maxc;k=u8_next(e->buf,e->len,k),col++)glyph(x+4+col*8,y+2,le_display_char(e,k),TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
+    if(focus&&cursor_blink<50)rect(x+4+u8_count(e->buf,e->len,first,e->cursor)*8,y+2,2,16,cfg_accent);
 }
 static void draw_files_content(int wi){
     Win*w=&wins[wi];
@@ -6432,10 +6437,10 @@ static void draw_files_content(int wi){
         int tx=sx+26,maxc=(sw-26-22)/8;
         if(v->le.len==0&&!v->search_focus)text(tx,sy+4,"Search",0x6E7681,0x0D1117);
         else{
-            int first=0;if(v->le.cursor>maxc-1)first=v->le.cursor-(maxc-1);
+            int first=le_first(&v->le,maxc);
             int a,b;le_sel(&v->le,&a,&b);
-            for(int k=first;k<v->le.len&&k-first<maxc;k++)glyph(tx+(k-first)*8,sy+4,v->le.buf[k],TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
-            if(v->search_focus&&cursor_blink<50)rect(tx+(v->le.cursor-first)*8,sy+4,2,16,cfg_accent);
+            for(int k=first,col=0;k<v->le.len&&col<maxc;k=u8_next(v->le.buf,v->le.len,k),col++)glyph(tx+col*8,sy+4,le_display_char(&v->le,k),TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
+            if(v->search_focus&&cursor_blink<50)rect(tx+u8_count(v->le.buf,v->le.len,first,v->le.cursor)*8,sy+4,2,16,cfg_accent);
             if(v->le.len>0){int hot=in_box(mouse_x,mouse_y,sx+sw-20,sy+4,16,16);fm_line(sx+sw-16,sy+8,sx+sw-8,sy+16,hot?TEXT:DIM,2);fm_line(sx+sw-8,sy+8,sx+sw-16,sy+16,hot?TEXT:DIM,2);}
         }
     }
@@ -6527,10 +6532,10 @@ static void draw_files_content(int wi){
                 for(int yy=0;yy<th->h;yy++)for(int xx=0;xx<th->w;xx++)px(tx+xx,ty+yy,th->pix[yy*TH_W+xx]);
             }else fm_icon(fmv_icon_kind(e->name,e->is_dir),cx+(r.w-48)/2,cy+12,48);
             u32 tfg=(fm_has_clip&&fm_clip_cut&&isel)?DIM:(e->is_dir?0xF2C14B:TEXT);
-            int nl=slen(e->name),per=(r.w-12)/8;char l1[16],l2[16];
-            int k=0;for(;k<per&&k<nl&&k<14;k++)l1[k]=e->name[k];l1[k]=0;
-            int k2=0;for(int q=k;q<nl&&k2<per&&k2<14;q++)l2[k2++]=e->name[q];l2[k2]=0;
-            if(nl>per*2&&k2>0)l2[k2-1]='~';
+            int nl=u8_chars(e->name),per=(r.w-12)/8;char l1[64],l2[64];
+            int k=u8_copy(l1,(int)sizeof l1,e->name,per<14?per:14);
+            int k2=u8_copy(l2,(int)sizeof l2,e->name+k,per<14?per:14);
+            if(nl>per*2&&k2>0){int q=u8_prev(l2,k2,k2);l2[q]='~';l2[q+1]=0;}
             text_center(cx+r.w/2,cy+68,l1,tfg,rbg);if(l2[0])text_center(cx+r.w/2,cy+84,l2,tfg,rbg);
         }
     }
@@ -6566,8 +6571,8 @@ static void draw_files_content(int wi){
         else if(result&&(g_li.lost_files||g_li.lost_dirs)&&g_li.state==LI_DONE)text(x+10+sl+16,sb+3,"(disk has more files than the index holds)",YELLOW,0x161B22);
         if(fm_has_clip){
             char cb[60];int p=0;const char*cs=fm_clip_cut?"cut: ":"copied: ";while(*cs)cb[p++]=*cs++;
-            for(int q=0;fm_clip[q]&&p<58;q++)cb[p++]=fm_clip[q];cb[p]=0;
-            text(x+cw-10-slen(cb)*8,sb+3,cb,DIM,0x161B22);
+            p+=u8_copy(cb+p,59-p,fm_clip,58);
+            text(x+cw-10-u8_chars(cb)*8,sb+3,cb,DIM,0x161B22);
         }
     }
     if(fm_dialog==1&&fm_selected>=0){
@@ -6829,8 +6834,8 @@ static void fm_click(int hit){
         if(FV.le.len>0&&rx>=L.search.x+L.search.w-22){fm_search_clear();return;}
         FV.search_focus=1;
         int col=(rx-(L.search.x+26))/8;if(col<0)col=0;
-        int first=0,maxc=(L.search.w-26-22)/8;if(FV.le.cursor>maxc-1)first=FV.le.cursor-(maxc-1);
-        le_click(&FV.le,fmv_imin(col+first,FV.le.len),click_shift());
+        int maxc=(L.search.w-26-22)/8;
+        le_click(&FV.le,u8_skip(FV.le.buf,FV.le.len,le_first(&FV.le,maxc),col),click_shift());
         return;
     }
     if(fmv_in(&L.addr,rx,ry)){
@@ -6984,10 +6989,9 @@ static void settings_click(Win*w){
     if(h.kind==SV_H_THUMB){SvRect t;sv_thumb(&L,ch2,sv_cur_scroll(&sv_st),&t);sv_drag=1;sv_drag_off=ry-t.y;return;}
     if(h.kind==SV_H_SEARCH){
         sv_click(&sv_st,&L,ph,rx,ry);                                   /* focus */
-        int vs=sv_st.q.cursor>14?sv_st.q.cursor-14:0;
-        int col=vs+(rx-(L.search.x+32)+4)/8;
-        if(col<0)col=0;if(col>sv_st.q.len)col=sv_st.q.len;
-        le_click(&sv_st.q,col,click_shift());
+        int col=(rx-(L.search.x+32)+4)/8;
+        if(col<0)col=0;
+        le_click(&sv_st.q,u8_skip(sv_st.qbuf,sv_st.q.len,le_first(&sv_st.q,15),col),click_shift());
         return;
     }
     if(h.kind==SV_H_BODY&&!sv_searching(&sv_st)){

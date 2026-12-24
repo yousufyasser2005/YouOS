@@ -11,6 +11,7 @@
  * is allowed (password managers). The text is only ever drawn as bullets (le_display_char). */
 #ifndef LINEEDIT_H
 #define LINEEDIT_H
+#include "utf8.h"
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -21,14 +22,16 @@ typedef struct {
     char* buf; int cap;          /* caller's buffer; holds at most cap-1 characters plus the NUL */
     int len, cursor, anchor;     /* selection = [min(cursor,anchor), max) */
     int password;
+    int ascii_only;              /* user names and passwords: nothing above ASCII goes in */
 } LineEdit;
 
 static void le_set(LineEdit* e, const char* s) {
-    int n = 0; while (s && s[n] && n < e->cap - 1) { e->buf[n] = s[n]; n++; }
+    int n = s ? u8_fit(s, e->cap - 1) : 0;
+    for (int i = 0; i < n; i++) e->buf[i] = s[i];
     e->buf[n] = 0; e->len = n; e->cursor = e->anchor = n;
 }
 static void le_init(LineEdit* e, char* buf, int cap, int password) {
-    e->buf = buf; e->cap = cap; e->password = password; e->len = 0; e->cursor = e->anchor = 0; if (cap > 0) buf[0] = 0;
+    e->buf = buf; e->cap = cap; e->password = password; e->ascii_only = 0; e->len = 0; e->cursor = e->anchor = 0; if (cap > 0) buf[0] = 0;
 }
 static int le_has_sel(const LineEdit* e) { return e->cursor != e->anchor; }
 static void le_sel(const LineEdit* e, int* a, int* b) {
@@ -36,29 +39,40 @@ static void le_sel(const LineEdit* e, int* a, int* b) {
 }
 static void le_select_all(LineEdit* e) { e->anchor = 0; e->cursor = e->len; }
 
-/* Replace the selection (or insert at the cursor) with the printable ASCII characters of s; anything
- * else (control characters, newlines, bytes >= 127) is skipped. Returns how many were inserted. */
-static int le_ok(char c, int (*accept)(char)) { return c >= 32 && c < 127 && (!accept || accept(c)); }
+/* Replace the selection (or insert at the cursor) with the printable characters of s. Skipped: control characters,
+ * newlines, invalid UTF-8, and anything above ASCII in a password, ascii_only or filtered (digits) field.
+ * A character is inserted whole or not at all. Returns the number of bytes inserted. */
+static int le_ok(const LineEdit* e, const char* s, int n, int i, int (*accept)(char)) {   /* bytes to take at s+i, or 0 */
+    int w = u8_size(s, n, i);
+    unsigned cp = u8_decode(s, n, i);
+    if (cp < 128) return (cp >= 32 && cp < 127 && (!accept || accept((char)cp))) ? 1 : 0;
+    if (w == 1 || cp < 0xA0 || e->password || e->ascii_only || accept) return 0;
+    return w;
+}
 static int le_insert_f(LineEdit* e, const char* s, int n, int (*accept)(char)) {
     if (n > 0) {                                     /* nothing acceptable: leave the field (and its selection) alone */
         int any = 0;
-        for (int i = 0; i < n && !any; i++) any = le_ok(s[i], accept);
+        for (int i = 0; i < n && !any; i = u8_next(s, n, i)) any = le_ok(e, s, n, i, accept);
         if (!any) return 0;
     }
     int a, b; le_sel(e, &a, &b);
     int room = (e->cap - 1) - (e->len - (b - a));
-    int ins = 0;
+    int ins = 0, full = 0;
     char tmp[256];                                   /* filter in chunks so no large temporary is needed */
     int pos = a;
     if (b > a) {                                     /* remove the selection first */
         for (int i = b; i <= e->len; i++) e->buf[i - (b - a)] = e->buf[i];
         e->len -= (b - a);
     }
-    for (int i = 0; i < n && ins < room; ) {
+    for (int i = 0; i < n && !full; ) {
         int k = 0;
-        while (i < n && k < (int)sizeof tmp && ins + k < room) {
-            unsigned char c = (unsigned char)s[i++];
-            if (le_ok((char)c, accept)) tmp[k++] = (char)c;
+        while (i < n && k + 4 <= (int)sizeof tmp) {
+            int w = le_ok(e, s, n, i, accept);
+            if (w) {
+                if (ins + k + w > room) { full = 1; break; }
+                for (int j = 0; j < w; j++) tmp[k++] = s[i + j];
+            }
+            i = u8_next(s, n, i);
         }
         if (k == 0) break;
         for (int j = e->len; j >= pos; j--) e->buf[j + k] = e->buf[j];     /* open a gap incl. the NUL */
@@ -73,24 +87,26 @@ static int le_type(LineEdit* e, char c) { return le_insert(e, &c, 1); }
 static void le_backspace(LineEdit* e) {
     if (le_has_sel(e)) { le_insert(e, "", 0); return; }
     if (e->cursor <= 0) return;
-    for (int i = e->cursor; i <= e->len; i++) e->buf[i - 1] = e->buf[i];
-    e->len--; e->cursor--; e->anchor = e->cursor;
+    int w = e->cursor - u8_prev(e->buf, e->len, e->cursor);
+    for (int i = e->cursor; i <= e->len; i++) e->buf[i - w] = e->buf[i];
+    e->len -= w; e->cursor -= w; e->anchor = e->cursor;
 }
 static void le_delete(LineEdit* e) {
     if (le_has_sel(e)) { le_insert(e, "", 0); return; }
     if (e->cursor >= e->len) return;
-    for (int i = e->cursor + 1; i <= e->len; i++) e->buf[i - 1] = e->buf[i];
-    e->len--;
+    int w = u8_size(e->buf, e->len, e->cursor);
+    for (int i = e->cursor + w; i <= e->len; i++) e->buf[i - w] = e->buf[i];
+    e->len -= w;
 }
 static void le_goto(LineEdit* e, int pos, int extend) {
-    if (pos < 0) pos = 0; if (pos > e->len) pos = e->len;
+    pos = u8_snap(e->buf, e->len, pos);
     e->cursor = pos; if (!extend) e->anchor = pos;
 }
-static void le_left(LineEdit* e, int extend)  { if (!extend && le_has_sel(e)) { int a, b; le_sel(e, &a, &b); le_goto(e, a, 0); } else le_goto(e, e->cursor - 1, extend); }
-static void le_right(LineEdit* e, int extend) { if (!extend && le_has_sel(e)) { int a, b; le_sel(e, &a, &b); le_goto(e, b, 0); } else le_goto(e, e->cursor + 1, extend); }
+static void le_left(LineEdit* e, int extend)  { if (!extend && le_has_sel(e)) { int a, b; le_sel(e, &a, &b); le_goto(e, a, 0); } else le_goto(e, u8_prev(e->buf, e->len, e->cursor), extend); }
+static void le_right(LineEdit* e, int extend) { if (!extend && le_has_sel(e)) { int a, b; le_sel(e, &a, &b); le_goto(e, b, 0); } else le_goto(e, u8_next(e->buf, e->len, e->cursor), extend); }
 static void le_home(LineEdit* e, int extend) { le_goto(e, 0, extend); }
 static void le_end(LineEdit* e, int extend)  { le_goto(e, e->len, extend); }
-static int le_wcls(char c) { return c == ' ' ? 0 : ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') ? 1 : 2; }
+static int le_wcls(char c) { return c == ' ' ? 0 : ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || (unsigned char)c >= 128) ? 1 : 2; }
 static void le_word_left(LineEdit* e, int extend) {
     int i = e->cursor; while (i > 0 && e->buf[i - 1] == ' ') i--;
     if (i > 0) { int c = le_wcls(e->buf[i - 1]); while (i > 0 && le_wcls(e->buf[i - 1]) == c) i--; }
@@ -102,7 +118,7 @@ static void le_word_right(LineEdit* e, int extend) {
     while (i < e->len && e->buf[i] == ' ') i++;
     le_goto(e, i, extend);
 }
-static void le_click(LineEdit* e, int col, int extend) { le_goto(e, col, extend); }   /* col = character index under the mouse */
+static void le_click(LineEdit* e, int col, int extend) { le_goto(e, col, extend); }   /* col = byte offset of the boundary under the mouse */
 
 /* ---- clipboard (the includer supplies LE_CLIP_SET / LE_CLIP_GET) ---- */
 static int le_copy(LineEdit* e) {                    /* returns 1 if text was copied */
@@ -151,16 +167,19 @@ static int le_key(LineEdit* e, int ch, int shift, int ctrl) { return le_key_f(e,
 /* ---- where the text is drawn (the same numbers for drawing and for mouse clicks) ----
  * A field shows `maxc` characters of 8 px. The view is stateless: the text starts at 0 until the cursor would
  * pass the last column, then it scrolls so the cursor sits in the last column. */
-static int le_first(const LineEdit* e, int maxc) { return (maxc > 0 && e->cursor > maxc - 1) ? e->cursor - (maxc - 1) : 0; }
-/* The character boundary nearest to a click `rel_px` pixels right of the text's left edge. */
+static int le_first(const LineEdit* e, int maxc) {          /* byte offset of the first character shown */
+    if (maxc <= 0) return 0;
+    int cur = u8_count(e->buf, e->len, 0, e->cursor);
+    return cur > maxc - 1 ? u8_skip(e->buf, e->len, 0, cur - (maxc - 1)) : 0;
+}
+/* The character boundary (byte offset) nearest to a click `rel_px` pixels right of the text's left edge. */
 static int le_col_at(const LineEdit* e, int rel_px, int maxc) {
     int c = rel_px < 0 ? 0 : (rel_px + 4) / 8;
     if (c > maxc) c = maxc;
-    c += le_first(e, maxc);
-    return c > e->len ? e->len : c;
+    return u8_skip(e->buf, e->len, le_first(e, maxc), c);
 }
-/* What to draw for character i: the character itself, or a bullet in a password field. */
-static char le_display_char(const LineEdit* e, int i) { return e->password ? '*' : e->buf[i]; }
+/* What to draw for the character starting at byte i: the character itself, or a bullet in a password field. */
+static unsigned le_display_char(const LineEdit* e, int i) { return e->password ? '*' : u8_decode(e->buf, e->len, i); }
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options

@@ -659,7 +659,7 @@ gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/mst" "$DW/ms
 check "SYS_MODS: kernel and user library agree on 67, and the driver exports keyboard_mods" "grep -q '^#define SYS_MODS  *67' \"$ROOT/include/kernel/syscall.h\" && grep -q '^#define SYS_MODS  *67' \"$ROOT/user/lib/syscall.h\" && grep -q '^int  *keyboard_mods' \"$ROOT/kernel/drivers/keyboard.c\""
 check "main loop: fm_queue_pump() runs right after xfer_pump()" "grep -v '^ *//' \"$ROOT/user/src/desktop.c\" | awk '/ xfer_pump[(][)];/{a=NR} / fm_queue_pump[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 check "Shift+click reaches Notepad: npx_shift is set right before npx_mouse_down()" "grep -v '^ *//' \"$ROOT/user/src/desktop.c\" | awk '/npx_shift=click_shift[(][)];/{a=NR} /npx_mouse_down[(]hit/{b=NR} END{exit !(a&&b==a+1)}'"
-check "Shift+click: the Settings search box extends the selection" "grep -q 'le_click(&sv_st.q,col,click_shift())' \"$ROOT/user/src/desktop.c\""
+check "Shift+click: the Settings search box extends the selection" "grep -q 'le_click(&sv_st.q,u8_skip(sv_st.qbuf,sv_st.q.len,le_first(&sv_st.q,15),col),click_shift())' \"$ROOT/user/src/desktop.c\""
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
@@ -707,6 +707,12 @@ check "main: the repair note is checked once, after login and before the main lo
 check "kernel: SYS_TICKS saves new log lines" "grep -qE '^ *syslog_tick[(][)];' $K/arch/x86_64/syscall.c"
 check "kernel: shutdown and reboot (syscalls and console) save the log before the disk is marked clean" "for f in $K/arch/x86_64/syscall.c $K/arch/x86_64/kernel_main.c; do awk '/^ *syslog_flush[(][)];/{a=NR} /ycfs_shutdown_prepare[(][)]; }/{n++; if(!a||NR-a>2)bad=1} END{exit !(n==2&&!bad)}' \$f || exit 1; done"
 check "kernel: the saved log is loaded at mount, before this boot's repair lines" "awk '/^ *syslog_ready[(][)];/{a=NR} /syslog_write[(]\"RECOVERY\"/{b=NR} END{exit !(a&&b&&a<b)}' $K/arch/x86_64/kernel_main.c"
+echo "== UTF-8 text (utf8.h, fields, Notepad engine) and what the real desktop.c draws"
+gcc -g -w -fsanitize=address,undefined -I "$ROOT/include" -I "$ROOT/user/src" -o "$W/u8t" "$ROOT/tests/host/utf8_test.c" && timeout 120 "$W/u8t" > "$W/u8t.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "UTF-8 text logic ($(grep -c '^  ok' "$W/u8t.out") checks)" || { grep -E 'FAIL|rror' "$W/u8t.out" | head; bad "UTF-8 text logic"; }
+cp "$ROOT/tests/host/utf8_ui_test.c" "$DW/"; cp "$ROOT/user/src/utf8.h" "$DW/user/src/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/u8ui" "$DW/utf8_ui_test.c" -lm && timeout 60 "$DW/u8ui" > "$DW/u8ui.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "UTF-8 on screen ($(grep -c '^  ok' "$DW/u8ui.out") checks)" || { grep FAIL "$DW/u8ui.out" | head; bad "UTF-8 on screen"; }
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
 exit $fails

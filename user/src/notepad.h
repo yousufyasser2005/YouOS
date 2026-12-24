@@ -104,7 +104,7 @@ static void npx_reveal(int wi) {
 }
 static void npx_title(int wi) {
     NpTab* t = npx_tab(wi); int k = 0;
-    while (t->name[k] && k < 38) { wins[wi].title[k] = t->name[k]; k++; }
+    k = u8_copy(wins[wi].title, 39, t->name, 38);
     if (tx_modified(&t->doc) && k < 38) wins[wi].title[k++] = '*';
     wins[wi].title[k] = 0;
 }
@@ -442,15 +442,14 @@ static void npx_draw_button(int x, int y, int w, int h, const char* label, int e
 }
 static void npx_draw_field(int x, int y, int w, const LineEdit* e, int focus) {
     rect(x, y, w, 22, 0x010409); outline(x, y, w, 22, focus ? cfg_accent : BORDER);
-    int maxc = (w - 12) / NPX_CW, first = 0;
-    if (e->cursor > maxc - 1) first = e->cursor - (maxc - 1);
+    int maxc = (w - 12) / NPX_CW, first = le_first(e, maxc);
     int a, b; le_sel(e, &a, &b);
-    for (int i = first; i < e->len && i - first < maxc; i++) {
-        int gx = x + 6 + (i - first) * NPX_CW;
+    for (int i = first, col = 0; i < e->len && col < maxc; i = u8_next(e->buf, e->len, i), col++) {
+        int gx = x + 6 + col * NPX_CW;
         int sel = (i >= a && i < b);
         glyph(gx, y + 3, le_display_char(e, i), TEXT, sel ? NPX_SEL : 0x010409);
     }
-    if (focus && cursor_blink < 50) rect(x + 6 + (e->cursor - first) * NPX_CW, y + 3, 2, 16, cfg_accent);
+    if (focus && cursor_blink < 50) rect(x + 6 + u8_count(e->buf, e->len, first, e->cursor) * NPX_CW, y + 3, 2, 16, cfg_accent);
 }
 
 static void npx_draw_dialog(int wi, const NpGeom* g) {
@@ -460,8 +459,8 @@ static void npx_draw_dialog(int wi, const NpGeom* g) {
     rect(d.x, d.y, d.w, 26, 0x1C2128); hline(d.x, d.y + 26, d.w, BORDER);
     text(d.x + 10, d.y + 5, n->dk ? "Save As" : "Open", TEXT, 0x1C2128);
     /* folder + Up */
-    char shown[NP_PATH_MAX]; int maxc = (d.w - 20 - 52) / NPX_CW, dl = np_len(n->dir);
-    if (dl > maxc) { shown[0] = '.'; shown[1] = '.'; np_cpy(shown + 2, n->dir + dl - (maxc - 2), (int)sizeof shown - 2); } else np_cpy(shown, n->dir, sizeof shown);
+    char shown[NP_PATH_MAX]; int maxc = (d.w - 20 - 52) / NPX_CW, dl = u8_chars(n->dir);
+    if (dl > maxc) { shown[0] = '.'; shown[1] = '.'; np_cpy(shown + 2, n->dir + u8_skip(n->dir, np_len(n->dir), 0, dl - (maxc - 2)), (int)sizeof shown - 2); } else np_cpy(shown, n->dir, sizeof shown);
     text(d.x + 10, d.y + 36, shown, DIM, 0x161B22);
     npx_draw_button(d.up_x, d.up_y, 44, 22, "Up", !np_at_root(n->dir), 0);
     /* list */
@@ -501,10 +500,10 @@ static void npx_draw_box(int wi, const NpGeom* g) {
     rect(b.x, b.y, b.w, b.h, 0x161B22); outline(b.x, b.y, b.w, b.h, n->mode == NPM_MSG ? RED : cfg_accent);
     rect(b.x, b.y, b.w, 24, 0x1C2128);
     text(b.x + 10, b.y + 4, n->mode == NPM_MSG ? "Notepad" : "Unsaved changes", TEXT, 0x1C2128);
-    int maxc = (b.w - 24) / NPX_CW; char ln[120]; int ml = np_len(n->msg);
-    if (ml <= maxc) text(b.x + 12, b.y + 40, n->msg, TEXT, 0x161B22);
-    else { int cut = maxc; while (cut > 0 && n->msg[cut] != ' ') cut--; if (cut <= 0) cut = maxc;
-        for (int k = 0; k < cut && k < 119; k++) ln[k] = n->msg[k]; ln[cut < 119 ? cut : 119] = 0;
+    int maxc = (b.w - 24) / NPX_CW; char ln[200]; int ml = np_len(n->msg);
+    if (u8_chars(n->msg) <= maxc) text(b.x + 12, b.y + 40, n->msg, TEXT, 0x161B22);
+    else { int full = u8_skip(n->msg, ml, 0, maxc), cut = full; while (cut > 0 && n->msg[cut] != ' ') cut--; if (cut <= 0) cut = full;
+        u8_copy(ln, (int)sizeof ln, n->msg, u8_count(n->msg, ml, 0, cut));
         text(b.x + 12, b.y + 34, ln, TEXT, 0x161B22); text(b.x + 12, b.y + 52, n->msg + cut + (n->msg[cut] == ' ' ? 1 : 0), TEXT, 0x161B22); }
     for (int i = 0; i < b.nb; i++) npx_draw_button(b.bx[i], b.by, b.bw[i], 26, b.bl[i], 1, i == 0);
 }
@@ -528,7 +527,7 @@ static void npx_draw(int wi) {
         u32 bg = act ? NPX_BG : hov ? 0x21262D : 0x1C2128;
         rect(tx, g.tab_y + 2, tw, NPX_TAB_H - 2, bg);
         if (act) rect(tx, g.tab_y + 2, tw, 2, cfg_accent);
-        char lb[48]; np_tab_label(lb, sizeof lb, n->tabs[i].name, tx_modified(&n->tabs[i].doc), (tw - 8 - 16) / NPX_CW);
+        char lb[160]; np_tab_label(lb, sizeof lb, n->tabs[i].name, tx_modified(&n->tabs[i].doc), (tw - 8 - 16) / NPX_CW);
         text(tx + 6, g.tab_y + 6, lb, act ? TEXT : DIM, bg);
         int cx = tx + tw - 16, chov = npx_btn_hover(cx - 2, g.tab_y + 4, 14, 16);
         glyph(cx, g.tab_y + 6, 'x', chov ? RED : DIM, chov ? 0x30363D : bg);
@@ -546,12 +545,12 @@ static void npx_draw(int wi) {
     for (int r = 0; r < g.rows; r++) {
         int row = t->scroll + r; if (row >= total) break;
         int ry = g.ta_y + r * NPX_CH, s = tx_row_start(d, row), e = tx_row_end(d, row), col = 0;
-        for (int k = s; k < e; k++) {
+        for (int k = s; k < e; k = u8_next(d->buf, d->len, k)) {
             char c = d->buf[k]; int cw = (c == '\t') ? tx_tabw(col) : 1;
             int sel = (k >= a && k < b);
             if (col >= g.cols) break;
             if (c == '\t') { if (sel) rect(g.ta_x + col * NPX_CW, ry, cw * NPX_CW, NPX_CH, NPX_SEL); }
-            else glyph(g.ta_x + col * NPX_CW, ry, (c >= 32 && c < 127) ? c : '?', 0xE6EDF3, sel ? NPX_SEL : NPX_BG);
+            else glyph(g.ta_x + col * NPX_CW, ry, u8_decode(d->buf, d->len, k), 0xE6EDF3, sel ? NPX_SEL : NPX_BG);
             col += cw;
         }
         if (e < d->len && d->buf[e] == '\n' && e >= a && e < b && col < g.cols) rect(g.ta_x + col * NPX_CW, ry, NPX_CW, NPX_CH, NPX_SEL);   /* a selected line break */

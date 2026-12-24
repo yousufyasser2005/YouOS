@@ -110,7 +110,7 @@ int main(void) {
     expect(!strcmp(pv("one  \n  two", 40), "one | two"), "blanks around a line break are absorbed");
     expect(!strcmp(pv("text\n\n\n", 40), "text") && !strcmp(pv("text   ", 40), "text"), "trailing line breaks and blanks are not shown");
     expect(!strcmp(pv("bell\x07here", 40), "bell?here") && !strcmp(pv("esc\x1b[0m", 40), "esc?[0m"), "control characters are shown as '?'");
-    expect(!strcmp(pv("a\xD8\xA8\xD8\xA7z", 40), "a??z"), "each UTF-8 character (here two Arabic letters) is one '?'");
+    expect(!strcmp(pv("a\xD8\xA8\xD8\xA7z", 40), "a\xD8\xA8\xD8\xA7z") && !strcmp(pv("a\xD8z\xA8", 40), "a?z?"), "UTF-8 characters are kept whole, invalid bytes are '?'");
     expect(!strcmp(pv("0123456789", 10), "0123456789"), "text of exactly the maximum length is not cut");
     expect(!strcmp(pv("0123456789A", 10), "0123456..."), "one more character: cut to the maximum, ending in dots");
     expect(strlen(pv("a very long line of text that goes on and on", 20)) == 20 && !strcmp(pv("a very long line of text that goes on and on", 20), "a very long line ..."), "a long line is cut to exactly the maximum");

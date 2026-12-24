@@ -11,6 +11,7 @@
  *         interaction can be tested: see cbp_key(). */
 #ifndef CLIPHIST_H
 #define CLIPHIST_H
+#include "utf8.h"
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -86,7 +87,7 @@ static int cbh_should_read(ClipHist* h, unsigned seq, unsigned len, unsigned typ
 
 /* ------------------------------------------------------------------ previews */
 /* A one-line preview of at most `max_chars` characters: leading blanks dropped, runs of blanks become one
- * space, line breaks become " | ", control characters '?', a UTF-8 sequence one '?' (the font is ASCII only).
+ * space, line breaks become " | ", control characters '?', UTF-8 characters are kept whole (invalid bytes become '?'). max_chars counts characters.
  * Longer text ends in "...". Returns the length. */
 static int cbh_preview(const char* s, int len, char* out, int cap, int max_chars) {
     if (cap < 1) return 0;
@@ -98,17 +99,18 @@ static int cbh_preview(const char* s, int len, char* out, int cap, int max_chars
         unsigned char c = (unsigned char)s[i];
         if (c == '\n' || c == '\r') { pending_nl = 1; continue; }
         if (c == ' ' || c == '\t') { pending_sp = 1; continue; }
-        if (c >= 0x80 && c < 0xC0) continue;       /* continuation byte of a UTF-8 sequence */
+        int w = u8_size(s, len, i);
         if (started && pending_nl) { tmp[t++] = ' '; tmp[t++] = '|'; tmp[t++] = ' '; }
         else if (started && pending_sp) tmp[t++] = ' ';
         pending_nl = pending_sp = 0; started = 1;
-        tmp[t++] = (c < 32 || c == 127 || c >= 0xC0) ? '?' : (char)c;
+        if (w > 1) { for (int j = 0; j < w; j++) tmp[t++] = s[i + j]; i += w - 1; }
+        else tmp[t++] = (c < 32 || c >= 127) ? '?' : (char)c;
     }
     int more = (i < len);                          /* the text was longer than the buffer */
-    int k = 0;
-    if (t <= max_chars && !more) { for (int j = 0; j < t; j++) out[k++] = tmp[j]; out[k] = 0; return k; }
+    tmp[t] = 0;
+    if (u8_chars(tmp) <= max_chars && !more && t <= cap - 1) return u8_copy(out, cap, tmp, max_chars);
     int keep = max_chars >= 4 ? max_chars - 3 : max_chars;      /* room for the dots, if they fit */
-    for (int j = 0; j < keep && j < t; j++) out[k++] = tmp[j];
+    int k = u8_copy(out, max_chars >= 4 ? cap - 3 : cap, tmp, keep);
     if (max_chars >= 4) { out[k++] = '.'; out[k++] = '.'; out[k++] = '.'; }
     out[k] = 0; return k;
 }

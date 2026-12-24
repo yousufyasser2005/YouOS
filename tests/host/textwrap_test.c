@@ -39,7 +39,7 @@ int main(void) {
     tw_wrap(&O, "abcd", 3, 2); ck(O.n == 1 && is(0, "abcd"), "width below 4 is raised to 4 (a 4-letter word then fits)");
     tw_wrap(&O, "x y z w v u t s r q p o n m l k j i h g f e d c b a", 4, 9); ck(O.n <= TW_MAX_LINES, "max_lines above TW_MAX_LINES is limited");
     tw_wrap(&O, "a b", 30, 0); ck(O.n == 1, "max_lines below 1 is raised to 1");
-    { char longs[300]; memset(longs, 'z', 299); longs[299] = 0; tw_wrap(&O, longs, 500, 2); ck(O.n == 2 && strlen(O.line[0]) == TW_LINE_MAX - 1 && O.truncated, "cols above the line buffer is limited to TW_LINE_MAX-1, no overflow"); }
+    { char longs[300]; memset(longs, 'z', 299); longs[299] = 0; tw_wrap(&O, longs, 500, 2); ck(O.n == 2 && strlen(O.line[0]) == TW_COLS_MAX && O.truncated, "cols above the line buffer is limited to TW_COLS_MAX, no overflow"); }
 
     /* properties over random texts: lines never longer than cols; no character lost or invented */
     { unsigned seed = 7; int good = 1, trunc_seen = 0;

@@ -3,6 +3,7 @@
  * compiled into the host test (tests/host/npcore_test.c). Needs `Dirent` (name[32], size, is_dir). */
 #ifndef NPCORE_H
 #define NPCORE_H
+#include "utf8.h"
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -99,12 +100,12 @@ static int np_find_entry(const Dirent* e, int n, const char* name) {
 
 /* Tab label: the name, a '*' when modified, shortened with ".." in the middle of the budget if it does not fit. */
 static void np_tab_label(char* dst, int cap, const char* name, int modified, int max_chars) {
-    int n = np_len(name), extra = modified ? 1 : 0;
+    int n = u8_chars(name), extra = modified ? 1 : 0;
     if (max_chars > cap - 1) max_chars = cap - 1;
     if (max_chars < 3) max_chars = 3;
-    int o = 0;
-    if (n + extra <= max_chars) { for (int i = 0; i < n; i++) dst[o++] = name[i]; }
-    else { int keep = max_chars - extra - 2; if (keep < 1) keep = 1; for (int i = 0; i < keep; i++) dst[o++] = name[i]; dst[o++] = '.'; dst[o++] = '.'; }
+    int o;
+    if (n + extra <= max_chars) o = u8_copy(dst, cap - 1, name, n);
+    else { int keep = max_chars - extra - 2; if (keep < 1) keep = 1; o = u8_copy(dst, cap - 3, name, keep); dst[o++] = '.'; dst[o++] = '.'; }
     if (modified) dst[o++] = '*';
     dst[o] = 0;
 }
