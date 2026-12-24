@@ -16,6 +16,7 @@
 
 #include "textedit.h"
 #include "npcore.h"
+#include "bidi.h"
 #include "lineedit.h"
 #include "ctxmenu.h"
 
@@ -101,6 +102,27 @@ static void npx_reveal(int wi) {
     tx_layout(d, g.cols);
     if (d->nrows < 1) return;
     t->scroll = np_scroll_to_show(t->scroll, g.rows, tx_row_of(d, d->cursor), tx_rows(d));
+}
+/* A display row holding Arabic (or marks): its cells in screen order. Returns their number and where they start
+ * (a right-to-left line is aligned right), or -1 for an ordinary row, which is handled column by column. */
+static BdCell npx_cells[BD_MAX];
+static int npx_row_cells(const TxDoc* d, int row, int cols, int* x0, int* rtl) {
+    int s = tx_row_start(d, row), e = tx_row_end(d, row);
+    if (e <= s || !bd_needed(d->buf + s, e - s)) return -1;
+    int ls = s; while (ls > 0 && s - ls < 4096 && d->buf[ls - 1] != '\n') ls--;
+    *rtl = bd_first_rtl(d->buf + ls, d->len - ls);
+    int n = bd_line(d->buf + s, e - s, *rtl, TX_TAB, npx_cells, BD_MAX);
+    *x0 = (*rtl && cols > n) ? (cols - n) * NPX_CW : 0;
+    return n;
+}
+/* a mouse press or drag: like tx_click, but knowing where a mixed row put its letters */
+static void npx_click(TxDoc* d, const NpGeom* g, int mx, int row, int col, int extend) {
+    if (row < 0) row = 0; if (row >= tx_rows(d)) row = tx_rows(d) - 1;
+    int x0, rtl, n = npx_row_cells(d, row, g->cols, &x0, &rtl);
+    if (n < 0) { tx_click(d, row, col, extend); return; }
+    int s = tx_row_start(d, row);
+    tx_set_cursor(d, s + bd_off_at(npx_cells, n, mx - g->ta_x - x0, tx_row_end(d, row) - s, rtl), extend);
+    d->want_col = -1;
 }
 static void npx_title(int wi) {
     NpTab* t = npx_tab(wi); int k = 0;
@@ -545,6 +567,16 @@ static void npx_draw(int wi) {
     for (int r = 0; r < g.rows; r++) {
         int row = t->scroll + r; if (row >= total) break;
         int ry = g.ta_y + r * NPX_CH, s = tx_row_start(d, row), e = tx_row_end(d, row), col = 0;
+        int x0 = 0, rtl = 0, nc = npx_row_cells(d, row, g.cols, &x0, &rtl);
+        if (nc >= 0) {
+            for (int i = 0; i < nc && i < g.cols; i++) {
+                int off = s + npx_cells[i].off, sel = (off >= a && off < b);
+                glyph(g.ta_x + x0 + i * NPX_CW, ry, bd_glyph(&npx_cells[i], i), 0xE6EDF3, sel ? NPX_SEL : NPX_BG);
+            }
+            int nx = rtl ? x0 - NPX_CW : nc * NPX_CW;
+            if (e < d->len && d->buf[e] == '\n' && e >= a && e < b && nx >= 0 && nx < g.cols * NPX_CW) rect(g.ta_x + nx, ry, NPX_CW, NPX_CH, NPX_SEL);
+            continue;
+        }
         for (int k = s; k < e; k = u8_next(d->buf, d->len, k)) {
             char c = d->buf[k]; int cw = (c == '\t') ? tx_tabw(col) : 1;
             int sel = (k >= a && k < b);
@@ -559,7 +591,9 @@ static void npx_draw(int wi) {
         int row = tx_row_of(d, d->cursor);
         if (row >= t->scroll && row < t->scroll + g.rows) {
             int col = tx_col_of(d, row, d->cursor); if (col > g.cols) col = g.cols;
-            rect(g.ta_x + col * NPX_CW, g.ta_y + (row - t->scroll) * NPX_CH, 2, NPX_CH, cfg_accent);
+            int x0, rtl, nc = npx_row_cells(d, row, g.cols, &x0, &rtl), cx = col * NPX_CW;
+            if (nc >= 0) { cx = x0 + bd_cursor_x(npx_cells, nc, d->cursor - tx_row_start(d, row)); if (cx > g.cols * NPX_CW) cx = g.cols * NPX_CW; }
+            rect(g.ta_x + cx, g.ta_y + (row - t->scroll) * NPX_CH, 2, NPX_CH, cfg_accent);
         }
     }
     /* scrollbar */
@@ -670,7 +704,7 @@ static int npx_mouse_down(int wi, int mx, int my, int button) {
         n->click_n = np_click_count(n->click_n, n->click_tick, n->click_x, n->click_y, (long long)g_now_ticks, mx, my, NPX_DBLCLICK_TICKS);
         if (npx_shift) n->click_n = 1;               /* Shift+click extends; it never picks a word or a line */
         n->click_tick = (long long)g_now_ticks; n->click_x = mx; n->click_y = my;
-        tx_click(d, row, col, npx_shift);
+        npx_click(d, &g, mx, row, col, npx_shift);
         if (n->click_n == 2) tx_select_word_at(d, d->cursor);
         else if (n->click_n == 3) tx_select_line_at(d, d->cursor);
         n->drag = 1; cursor_blink = 0;
@@ -691,7 +725,7 @@ static void npx_mouse_drag(int wi, int mx, int my) {
     else if (my >= g.ta_y + g.ta_h) { t->scroll += 1 + (my - g.ta_y - g.ta_h) / 24; if (t->scroll > maxs) t->scroll = maxs; }
     int row, col; npx_text_pos(wi, mx, my < g.ta_y ? g.ta_y : my, &row, &col);
     if (my < g.ta_y) row = t->scroll; else if (my >= g.ta_y + g.ta_h) row = t->scroll + g.rows - 1;
-    tx_click(d, row, col, 1);
+    npx_click(d, &g, mx, row, col, 1);
     if (n->click_n >= 2) { /* a drag that began with a double click keeps the whole-word selection start; plain extension is fine */ }
 }
 static void npx_mouse_up(int wi) { npx[wi].drag = 0; }
@@ -710,7 +744,7 @@ static void npx_ctx_prepare(int wi, int mx, int my) {
     tx_layout(d, g.cols);
     int a0 = d->anchor, c0 = d->cursor;
     int row, col; npx_text_pos(wi, mx, my, &row, &col);
-    tx_click(d, row, col, 0);
+    npx_click(d, &g, mx, row, col, 0);
     if (a0 != c0) {
         int lo = a0 < c0 ? a0 : c0, hi = a0 < c0 ? c0 : a0;
         if (d->cursor >= lo && d->cursor <= hi) { d->anchor = a0; d->cursor = c0; }

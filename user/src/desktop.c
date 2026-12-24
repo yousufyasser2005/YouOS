@@ -1,4 +1,6 @@
 #include "utf8.h"             /* characters in UTF-8 text (host-tested) */
+#include "bidi.h"             /* Arabic joining and right-to-left order, for drawing only (host-tested) */
+#include "arfont.h"           /* glyphs beyond ASCII, from GNU Unifont */
 #include "start_icon.h"
 /* Compile-time stamp of THIS build. Shown in the transfer window and printed to the serial
  * console at start-up, so it is always obvious which desktop binary is really running. */
@@ -329,17 +331,40 @@ static const u8 font[96][16]={
 {0x00,0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
 {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
 };
-/* Stage 1 of UTF-8 (docs/utf8.md): the font still holds ASCII only, so any other character is one box. */
+/* Glyphs: ASCII from font[], the rest from arfont.h, a box for what neither has. A value of BD_COMPOSED+k is the k-th
+ * cell of the line being drawn with its marks laid over it (bd_glyph). */
+#define BD_COMPOSED 0x110000u
 static const u8 font_box[16]={0,0,0,0,0x7E,0x42,0x42,0x42,0x42,0x42,0x42,0x7E,0,0,0,0};
-static const u8*glyph_rows(u32 cp){if(cp>=128)return font_box;return font[cp>=32?cp-32:0];}
+static u8 bd_comp[BD_MAX][16];
+static const u8*glyph_rows(u32 cp){
+    if(cp<128)return font[cp>=32?cp-32:0];
+    if(cp>=BD_COMPOSED)return bd_comp[(cp-BD_COMPOSED)%BD_MAX];
+    const u8*g=arf_find(cp);return g?g:font_box;
+}
+static u32 bd_glyph(const BdCell*c,int k){
+    if(!c->mark[0])return c->cp;
+    const u8*g=glyph_rows(c->cp);for(int r=0;r<16;r++)bd_comp[k][r]=g[r];
+    for(int m=0;m<2&&c->mark[m];m++){const u8*o=arf_find(c->mark[m]);if(o)for(int r=0;r<16;r++)bd_comp[k][r]|=o[r];}
+    return BD_COMPOSED+(u32)k;
+}
+/* What to draw for a label, one value per cell, left to right. Labels sit in a left-to-right interface, so their
+ * base direction is left to right (a file's ".txt" stays on the right). */
+static u32 line_v[BD_MAX];
+static int line_glyphs(const char*s){
+    int len=0;while(s[len])len++;
+    if(!bd_needed(s,len)){int n=0;while(*s&&n<BD_MAX)line_v[n++]=u8_step(&s);return n;}
+    static BdCell c[BD_MAX];int n=bd_line(s,len,0,0,c,BD_MAX);
+    for(int i=0;i<n;i++)line_v[i]=bd_glyph(&c[i],i);
+    return n;
+}
 static void glyph(int x,int y,u32 c,u32 fg,u32 bg){
     const u8*g=glyph_rows(c);
     for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++)px(x+col,y+r,(b&(0x80>>col))?fg:bg);}
 }
-static void text(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph(x,y,u8_step(&str),fg,bg);x+=8;}}
+static void text(int x,int y,const char*str,u32 fg,u32 bg){for(int i=0,n=line_glyphs(str);i<n;i++){glyph(x,y,line_v[i],fg,bg);x+=8;}}
 /* Terminals keep one cell per byte (their wrapping and selection count bytes). */
 static void text_bytes(int x,int y,const char*str,u32 fg,u32 bg){while(*str){u8 c=(u8)*str++;glyph(x,y,c<128?c:' ',fg,bg);x+=8;}}
-static void text_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=u8_chars(str);text(cx-l*4,y,str,fg,bg);}
+static void text_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=bd_cells(str);text(cx-l*4,y,str,fg,bg);}
 static void glyph2x(int x,int y,u32 c,u32 fg,u32 bg){
     const u8*g=glyph_rows(c);
     for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
@@ -348,8 +373,8 @@ static void glyph2x(int x,int y,u32 c,u32 fg,u32 bg){
         px(x+col*2,y+r*2+1,cl);px(x+col*2+1,y+r*2+1,cl);
     }}
 }
-static void text_big(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph2x(x,y,u8_step(&str),fg,bg);x+=16;}}
-static void text_big_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=u8_chars(str);text_big(cx-l*8,y,str,fg,bg);}
+static void text_big(int x,int y,const char*str,u32 fg,u32 bg){for(int i=0,n=line_glyphs(str);i<n;i++){glyph2x(x,y,line_v[i],fg,bg);x+=16;}}
+static void text_big_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=bd_cells(str);text_big(cx-l*8,y,str,fg,bg);}
 static void glyph_bold(int x,int y,u32 c,u32 fg,u32 bg){
     const u8*g=glyph_rows(c);
     for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
@@ -357,8 +382,8 @@ static void glyph_bold(int x,int y,u32 c,u32 fg,u32 bg){
         else px(x+col,y+r,bg);
     }}
 }
-static void text_bold(int x,int y,const char*str,u32 fg,u32 bg){while(*str){glyph_bold(x,y,u8_step(&str),fg,bg);x+=8;}}
-static void text_bold_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=u8_chars(str);text_bold(cx-l*4,y,str,fg,bg);}
+static void text_bold(int x,int y,const char*str,u32 fg,u32 bg){for(int i=0,n=line_glyphs(str);i<n;i++){glyph_bold(x,y,line_v[i],fg,bg);x+=8;}}
+static void text_bold_center(int cx,int y,const char*str,u32 fg,u32 bg){int l=bd_cells(str);text_bold(cx-l*4,y,str,fg,bg);}
 
 /* ═══ TRANSPARENT-BACKGROUND / DROP-SHADOW TEXT ═══════════════════
  * glyph()/glyph2x() above always paint a full, opaque background for
@@ -382,21 +407,21 @@ static void glyph_nobg(int x,int y,u32 c,u32 fg){
     const u8*g=glyph_rows(c);
     for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++)if(b&(0x80>>col))px(x+col,y+r,fg);}
 }
-static void text_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph_nobg(x,y,u8_step(&str),fg);x+=8;}}
-static void text_nobg_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);text_nobg(cx-l*4,y,str,fg);}
+static void text_nobg(int x,int y,const char*str,u32 fg){for(int i=0,n=line_glyphs(str);i<n;i++){glyph_nobg(x,y,line_v[i],fg);x+=8;}}
+static void text_nobg_center(int cx,int y,const char*str,u32 fg){int l=bd_cells(str);text_nobg(cx-l*4,y,str,fg);}
 static void glyph_bold_nobg(int x,int y,u32 c,u32 fg){
     const u8*g=glyph_rows(c);
     for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
         if(b&(0x80>>col)){px(x+col,y+r,fg);if(col<7)px(x+col+1,y+r,fg);}
     }}
 }
-static void text_bold_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph_bold_nobg(x,y,u8_step(&str),fg);x+=8;}}
-static void text_bold_nobg_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);int x=cx-l*4;while(*str){glyph_bold_nobg(x,y,u8_step(&str),fg);x+=8;}}
+static void text_bold_nobg(int x,int y,const char*str,u32 fg){for(int i=0,n=line_glyphs(str);i<n;i++){glyph_bold_nobg(x,y,line_v[i],fg);x+=8;}}
+static void text_bold_nobg_center(int cx,int y,const char*str,u32 fg){int l=bd_cells(str);int x=cx-l*4;for(int i=0,n=line_glyphs(str);i<n;i++){glyph_bold_nobg(x,y,line_v[i],fg);x+=8;}}
 static void glyph_nobg_alpha(int x,int y,u32 c,u32 fg,int a){
     const u8*g=glyph_rows(c);
     for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++)if(b&(0x80>>col))px_alpha(x+col,y+r,fg,a);}
 }
-static void text_nobg_alpha(int x,int y,const char*str,u32 fg,int a){while(*str){glyph_nobg_alpha(x,y,u8_step(&str),fg,a);x+=8;}}
+static void text_nobg_alpha(int x,int y,const char*str,u32 fg,int a){for(int i=0,n=line_glyphs(str);i<n;i++){glyph_nobg_alpha(x,y,line_v[i],fg,a);x+=8;}}
 /* Two soft shadow passes at different offsets/alphas rather than one
  * hard-edged copy -- approximates a little blur without an actual
  * blur pass. */
@@ -405,7 +430,7 @@ static void text_shadow(int x,int y,const char*str,u32 fg){
     text_nobg_alpha(x+1,y+1,str,0x000000,130);
     text_nobg(x,y,str,fg);
 }
-static void text_shadow_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);text_shadow(cx-l*4,y,str,fg);}
+static void text_shadow_center(int cx,int y,const char*str,u32 fg){int l=bd_cells(str);text_shadow(cx-l*4,y,str,fg);}
 
 static void glyph2x_nobg(int x,int y,u32 c,u32 fg){
     const u8*g=glyph_rows(c);
@@ -415,7 +440,7 @@ static void glyph2x_nobg(int x,int y,u32 c,u32 fg){
         px(x+col*2,y+r*2+1,fg);px(x+col*2+1,y+r*2+1,fg);
     }}
 }
-static void text_big_nobg(int x,int y,const char*str,u32 fg){while(*str){glyph2x_nobg(x,y,u8_step(&str),fg);x+=16;}}
+static void text_big_nobg(int x,int y,const char*str,u32 fg){for(int i=0,n=line_glyphs(str);i<n;i++){glyph2x_nobg(x,y,line_v[i],fg);x+=16;}}
 static void glyph2x_nobg_alpha(int x,int y,u32 c,u32 fg,int a){
     const u8*g=glyph_rows(c);
     for(int r=0;r<16;r++){u8 b=g[r];for(int col=0;col<8;col++){
@@ -424,13 +449,13 @@ static void glyph2x_nobg_alpha(int x,int y,u32 c,u32 fg,int a){
         px_alpha(x+col*2,y+r*2+1,fg,a);px_alpha(x+col*2+1,y+r*2+1,fg,a);
     }}
 }
-static void text_big_nobg_alpha(int x,int y,const char*str,u32 fg,int a){while(*str){glyph2x_nobg_alpha(x,y,u8_step(&str),fg,a);x+=16;}}
+static void text_big_nobg_alpha(int x,int y,const char*str,u32 fg,int a){for(int i=0,n=line_glyphs(str);i<n;i++){glyph2x_nobg_alpha(x,y,line_v[i],fg,a);x+=16;}}
 static void text_big_shadow(int x,int y,const char*str,u32 fg){
     text_big_nobg_alpha(x+3,y+3,str,0x000000,90);
     text_big_nobg_alpha(x+2,y+2,str,0x000000,130);
     text_big_nobg(x,y,str,fg);
 }
-static void text_big_shadow_center(int cx,int y,const char*str,u32 fg){int l=u8_chars(str);text_big_shadow(cx-l*8,y,str,fg);}
+static void text_big_shadow_center(int cx,int y,const char*str,u32 fg){int l=bd_cells(str);text_big_shadow(cx-l*8,y,str,fg);}
 
 /* ═══ FRACTIONAL-SCALE TEXT ═══════════════════════════════════════
  * The bitmap font is 8x16 and only exists at 1x. Scaling it by a
@@ -464,9 +489,9 @@ static void glyph_sc(int x,int y,u32 c,u32 fg,int bold,int amul){
         if(cnt){int a=(cnt*255/16)*amul/255; if(a>0)px_alpha(x+dx,y+dy,fg,a);}
     }
 }
-static int text_sc_w(const char*str){return (u8_chars(str)*8*UIS)/100;}
+static int text_sc_w(const char*str){return (bd_cells(str)*8*UIS)/100;}
 static void text_sc_a(int x,int y,const char*str,u32 fg,int bold,int amul){
-    for(int i=0;*str;i++)glyph_sc(x+(i*8*UIS)/100,y,u8_step(&str),fg,bold,amul);
+    for(int i=0,n=line_glyphs(str);i<n;i++)glyph_sc(x+(i*8*UIS)/100,y,line_v[i],fg,bold,amul);
 }
 static void text_sc(int x,int y,const char*str,u32 fg,int bold){text_sc_a(x,y,str,fg,bold,255);}
 static void text_sc_center(int cx,int y,const char*str,u32 fg,int bold){text_sc(cx-text_sc_w(str)/2,y,str,fg,bold);}
@@ -6149,15 +6174,23 @@ static void fm_tri(int x0,int y0,int x1,int y1,int x2,int y2,u32 c){
         if((d0>=0&&d1>=0&&d2>=0)||(d0<=0&&d1<=0&&d2<=0))px(x,y,c);
     }
 }
+/* Put the ~ of a cut name at t[k] (4 spare bytes needed). After an Arabic letter a right-to-left mark follows it, so
+ * that the sign shows on the left, where the Arabic text ends. */
+static void cut_sign(char*t,int k){
+    int rtl=0;
+    for(int i=k;i>0;){i=u8_prev(t,k,i);u32 c=u8_decode(t,k,i);if(!bd_is_mark(c)){int ty=bd_type(c);rtl=ty==BD_R||ty==BD_AL;break;}}
+    t[k++]='~';if(rtl){t[k++]=(char)0xE2;t[k++]=(char)0x80;t[k++]=(char)0x8F;}
+    t[k]=0;
+}
 /* text that is cut with a ~ when it does not fit into maxpx pixels */
 static void fm_text_fit(int x,int y,const char*s,int maxpx,u32 fg,u32 bg){
     int maxc=maxpx/8;if(maxc<=0)return;
     int n=u8_chars(s);
     if(n<=maxc){text(x,y,s,fg,bg);return;}
-    char t[72];int k=u8_copy(t,70,s,maxc-1);
-    t[k++]='~';t[k]=0;text(x,y,t,fg,bg);
+    char t[80];int k=u8_copy(t,70,s,maxc-1);
+    cut_sign(t,k);text(x,y,t,fg,bg);
 }
-static void fm_text_right(int rx,int y,const char*s,u32 fg,u32 bg){text(rx-u8_chars(s)*8,y,s,fg,bg);}
+static void fm_text_right(int rx,int y,const char*s,u32 fg,u32 bg){text(rx-bd_cells(s)*8,y,s,fg,bg);}
 
 /* ---- icons: drawn from rectangles, so they scale (16 in lists, 48 in the grid, 64 in the details panel) ---- */
 #define FM_ICON_DISK  100
@@ -6340,8 +6373,8 @@ static void fm_draw_details(int wi,const FmLayout*L,int ox,int oy){
     int ny=dy+96,maxc=(dw-24)/8,nl=u8_chars(e->name);
     char l1[128],l2[128];
     int k=u8_copy(l1,(int)sizeof l1,e->name,maxc<38?maxc:38);
-    int k2=u8_copy(l2,(int)sizeof l2,e->name+k,maxc<38?maxc:38);
-    if(nl>maxc*2&&k2>0){int q=u8_prev(l2,k2,k2);l2[q]='~';l2[q+1]=0;}
+    int k2=u8_copy(l2,(int)sizeof l2-4,e->name+k,maxc<38?maxc:38);
+    if(nl>maxc*2&&k2>0)cut_sign(l2,u8_prev(l2,k2,k2));
     text_center(dx+dw/2,ny,l1,TEXT,bg);if(l2[0])text_center(dx+dw/2,ny+16,l2,TEXT,bg);
     int ry=ny+(l2[0]?44:28),rw=dw-32,rx=dx+16;
     hline(dx+16,ry-8,dw-32,BORDER);
@@ -6534,8 +6567,8 @@ static void draw_files_content(int wi){
             u32 tfg=(fm_has_clip&&fm_clip_cut&&isel)?DIM:(e->is_dir?0xF2C14B:TEXT);
             int nl=u8_chars(e->name),per=(r.w-12)/8;char l1[64],l2[64];
             int k=u8_copy(l1,(int)sizeof l1,e->name,per<14?per:14);
-            int k2=u8_copy(l2,(int)sizeof l2,e->name+k,per<14?per:14);
-            if(nl>per*2&&k2>0){int q=u8_prev(l2,k2,k2);l2[q]='~';l2[q+1]=0;}
+            int k2=u8_copy(l2,(int)sizeof l2-4,e->name+k,per<14?per:14);
+            if(nl>per*2&&k2>0)cut_sign(l2,u8_prev(l2,k2,k2));
             text_center(cx+r.w/2,cy+68,l1,tfg,rbg);if(l2[0])text_center(cx+r.w/2,cy+84,l2,tfg,rbg);
         }
     }
@@ -6572,7 +6605,7 @@ static void draw_files_content(int wi){
         if(fm_has_clip){
             char cb[60];int p=0;const char*cs=fm_clip_cut?"cut: ":"copied: ";while(*cs)cb[p++]=*cs++;
             p+=u8_copy(cb+p,59-p,fm_clip,58);
-            text(x+cw-10-u8_chars(cb)*8,sb+3,cb,DIM,0x161B22);
+            text(x+cw-10-bd_cells(cb)*8,sb+3,cb,DIM,0x161B22);
         }
     }
     if(fm_dialog==1&&fm_selected>=0){

@@ -69,6 +69,8 @@ static void sys_clip_info(unsigned* l, unsigned* t, unsigned* s) { *l = clipl; *
 static long long np_clip_text(char* buf, int max) { if (!clipl || clipt != 1) return 0; long long f = sys_clip_get(buf, (unsigned long)max); return f < max ? f : max; }
 #define LE_CLIP_SET(b, n) ((void)sys_clip_set((b), (unsigned long)(n), 1))
 #define LE_CLIP_GET(b, m) np_clip_text((char*)(b), (int)(m))
+#include "../../user/src/bidi.h"
+static unsigned bd_glyph(const BdCell* c, int k) { (void)k; return c->cp; }
 #include "../../user/src/notepad.h"
 static void wm_close(int i) { wm_close_called = i; if (npx_can_close(i)) { npx_destroy(i); wins[i].id = 0; } }
 

@@ -710,6 +710,8 @@ check "kernel: the saved log is loaded at mount, before this boot's repair lines
 echo "== UTF-8 text (utf8.h, fields, Notepad engine) and what the real desktop.c draws"
 gcc -g -w -fsanitize=address,undefined -I "$ROOT/include" -I "$ROOT/user/src" -o "$W/u8t" "$ROOT/tests/host/utf8_test.c" && timeout 120 "$W/u8t" > "$W/u8t.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "UTF-8 text logic ($(grep -c '^  ok' "$W/u8t.out") checks)" || { grep -E 'FAIL|rror' "$W/u8t.out" | head; bad "UTF-8 text logic"; }
+gcc -g -w -fsanitize=address,undefined -o "$W/bidit" "$ROOT/tests/host/bidi_test.c" && timeout 120 "$W/bidit" "$ROOT/tests/host/data/bidi_cases.txt" > "$W/bidi.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "Arabic joining and right-to-left order ($(grep -c '^  ok' "$W/bidi.out") checks, $(wc -l < "$ROOT/tests/host/data/bidi_cases.txt") reference cases)" || { grep -E 'FAIL|rror|order|shape' "$W/bidi.out" | head; bad "Arabic joining and right-to-left order"; }
 cp "$ROOT/tests/host/utf8_ui_test.c" "$DW/"; cp "$ROOT/user/src/utf8.h" "$DW/user/src/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/u8ui" "$DW/utf8_ui_test.c" -lm && timeout 60 "$DW/u8ui" > "$DW/u8ui.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "UTF-8 on screen ($(grep -c '^  ok' "$DW/u8ui.out") checks)" || { grep FAIL "$DW/u8ui.out" | head; bad "UTF-8 on screen"; }
