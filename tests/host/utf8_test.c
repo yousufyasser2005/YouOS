@@ -68,16 +68,40 @@ static void fields(void) {
     le_set(&e, "abcdefghij"); expect(le_insert(&e, B "x", 3) == 0 && !strcmp(buf, "abcdefghij"), "full: half a character is never inserted, nor a later one in its place");
     le_set(&e, "abcdefghij" B); expect(!strcmp(buf, "abcdefghij"), "le_set cuts on a boundary");
     le_set(&e, ""); le_insert(&e, "x\xD8y\xC2\x85\x01", 6); expect(!strcmp(buf, "xy"), "invalid bytes and control characters are skipped");
+    le_set(&e, E E); le_home(&e, 0);
+    expect(le_col_at(&e, 9, 20) == 3 && le_col_at(&e, 100, 20) == 6 && le_col_at(&e, -5, 20) == 0, "a click maps a column to a byte offset");
     le_set(&e, B B B B); le_home(&e, 0);
-    expect(le_col_at(&e, 17, 20) == 4 && le_col_at(&e, 100, 20) == 8 && le_col_at(&e, -5, 20) == 0, "a click maps a column to a byte offset");
-    le_click(&e, 2, 0); le_click(&e, 6, 1); le_sel(&e, &a, &b); expect(a == 2 && b == 6, "Shift+click selects whole characters");
+    expect(le_col_at(&e, 17 * 8 - 1, 20) == 6 && le_col_at(&e, 16 * 8 + 1, 20) == 8 && le_col_at(&e, 19 * 8 + 6, 20) == 0 && le_col_at(&e, 3, 20) == 8, "an Arabic field is right-aligned: its start is at the right edge");
     le_click(&e, 3, 0); expect(e.cursor == 2, "a position inside a character moves to its start"); le_click(&e, 2, 0); le_click(&e, 6, 1);
     le_copy(&e); expect(clip_len == 4 && !memcmp(clip, B B, 4), "copy takes those bytes");
-    le_end(&e, 0); expect(le_first(&e, 3) == 4 && le_col_at(&e, 8, 3) == 6, "a scrolled field starts on a boundary");
+    le_end(&e, 0); expect(le_first(&e, 3) == 4, "a scrolled field starts on a boundary");
     expect(le_display_char(&e, 2) == 0x628, "drawn as one character");
     le_init(&e, buf, sizeof buf, 1); expect(le_insert(&e, "p" B "w", 4) == 2 && !strcmp(buf, "pw") && le_display_char(&e, 0) == '*', "a password field takes ASCII only");
     le_init(&e, buf, sizeof buf, 0); e.ascii_only = 1; le_insert(&e, "u" B, 3); expect(!strcmp(buf, "u"), "so does a user name field");
     e.ascii_only = 0; le_set(&e, "one " B B " two"); le_end(&e, 0); le_word_left(&e, 0); le_word_left(&e, 0); expect(e.cursor == 4, "a run of Arabic letters is one word");
+}
+static void rtl_fields(void) {
+    char buf[64]; LineEdit e; int shift, rtl, n;
+    le_init(&e, buf, sizeof buf, 0);
+    le_set(&e, B B B); le_end(&e, 0);
+    le_key(&e, 1004, 0, 0); expect(e.cursor == 4, "in Arabic, Right goes back towards the start");
+    le_key(&e, 1003, 0, 0); expect(e.cursor == 6, "and Left forward");
+    le_key(&e, 1004, 1, 0); expect(e.cursor == 4 && e.anchor == 6, "with Shift it selects");
+    le_set(&e, "ab " B); le_end(&e, 0); le_key(&e, 1003, 0, 0); expect(e.cursor == 3, "a field that starts in English keeps Left and Right");
+    int inside = 1;
+    for (int len = 1; len <= 20; len++) {                /* every length and cursor position: the cursor stays in the box */
+        for (int kind = 0; kind < 2; kind++) {
+            le_set(&e, ""); for (int i = 0; i < len; i++) le_insert(&e, kind && i % 3 == 0 ? "x" : B, kind && i % 3 == 0 ? 1 : 2);
+            for (int c = 0; c <= e.len; c = c == e.len ? c + 1 : u8_next(e.buf, e.len, c)) {
+                e.cursor = e.anchor = c;
+                n = le_bidi(&e, 8, &shift, &rtl);
+                int x = bd_cursor_x(le_cells, n, c) + shift;
+                if ((n < 0) != !bd_needed(e.buf, e.len) || (n >= 0 && (x < 0 || x > 64))) inside = 0;
+            }
+        }
+    }
+    expect(inside, "a long Arabic or mixed field scrolls so that the cursor is always inside it");
+    le_init(&e, buf, sizeof buf, 1); le_set(&e, "secret"); expect(le_bidi(&e, 8, &shift, &rtl) == -1, "password fields are never laid out");
 }
 static void notepad(void) {
     static TxDoc d; const char* src = "a" B E "\nx\xFFy";
@@ -128,7 +152,7 @@ static void others(void) {
     np_tab_label(p, sizeof p, B B B B B B B B, 1, 6); expect(!strcmp(p, B B B "..*"), "Notepad tab label too");
 }
 int main(void) {
-    core(); fields(); notepad(); others();
+    core(); fields(); rtl_fields(); notepad(); others();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

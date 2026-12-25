@@ -235,11 +235,21 @@ static void enum_port(uint16_t pr,uint8_t na,int slot){
     for(int i=0;i<8;i++)hd[slot].prev[i]=0;
 }
 
+/* The PC (set 1) scancode of a HID key, so that the desktop's keyboard layouts know which key was pressed. */
+static uint8_t husage_scan(uint8_t k){
+    static const uint8_t t[0x39]={0,0,0,0,
+        0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C, /* a..z */
+        0x02,0x03,0x04,0x05,0x06,0x07,0x08,0x09,0x0A,0x0B,                                   /* 1..9, 0 */
+        0x1C,0x01,0x0E,0x0F,0x39,0x0C,0x0D,0x1A,0x1B,0x2B,0x2B,0x27,0x28,0x29,0x33,0x34,0x35};
+    return k<0x39?t[k]:(k==0x64?0x56:0);
+}
+
 /* ── HID report processing ───────────────────────────────────── */
 static void proc_kbd(HDEV*h,uint8_t*r,int n){
     if(n<3)return;
     uint8_t mod=r[0];
     uint8_t sh=(mod&0x22)?1:0,ct=(mod&0x11)?1:0,al=(mod&0x44)?1:0;
+    { extern void keyboard_set_usb_mods(int); keyboard_set_usb_mods(sh|(ct<<1)|(al<<2)); }
     for(int i=2;i<8&&i<n;i++){
         uint8_t k=r[i]; if(!k)continue;
         int seen=0; for(int j=2;j<8;j++)if(h->prev[j]==k){seen=1;break;}
@@ -257,7 +267,7 @@ static void proc_kbd(HDEV*h,uint8_t*r,int n){
             case 0x4D:e.scancode=0x4F;break; /* End   */
             case 0x4B:e.scancode=0x49;break; /* PgUp  */
             case 0x4E:e.scancode=0x51;break; /* PgDn  */
-            default:{uint8_t up=sh^caps;e.ascii=(char)(up?hmsh[k]:hmap[k]);}
+            default:{uint8_t up=sh^caps;e.ascii=(char)(up?hmsh[k]:hmap[k]);e.scancode=husage_scan(k);}
         }
         keyboard_inject(&e);
     }

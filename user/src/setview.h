@@ -317,7 +317,7 @@ static int sv_key(SvState* s, const SvLayout* L, int ch, int shift, int ctrl) {
             if (p < 0 || p >= SV_P_COUNT) return SV_K_USED;
             sv_open_page(s, p); return SV_K_OPENED;
         }
-        if (ch > 32 && ch < 127) { s->q_focus = 1; }               /* fall through: the character goes into the box */
+        if (ch > 32 && le_is_text(ch)) { s->q_focus = 1; }               /* fall through: the character goes into the box */
         else if (!((ch == SV_KEY_UP || ch == SV_KEY_DOWN || ch == '\n' || ch == '\r') && sv_searching(s))) return SV_K_NONE;
     }
     if (sv_searching(s) || s->q_focus) {

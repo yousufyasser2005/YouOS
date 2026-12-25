@@ -82,7 +82,9 @@ void keyboard_init(void) {
 }
 
 /* The modifier keys held right now: 1 Shift, 2 Ctrl, 4 Alt (SYS_MODS). */
-int  keyboard_mods(void)                { return (shift_held?1:0)|(ctrl_held?2:0)|(alt_held?4:0); }
+static int usb_mods=0;                  /* what the USB keyboard holds, reported by its driver */
+void keyboard_set_usb_mods(int m)       { usb_mods = m & 7; }
+int  keyboard_mods(void)                { return (shift_held?1:0)|(ctrl_held?2:0)|(alt_held?4:0)|usb_mods; }
 int  keyboard_get_event(key_event_t* e) { return kb_pop(e); }
 int  keyboard_available(void)           { return kb_head!=kb_tail; }
 void keyboard_set_callback(void(*cb)(key_event_t*)) { key_callback=cb; }

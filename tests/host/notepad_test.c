@@ -72,6 +72,7 @@ static long long np_clip_text(char* buf, int max) { if (!clipl || clipt != 1) re
 #include "../../user/src/bidi.h"
 static unsigned bd_glyph(const BdCell* c, int k) { (void)k; return c->cp; }
 #include "../../user/src/notepad.h"
+static int fld_bidi(const LineEdit* e, int tx, int y, int maxc, unsigned fg, unsigned bg, unsigned sfg, unsigned sbg, int* cx) { (void)e; (void)tx; (void)y; (void)maxc; (void)fg; (void)bg; (void)sfg; (void)sbg; (void)cx; return 0; }
 static void wm_close(int i) { wm_close_called = i; if (npx_can_close(i)) { npx_destroy(i); wins[i].id = 0; } }
 
 static int failures = 0, checks = 0;

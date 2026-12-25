@@ -1,6 +1,8 @@
 #include "utf8.h"             /* characters in UTF-8 text (host-tested) */
 #include "bidi.h"             /* Arabic joining and right-to-left order, for drawing only (host-tested) */
 #include "arfont.h"           /* glyphs beyond ASCII, from GNU Unifont */
+#include "kblayout.h"         /* keyboard layouts and the Alt+Shift switch (host-tested) */
+#include "langicon.h"         /* the input language button's two labels */
 #include "start_icon.h"
 /* Compile-time stamp of THIS build. Shown in the transfer window and printed to the serial
  * console at start-up, so it is always obvious which desktop binary is really running. */
@@ -538,7 +540,7 @@ static void line_aa(int x0,int y0,int x1,int y1,u32 c){
 #define WHITE    0xFFFFFF
 #define TBAR_H     80
 #define TBAR_GAP   10
-#define TBAR_PILL_W 900
+#define TBAR_PILL_W 956            /* room for the input language button next to eight app groups */
 #define TBAR_PILL_H (TBAR_H-TBAR_GAP)
 #define TBAR_PILL_X (((int)FB_W-TBAR_PILL_W)/2)
 #define TBAR_PILL_Y ((int)FB_H-TBAR_H)
@@ -554,6 +556,12 @@ static void line_aa(int x0,int y0,int x1,int y1,u32 c){
 #define TBAR_BELL_SZ 36
 #define TBAR_BELL_X (TBAR_CLOCK_X-TBAR_BELL_SZ-16)
 #define TBAR_BELL_Y (TBAR_PILL_Y+(TBAR_PILL_H-TBAR_BELL_SZ)/2)
+#define TBAR_LANG_W TBAR_BELL_SZ             /* the input language button, left of the bell, and its list above it */
+#define TBAR_LANG_X (TBAR_BELL_X-TBAR_LANG_W-10)
+#define LANG_W 200
+#define LANG_ROW_H 36
+#define LANG_X (TBAR_LANG_X+TBAR_LANG_W/2-LANG_W/2)
+#define LANG_Y (TBAR_PILL_Y-2*LANG_ROW_H-16)
 #define NOTIF_POPUP_W 320
 #define NOTIF_POPUP_H 80
 #define NOTIF_POPUP_X ((int)FB_W-NOTIF_POPUP_W-20)
@@ -654,6 +662,9 @@ static int mouse_x=512,mouse_y=384,mouse_btn=0,prev_btn=0;
 static u32  cfg_accent=0x58A6FF;
 #define ACCENT (cfg_accent)         /* the system accent: follows Settings -> Personalization */
 static int  cfg_24h=1,cfg_showsecs=1;
+static int  cfg_kbd_gb=0;                  /* English keyboard layout: 0 US, 1 UK (yos.conf: kbd_en) */
+static int  input_ar=0,lang_menu_open=0;   /* the input language being typed (not saved: English at every start) */
+static KbHot kb_hot;
 static int  cfg_tz_min=0;                  /* time zone: minutes added to UTC when a time is SHOWN (yos.conf: tz_offset_min); the clock and file times are kept in UTC */
 /* A file time stamp (UTC seconds) as the local time the File Manager and the terminal show. 0 (no stamp) stays 0. */
 static unsigned long long tz_file_time(unsigned long long t){return tz_shift(t,cfg_tz_min);}
@@ -3061,11 +3072,34 @@ static void draw_taskbar(u64 secs){
         char nc2[3];nc2[0]=notif_count<10?('0'+notif_count):'9';nc2[1]=notif_count<10?0:'+';nc2[2]=0;
         text(TBAR_BELL_X+TBAR_BELL_SZ-9,TBAR_BELL_Y-3,nc2,TEXT,RED);
     }
+    { int hov=in_box(mouse_x,mouse_y,TBAR_LANG_X,TBAR_BELL_Y,TBAR_LANG_W,TBAR_BELL_SZ);
+      u32 bg=lang_menu_open?ACCENT:(hov?0x2D333B:0x21262D);
+      rect_round(TBAR_LANG_X,TBAR_BELL_Y,TBAR_LANG_W,TBAR_BELL_SZ,10,bg);
+      outline_round(TBAR_LANG_X,TBAR_BELL_Y,TBAR_LANG_W,TBAR_BELL_SZ,10,lang_menu_open?0x79C0FF:BORDER);
+      { const unsigned char*ic=input_ar?langicon_ar:langicon_en;u32 fg=lang_menu_open?BG:TEXT;
+        for(int r=0;r<LANGICON_N;r++)for(int c=0;c<LANGICON_N;c++){int v=ic[r*LANGICON_N+c];if(v)px_alpha(TBAR_LANG_X+c,TBAR_BELL_Y+r,fg,v);} } }
     char clk[12];int cn=fmt_clock(clk,secs,1);
     text(TBAR_CLOCK_R-cn*8,TBAR_CLOCK_Y,clk,TEXT,TASKBAR);
 }
 
 /* ═══ CURSOR ════════════════════════════════════════════════════ */
+/* The key code of a key event in the chosen English layout (kblayout.h). */
+static s64 kb_code(u64 kev){
+    if(!kev)return 0;
+    return kb_english((int)((kev>>16)&0xFF),(kev&KEYEV_SHIFT)!=0,(int)(kev&0xFFFF),cfg_kbd_gb);
+}
+static void draw_lang_menu(void){
+    if(!lang_menu_open)return;
+    rect_round(LANG_X,LANG_Y,LANG_W,2*LANG_ROW_H+8,10,0x161B22);
+    outline_round(LANG_X,LANG_Y,LANG_W,2*LANG_ROW_H+8,10,BORDER);
+    for(int i=0;i<2;i++){
+        int y=LANG_Y+4+i*LANG_ROW_H,on=(i==1)==input_ar;
+        u32 bg=in_box(mouse_x,mouse_y,LANG_X+4,y,LANG_W-8,LANG_ROW_H)?0x2D333B:0x161B22;
+        rect_round(LANG_X+4,y,LANG_W-8,LANG_ROW_H,8,bg);
+        if(on)rect(LANG_X+10,y+10,3,16,cfg_accent);
+        text(LANG_X+22,y+10,i?"العربية":(cfg_kbd_gb?"English (UK)":"English (US)"),on?TEXT:DIM,bg);
+    }
+}
 static void draw_cursor(int mx,int my){
     static const u8 C[15][10]={{2,0,0,0,0,0,0,0,0,0},{2,2,0,0,0,0,0,0,0,0},{2,1,2,0,0,0,0,0,0,0},{2,1,1,2,0,0,0,0,0,0},{2,1,1,1,2,0,0,0,0,0},{2,1,1,1,1,2,0,0,0,0},{2,1,1,1,1,1,2,0,0,0},{2,1,1,1,1,1,1,2,0,0},{2,1,1,1,1,1,2,0,0,0},{2,1,1,2,1,1,1,2,0,0},{2,2,0,0,2,1,1,2,0,0},{0,0,0,0,2,1,1,2,0,0},{0,0,0,0,2,1,2,0,0,0},{0,0,0,0,2,2,0,0,0,0},{0,0,0,0,0,0,0,0,0,0}};
     for(int r=0;r<15;r++)for(int c=0;c<10;c++){u8 v=C[r][c];if(v==1)px(mx+c,my+r,0xFFFFFF);else if(v==2)px(mx+c,my+r,0x000000);}
@@ -4163,6 +4197,7 @@ static void cfg_icon_key(char*k,int i,char axis){
 }
 static void cfg_sync_to_store(void){
     cs_set_hex(&g_cfg,"accent",cfg_accent&0xFFFFFFu,6);
+    cs_set(&g_cfg,"kbd_en",cfg_kbd_gb?"gb":"us");
     cs_set_int(&g_cfg,"clock24",cfg_24h?1:0);
     cs_set_int(&g_cfg,"clock_secs",cfg_showsecs?1:0);
     cs_set_int(&g_cfg,"tz_offset_min",cfg_tz_min);
@@ -4295,6 +4330,7 @@ static void cfg_load(void){
     cfg_accent=cs_get_hex(&g_cfg,"accent",cfg_accent)&0xFFFFFFu;
     cfg_tz_min=cs_get_int(&g_cfg,"tz_offset_min",0,TZ_MIN_MIN,TZ_MAX_MIN);      /* missing, unreadable or out of range: UTC */
     cfg_24h=cs_get_int(&g_cfg,"clock24",cfg_24h,0,1);
+    { const char*kv=cs_get(&g_cfg,"kbd_en");cfg_kbd_gb=kv&&kv[0]=='g'&&kv[1]=='b'&&!kv[2]; }
     cfg_showsecs=cs_get_int(&g_cfg,"clock_secs",cfg_showsecs,0,1);
     for(int i=0;i<N_ICONS;i++){char k[16];
         cfg_icon_key(k,i,'x');icons[i].x=cs_get_int(&g_cfg,k,icons[i].x,-32768,32767);
@@ -4603,18 +4639,21 @@ static void sp_datetime(SetUI*u){
     su_end(u,150);
 }
 static void sp_language(SetUI*u){
-    static const char*const t[3]={"System language","Keyboard layout","Input languages"};
-    static const char*const d[3]={"Language of menus and messages","How keys map to characters","Languages you can type in"};
-    static const char*const v[3]={"English","US (QWERTY)","English (US)"};
-    for(int i=0;i<3;i++){
-        su_card(u,96,t[i],d[i]);
-        int sy=u->oy+u->y,cx=u->x+16;
-        if(u->mode==1)text(cx,sy+56,v[i],TEXT,SU_CARD);
-        su_end(u,96);
-    }
-    su_card(u,80,"More languages","");
-    su_note(u,u->x+16,u->oy+u->y+34,u->w-32,"Other languages, including right-to-left scripts such as Arabic, need Unicode support in the text engine and the font. That is planned.",DIM,3);
-    su_end(u,80);
+    int sy,cx=u->x+16;
+    su_card(u,96,"System language","Language of menus and messages");
+    if(u->mode==1)text(cx,u->oy+u->y+56,"English",TEXT,SU_CARD);
+    su_end(u,96);
+    su_card(u,92,"Keyboard layout","The English layout, whatever the host computer uses");
+    sy=u->oy+u->y;
+    { static const char*const l[2]={"US","UK"};
+      int g=su_segment(u,cx,sy+52,110,28,l,2,cfg_kbd_gb);
+      if(g>=0){cfg_kbd_gb=g==1;cfg_save();} }
+    su_end(u,92);
+    su_card(u,116,"Input languages","Languages you can type in");
+    sy=u->oy+u->y;
+    if(u->mode==1){text(cx,sy+56,"English",TEXT,SU_CARD);text(cx+96,sy+56,"العربية (Arabic 101)",TEXT,SU_CARD);}
+    su_note(u,cx,sy+82,u->w-32,"Switch with Alt+Shift or the button on the taskbar.",DIM,2);
+    su_end(u,116);
 }
 static void settings_account_setup(void);
 static void sp_users(SetUI*u){
@@ -4753,8 +4792,9 @@ static void sv_draw_search(int x,int y,const SvLayout*L){
     circle(sx+17,sy+13,6,DIM);circle(sx+17,sy+13,4,SU_CARD);          /* magnifier */
     for(int k=0;k<5;k++){px(sx+21+k,sy+17+k,DIM);px(sx+22+k,sy+17+k,DIM);}
     int tx=sx+32;
+    int qcx=-1;
     if(sv_st.q.len==0){if(!sv_st.q_focus)text(tx,sy+7,"Search settings",DIM,SU_CARD);}
-    else{
+    else if(!fld_bidi(&sv_st.q,tx,sy+7,15,TEXT,SU_CARD,BG,cfg_accent,&qcx)){
         int vs=le_first(&sv_st.q,15);
         int a,b;le_sel(&sv_st.q,&a,&b);
         for(int i=vs,col=0;i<sv_st.q.len&&col<15;i=u8_next(sv_st.qbuf,sv_st.q.len,i),col++){
@@ -4762,7 +4802,7 @@ static void sv_draw_search(int x,int y,const SvLayout*L){
             glyph(tx+col*8,sy+7,le_display_char(&sv_st.q,i),hl?BG:TEXT,hl?cfg_accent:SU_CARD);
         }
     }
-    if(sv_st.q_focus&&((g_now_ticks/50)&1)==0){int cxp=tx+u8_count(sv_st.qbuf,sv_st.q.len,le_first(&sv_st.q,15),sv_st.q.cursor)*8;vline(cxp,sy+6,18,TEXT);}
+    if(sv_st.q_focus&&((g_now_ticks/50)&1)==0){int cxp=qcx>=0?qcx:tx+u8_count(sv_st.qbuf,sv_st.q.len,le_first(&sv_st.q,15),sv_st.q.cursor)*8;vline(cxp,sy+6,18,TEXT);}
     if(sv_st.q.len>0){
         const SvRect*c=&L->clear;int hov=in_box(mouse_x,mouse_y,x+c->x,y+c->y,c->w,c->h);
         text_center(x+c->x+c->w/2,y+c->y+(c->h-16)/2,"x",hov?TEXT:DIM,SU_CARD);
@@ -5325,7 +5365,7 @@ static int acct_setup_run(int is_first_boot){
         int click=(mb&1)&&!(prev_mb&1);
         u64 kev=sys_keyev();
         s64 ch=0;int key_shift=0,key_ctrl=0;
-        if(kev){ch=(s64)(kev&0xFFFF);key_shift=(kev&KEYEV_SHIFT)!=0;key_ctrl=(kev&KEYEV_CTRL)!=0;}
+        if(kev){ch=kb_code(kev);key_shift=(kev&KEYEV_SHIFT)!=0;key_ctrl=(kev&KEYEV_CTRL)!=0;}
         (void)key_shift;
 
         if(acct_screen==0){
@@ -5518,7 +5558,7 @@ static int lock_screen_run(int mode){
         int click=(mb&1)&&!(prev_mb3&1);
         u64 kev=sys_keyev();
         s64 ch=0;int key_shift=0,key_ctrl=0;
-        if(kev){ch=(s64)(kev&0xFFFF);key_shift=(kev&KEYEV_SHIFT)!=0;key_ctrl=(kev&KEYEV_CTRL)!=0;}
+        if(kev){ch=kb_code(kev);key_shift=(kev&KEYEV_SHIFT)!=0;key_ctrl=(kev&KEYEV_CTRL)!=0;}
         (void)key_shift;
 
         int hov_sd=0,hov_rb=0;
@@ -6420,11 +6460,28 @@ static void fm_chooser_footer(int x,int y,int cw,int ch){
     text_center(qx+CL.cancel.w/2,qy+(CL.cancel.h-16)/2,"Cancel",TEXT,qbg);
 }
 /* A single-line text field (a LineEdit): box, text with the selection highlighted, blinking cursor. 20 px high, text 4 px in. */
+/* Draw the text of a field that needs layout (le_bidi) at tx; *cx gets the cursor's x. 0: an ordinary field. */
+static int fld_bidi(const LineEdit*e,int tx,int y,int maxc,u32 fg,u32 bg,u32 selfg,u32 selbg,int*cx){
+    int shift,rtl,n=le_bidi(e,maxc,&shift,&rtl);
+    if(n<0)return 0;
+    int a,b;le_sel(e,&a,&b);
+    for(int i=0;i<n;i++){
+        int x=i*8+shift,sel=le_cells[i].off>=a&&le_cells[i].off<b;
+        if(x>=0&&x<maxc*8)glyph(tx+x,y,bd_glyph(&le_cells[i],i),sel?selfg:fg,sel?selbg:bg);
+    }
+    int c=bd_cursor_x(le_cells,n,e->cursor)+shift;
+    *cx=tx+(c<0?0:c>maxc*8?maxc*8:c);
+    return 1;
+}
 static void fld_draw(int x,int y,int w,const LineEdit*e,int focus){
     rect(x,y,w,20,0x0D1117);outline(x,y,w,20,focus?cfg_accent:BORDER);
     int maxc=(w-8)/8,first=le_first(e,maxc),a,b;le_sel(e,&a,&b);
-    for(int k=first,col=0;k<e->len&&col<maxc;k=u8_next(e->buf,e->len,k),col++)glyph(x+4+col*8,y+2,le_display_char(e,k),TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
-    if(focus&&cursor_blink<50)rect(x+4+u8_count(e->buf,e->len,first,e->cursor)*8,y+2,2,16,cfg_accent);
+    int cx;
+    if(!fld_bidi(e,x+4,y+2,maxc,TEXT,0x0D1117,TEXT,0x1F4E8C,&cx)){
+        for(int k=first,col=0;k<e->len&&col<maxc;k=u8_next(e->buf,e->len,k),col++)glyph(x+4+col*8,y+2,le_display_char(e,k),TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
+        cx=x+4+u8_count(e->buf,e->len,first,e->cursor)*8;
+    }
+    if(focus&&cursor_blink<50)rect(cx,y+2,2,16,cfg_accent);
 }
 static void draw_files_content(int wi){
     Win*w=&wins[wi];
@@ -6472,8 +6529,12 @@ static void draw_files_content(int wi){
         else{
             int first=le_first(&v->le,maxc);
             int a,b;le_sel(&v->le,&a,&b);
+            int cx;
+            if(!fld_bidi(&v->le,tx,sy+4,maxc,TEXT,0x0D1117,TEXT,0x1F4E8C,&cx)){
             for(int k=first,col=0;k<v->le.len&&col<maxc;k=u8_next(v->le.buf,v->le.len,k),col++)glyph(tx+col*8,sy+4,le_display_char(&v->le,k),TEXT,(k>=a&&k<b)?0x1F4E8C:0x0D1117);
-            if(v->search_focus&&cursor_blink<50)rect(tx+u8_count(v->le.buf,v->le.len,first,v->le.cursor)*8,sy+4,2,16,cfg_accent);
+            cx=tx+u8_count(v->le.buf,v->le.len,first,v->le.cursor)*8;
+            }
+            if(v->search_focus&&cursor_blink<50)rect(cx,sy+4,2,16,cfg_accent);
             if(v->le.len>0){int hot=in_box(mouse_x,mouse_y,sx+sw-20,sy+4,16,16);fm_line(sx+sw-16,sy+8,sx+sw-8,sy+16,hot?TEXT:DIM,2);fm_line(sx+sw-8,sy+8,sx+sw-16,sy+16,hot?TEXT:DIM,2);}
         }
     }
@@ -6711,16 +6772,22 @@ static void fld_drag_frame(void){
 }
 static void fm_dlg_set_err(const char*m){int i=0;while(m[i]&&i<47){fm_dlg_err[i]=m[i];i++;}fm_dlg_err[i]=0;fm_dlg_has_err=1;}
 /* Enter or the button of Rename (2) / New Folder (3): an empty name does nothing; a refusal keeps the dialog open with the reason. */
+static int fm_name_too_long(void){                  /* a directory listing carries 31 bytes: a longer name could not be opened */
+    if(slen(fm_dlg_buf)<=31)return 0;
+    fm_dlg_set_err("Too long: 31 bytes max");return 1;
+}
 static void fm_dlg_commit(void){
     if(fm_dlg_len<=0)return;
     if(fm_dialog==2&&fm_selected>=0){
         char op[220],np[220];
         {const char*a=fm_dlg_buf,*b=fm_entries[fm_selected].name;int i=0;while(a[i]&&a[i]==b[i])i++;
          if(!a[i]&&!b[i]){fm_dialog=0;fm_dlg_has_err=0;return;}}                    /* the name did not change: nothing to rename */
+        if(fm_name_too_long())return;
         fm_entry_full(fm_selected,op,sizeof(op));fm_entry_sibling(fm_selected,fm_dlg_buf,np,sizeof(np));
         if(sys_rename(op,np)<0)fm_dlg_set_err("Name exists or invalid");
         else{fm_dialog=0;fm_dlg_has_err=0;fm_load();}
     }else if(fm_dialog==3){
+        if(fm_name_too_long())return;
         char np[220];
         fm_build_path(np,sizeof(np),fm_path,fm_dlg_buf);
         if(sys_mkdir(np)<0)fm_dlg_set_err("Folder already exists");
@@ -6866,9 +6933,8 @@ static void fm_click(int hit){
     if(in_search){
         if(FV.le.len>0&&rx>=L.search.x+L.search.w-22){fm_search_clear();return;}
         FV.search_focus=1;
-        int col=(rx-(L.search.x+26))/8;if(col<0)col=0;
         int maxc=(L.search.w-26-22)/8;
-        le_click(&FV.le,u8_skip(FV.le.buf,FV.le.len,le_first(&FV.le,maxc),col),click_shift());
+        le_click(&FV.le,le_col_at(&FV.le,rx-(L.search.x+26),maxc),click_shift());
         return;
     }
     if(fmv_in(&L.addr,rx,ry)){
@@ -6968,7 +7034,7 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
     if(ch==8||ch==127){fm_go_up();return 1;}
     if(ch==FMK_DELETE){fm_do_action(FMX_DELETE);return 1;}
     if(ch==27){if(fm_ctx_open)fm_ctx_open=0;else if(fm_search_active())fm_search_clear();else fm_select_one(-1);return 1;}
-    if(ch>=32&&ch<127){FV.search_focus=1;{char c=(char)ch;le_type(&FV.le,c);}fm_search_changed();return 1;}   /* typing starts a search */
+    if(le_is_text(ch)){FV.search_focus=1;le_key(&FV.le,ch,shift,0);fm_search_changed();return 1;}   /* typing starts a search */
     return 0;
 }
 
@@ -7022,9 +7088,7 @@ static void settings_click(Win*w){
     if(h.kind==SV_H_THUMB){SvRect t;sv_thumb(&L,ch2,sv_cur_scroll(&sv_st),&t);sv_drag=1;sv_drag_off=ry-t.y;return;}
     if(h.kind==SV_H_SEARCH){
         sv_click(&sv_st,&L,ph,rx,ry);                                   /* focus */
-        int col=(rx-(L.search.x+32)+4)/8;
-        if(col<0)col=0;
-        le_click(&sv_st.q,u8_skip(sv_st.qbuf,sv_st.q.len,le_first(&sv_st.q,15),col),click_shift());
+        le_click(&sv_st.q,le_col_at(&sv_st.q,rx-(L.search.x+32),15),click_shift());
         return;
     }
     if(h.kind==SV_H_BODY&&!sv_searching(&sv_st)){
@@ -7300,7 +7364,19 @@ int main(void){
                 int cbx2=px3+NOTIF_POPUP_W-24,cby2=py3+8;
                 if(in_box(mouse_x,mouse_y,cbx2,cby2,16,16)){notif_popup_active=0;goto click_done;}
             }
+            if(lang_menu_open){
+                if(in_box(mouse_x,mouse_y,LANG_X,LANG_Y,LANG_W,2*LANG_ROW_H+8)){
+                    int row=(mouse_y-LANG_Y-4)/LANG_ROW_H;
+                    input_ar=row>0;lang_menu_open=0;goto click_done;
+                }
+                if(!in_box(mouse_x,mouse_y,TBAR_LANG_X,TBAR_BELL_Y,TBAR_LANG_W,TBAR_BELL_SZ))lang_menu_open=0;
+            }
+            if(in_box(mouse_x,mouse_y,TBAR_LANG_X,TBAR_BELL_Y,TBAR_LANG_W,TBAR_BELL_SZ)){
+                lang_menu_open=!lang_menu_open;notif_center_open=0;menu_open=0;
+                goto click_done;
+            }
             if(in_box(mouse_x,mouse_y,TBAR_BELL_X,TBAR_BELL_Y,TBAR_BELL_SZ,TBAR_BELL_SZ)){
+                lang_menu_open=0;
                 notif_center_open=!notif_center_open;
                 goto click_done;
             }
@@ -7346,7 +7422,7 @@ int main(void){
                 if(in_box(mouse_x,mouse_y,sd_x2,pry2,pbw2,40)){menu_open=0;do_shutdown();goto click_done;}
                 if(in_box(mouse_x,mouse_y,lk_x2,pry2,pbw2,40)){menu_open=0;lock_screen_run(LOCK_MODE_LOCK);goto click_done;}
                 if(in_box(mouse_x,mouse_y,lo_x2,pry2,pbw2,40)){
-                    menu_open=0;auth_do_logout();cbh_wipe();lock_screen_run(LOCK_MODE_LOGOUT);
+                    menu_open=0;auth_do_logout();cbh_wipe();input_ar=0;lang_menu_open=0;lock_screen_run(LOCK_MODE_LOGOUT);
                     open_terminal();
                     tprint("YouOS Desktop v0.3");
                     tprint("File manager + Notepad ready");
@@ -7536,8 +7612,13 @@ int main(void){
         /* keyboard */
         u64 kev=sys_keyev();
         s64 ch=0;int key_shift=0,key_ctrl=0;
-        if(kev){ch=(s64)(kev&0xFFFF);key_shift=(kev&KEYEV_SHIFT)!=0;key_ctrl=(kev&KEYEV_CTRL)!=0;}
+        if(kev){ch=kb_code(kev);key_shift=(kev&KEYEV_SHIFT)!=0;key_ctrl=(kev&KEYEV_CTRL)!=0;}
         if(ch!=0)xfer_input_ms=ft_now_ms();   /* typing counts as activity for copy pacing */
+        if(kb_hotkey(&kb_hot,sys_mods(),kev!=0||(mouse_btn&7)))input_ar=!input_ar;              /* Alt+Shift */
+        /* What a TEXT target receives (Notepad, name fields, the search boxes): in Arabic one or two code points,
+         * otherwise ch. Everything else (terminals, passwords, shortcuts, menus) always gets ch. */
+        int typed[2],ntyped=kb_typed(input_ar,key_ctrl,(int)((kev>>16)&0xFF),key_shift,(int)ch,typed);
+        if(lang_menu_open&&ch==27){lang_menu_open=0;ch=0;}
         if(youdo_open&&ch!=0){text_input_key(youdo_pw,&youdo_pw_len,48,ch,key_ctrl,1);}
         if(cbp_handle_key((int)ch,key_shift,key_ctrl,youdo_open||menu_open))ch=0;     /* Ctrl+Shift+H toggles the clipboard history; while it is open it uses every key */
         if(tmenu.open&&ch!=0){cm_close(&tmenu);if(ch==27)ch=0;}   /* any key closes the text menu; Esc is used up by closing it */
@@ -7563,7 +7644,7 @@ int main(void){
                 else if(sc==27)menu_open=0;
             }
         }else if(ch!=0&&focused>=0){
-            if(wins[focused].id==WIN_SETTINGS&&!youdo_open&&wins[focused].visible&&!wins[focused].minimized)settings_key(focused,(int)ch,key_shift,0);
+            if(wins[focused].id==WIN_SETTINGS&&!youdo_open&&wins[focused].visible&&!wins[focused].minimized)for(int k=0;k<ntyped;k++)settings_key(focused,typed[k],key_shift,0);
             if(wins[focused].id==WIN_TERMINAL&&ch>0&&ch<256){
                 ts_clear(&tsel);                               /* typing drops the selection */
                 term_type_char((char)ch);
@@ -7574,7 +7655,7 @@ int main(void){
              * handles backspace and echoes every character back
              * itself (see pterm_append()'s comment), exactly like a
              * real terminal in raw mode talking to a PTY. */
-            if(wins[focused].id==WIN_PTERM&&ch>0&&ch<256){
+            if(wins[focused].id==WIN_PTERM&&ch>0&&ch<128){
                 PTerm*p=&pterm_states[focused];
                 ts_clear(&p->sel);
                 if(p->pid>=0&&!p->exited){
@@ -7583,14 +7664,14 @@ int main(void){
                     sys_msgpost(qin,&c,1);
                 }
             }
-            if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog>=2&&fm_dialog<=4))fm_dlg_key(focused,(int)ch,key_shift,0);
-            if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog==0))fm_key(focused,(int)ch,key_shift,0);
+            if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog>=2&&fm_dialog<=4))for(int k=0;k<ntyped;k++)fm_dlg_key(focused,typed[k],key_shift,0);
+            if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog==0))for(int k=0;k<ntyped;k++)fm_key(focused,typed[k],key_shift,0);
             if(wins[focused].id==WIN_CALC&&wins[focused].visible&&!wins[focused].minimized){
                 calc_current=focused;
                 calc_handle_key(ch);
             }
             if(wins[focused].id==WIN_NOTEPAD&&wins[focused].visible){
-                npx_key(focused,(int)ch,key_shift,0);
+                for(int k=0;k<ntyped;k++)npx_key(focused,typed[k],key_shift,0);
             }
         }
 
@@ -7713,7 +7794,7 @@ int main(void){
                     if(taskbar_groups[hover_preview_group].idx[gk]==i)capture_window_preview_slot(i,gk);
             }
         }
-        draw_taskbar(secs);draw_menu();draw_rctx();draw_notif_popup();draw_notif_center();draw_tmenu();draw_cbpanel();   /* the right-click text menu and the clipboard history are drawn LAST: above the toast and the notification centre */
+        draw_taskbar(secs);draw_menu();draw_rctx();draw_notif_popup();draw_notif_center();draw_lang_menu();draw_tmenu();draw_cbpanel();   /* the right-click text menu and the clipboard history are drawn LAST: above the toast and the notification centre */
         if(hover_preview_group>=0){
             int gcount=taskbar_groups[hover_preview_group].count;
             int sx,sy,sw,sh;taskbar_group_strip_rect(hover_preview_group,&sx,&sy,&sw,&sh);

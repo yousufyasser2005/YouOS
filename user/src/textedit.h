@@ -116,25 +116,28 @@ static void tx_undo_push(TxDoc* d, int pos, int del, const char* ins, int n, int
     int barrier = d->merge_barrier; d->merge_barrier = 0;
     TxUndo* L = d->un ? &d->ur[d->un - 1] : 0;
     if (L && !barrier) {
-        if (kind == TXK_TYPE && del == 0 && n == 1 && L->kind == TXK_TYPE && L->del_len == 0 && L->pos + L->ins_len == pos &&
+        if (kind == TXK_TYPE && del == 0 && n > 0 && n == u8_size(ins, n, 0) && L->kind == TXK_TYPE && L->del_len == 0 && L->pos + L->ins_len == pos &&
             d->cursor == pos && L->ins_len < TX_RUN_MAX && d->ut[L->ins_off + L->ins_len - 1] != '\n' &&
-            d->utlen + 1 <= TX_UNDO_TEXT && tx_grow((void**)&d->ut, &d->ut_bytes, (unsigned long)d->utlen + 1, (unsigned long)d->utlen) == 0) {
-            d->ut[d->utlen++] = ins[0]; L->ins_len++; L->cur_after = pos + 1;
+            d->utlen + n <= TX_UNDO_TEXT && tx_grow((void**)&d->ut, &d->ut_bytes, (unsigned long)d->utlen + n, (unsigned long)d->utlen) == 0) {
+            for (int k = 0; k < n; k++) d->ut[d->utlen++] = ins[k];
+            L->ins_len += n; L->cur_after = pos + n;
             if (d->save_point == d->uidx) d->save_point = -2;
             return;
         }
-        if (kind == TXK_BKSP && del == 1 && n == 0 && L->kind == TXK_BKSP && L->ins_len == 0 && pos + 1 == L->pos &&
-            d->cursor == pos + 1 && L->del_len < TX_RUN_MAX &&
-            d->utlen + 1 <= TX_UNDO_TEXT && tx_grow((void**)&d->ut, &d->ut_bytes, (unsigned long)d->utlen + 1, (unsigned long)d->utlen) == 0) {
-            tx_mv(d->ut + L->del_off + 1, d->ut + L->del_off, L->del_len);        /* the new character goes in FRONT of what was deleted */
-            d->ut[L->del_off] = d->buf[pos]; d->utlen++; L->del_len++; L->ins_off = L->del_off + L->del_len; L->pos = pos; L->cur_after = pos;
+        if (kind == TXK_BKSP && del > 0 && del == u8_size(d->buf, d->len, pos) && n == 0 && L->kind == TXK_BKSP && L->ins_len == 0 && pos + del == L->pos &&
+            d->cursor == pos + del && L->del_len < TX_RUN_MAX &&
+            d->utlen + del <= TX_UNDO_TEXT && tx_grow((void**)&d->ut, &d->ut_bytes, (unsigned long)d->utlen + del, (unsigned long)d->utlen) == 0) {
+            tx_mv(d->ut + L->del_off + del, d->ut + L->del_off, L->del_len);      /* the new character goes in FRONT of what was deleted */
+            for (int k = 0; k < del; k++) d->ut[L->del_off + k] = d->buf[pos + k];
+            d->utlen += del; L->del_len += del; L->ins_off = L->del_off + L->del_len; L->pos = pos; L->cur_after = pos;
             if (d->save_point == d->uidx) d->save_point = -2;
             return;
         }
-        if (kind == TXK_DEL && del == 1 && n == 0 && L->kind == TXK_DEL && L->ins_len == 0 && pos == L->pos &&
+        if (kind == TXK_DEL && del > 0 && del == u8_size(d->buf, d->len, pos) && n == 0 && L->kind == TXK_DEL && L->ins_len == 0 && pos == L->pos &&
             d->cursor == pos && L->del_len < TX_RUN_MAX &&
-            d->utlen + 1 <= TX_UNDO_TEXT && tx_grow((void**)&d->ut, &d->ut_bytes, (unsigned long)d->utlen + 1, (unsigned long)d->utlen) == 0) {
-            d->ut[d->utlen++] = d->buf[pos]; L->del_len++; L->ins_off = L->del_off + L->del_len; L->cur_after = pos;
+            d->utlen + del <= TX_UNDO_TEXT && tx_grow((void**)&d->ut, &d->ut_bytes, (unsigned long)d->utlen + del, (unsigned long)d->utlen) == 0) {
+            for (int k = 0; k < del; k++) d->ut[d->utlen++] = d->buf[pos + k];
+            L->del_len += del; L->ins_off = L->del_off + L->del_len; L->cur_after = pos;
             if (d->save_point == d->uidx) d->save_point = -2;
             return;
         }
@@ -204,7 +207,7 @@ static void tx_sel(const TxDoc* d, int* a, int* b) {
 }
 static int tx_has_sel(const TxDoc* d) { return d->anchor != d->cursor; }
 static void tx_set_cursor(TxDoc* d, int off, int extend) {
-    d->cursor = u8_snap(d->buf, d->len, tx_clamp(d, off)); if (!extend) d->anchor = d->cursor; d->merge_barrier = 1;
+    d->cursor = u8_snap(d->buf, d->len, tx_clamp(d, off)); if (!extend) d->anchor = d->cursor; d->merge_barrier = 1; d->want_col = -1;
 }
 static void tx_select_all(TxDoc* d) { d->anchor = 0; d->cursor = d->len; d->merge_barrier = 1; d->want_col = -1; }
 static int tx_get_sel(const TxDoc* d, char* out, int max) {      /* selected bytes copied to out (not NUL terminated); returns the full length */
@@ -243,6 +246,14 @@ static int tx_insert(TxDoc* d, const char* s, int n, int kind) {      /* typed o
     return tx_edit(d, a, b - a, s, n, a == b ? kind : TXK_OTHER);
 }
 static int tx_type_char(TxDoc* d, char c) { return tx_insert(d, &c, 1, TXK_TYPE); }
+/* one typed character from any keyboard layout (a code point below U+10000) */
+static int tx_type_cp(TxDoc* d, int cp) {
+    char c[3]; int n;
+    if (cp < 0x80) { c[0] = (char)cp; n = 1; }
+    else if (cp < 0x800) { c[0] = (char)(0xC0 | cp >> 6); c[1] = (char)(0x80 | (cp & 63)); n = 2; }
+    else { c[0] = (char)(0xE0 | cp >> 12); c[1] = (char)(0x80 | (cp >> 6 & 63)); c[2] = (char)(0x80 | (cp & 63)); n = 3; }
+    return tx_insert(d, c, n, TXK_TYPE);
+}
 static int tx_delete_sel(TxDoc* d) { int a, b; tx_sel(d, &a, &b); return b > a ? (tx_edit(d, a, b - a, 0, 0, TXK_OTHER), 1) : 0; }
 static int tx_backspace(TxDoc* d) {
     if (tx_has_sel(d)) return tx_delete_sel(d);

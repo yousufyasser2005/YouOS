@@ -12,6 +12,7 @@
 #ifndef LINEEDIT_H
 #define LINEEDIT_H
 #include "utf8.h"
+#include "bidi.h"
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
@@ -142,7 +143,17 @@ static int le_paste_f(LineEdit* e, int (*accept)(char)) {
 static int le_paste(LineEdit* e) { return le_paste_f(e, 0); }
 /* One key press, with modifiers. Returns 1 if the field used it. `ch` is the key code from
  * sys_keyev (ASCII, or 1001 up 1002 down 1003 left 1004 right 1005 home 1006 end 1007 delete). */
+/* Is this key code a character to type? ASCII, or a code point from another keyboard layout (1001..1009 are the
+ * arrow and paging keys). */
+static int le_is_text(int ch) { return (ch >= 32 && ch < 127) || (ch >= 0xA0 && !(ch >= 1001 && ch <= 1009)); }
+static int le_u8_put(char* d, int c) {                        /* code point (below U+10000) to UTF-8 */
+    if (c < 0x80) { d[0] = (char)c; return 1; }
+    if (c < 0x800) { d[0] = (char)(0xC0 | c >> 6); d[1] = (char)(0x80 | (c & 63)); return 2; }
+    d[0] = (char)(0xE0 | c >> 12); d[1] = (char)(0x80 | (c >> 6 & 63)); d[2] = (char)(0x80 | (c & 63)); return 3;
+}
 static int le_key_f(LineEdit* e, int ch, int shift, int ctrl, int (*accept)(char)) {
+    /* in right-to-left text the next character is on the LEFT, so Left and Right trade places */
+    if ((ch == 1003 || ch == 1004) && !e->password && bd_first_rtl(e->buf, e->len)) ch = 2007 - ch;
     if (ctrl) {
         int l = (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
         if (l == 'a') { le_select_all(e); return 1; }
@@ -159,7 +170,7 @@ static int le_key_f(LineEdit* e, int ch, int shift, int ctrl, int (*accept)(char
     if (ch == 1006) { le_end(e, shift); return 1; }
     if (ch == 1007) { le_delete(e); return 1; }
     if (ch == '\b' || ch == 127) { le_backspace(e); return 1; }
-    if (ch >= 32 && ch < 127) { char c = (char)ch; le_insert_f(e, &c, 1, accept); return 1; }
+    if (le_is_text(ch)) { char c[4]; le_insert_f(e, c, le_u8_put(c, ch), accept); return 1; }
     return 0;
 }
 static int le_key(LineEdit* e, int ch, int shift, int ctrl) { return le_key_f(e, ch, shift, ctrl, 0); }
@@ -172,8 +183,28 @@ static int le_first(const LineEdit* e, int maxc) {          /* byte offset of th
     int cur = u8_count(e->buf, e->len, 0, e->cursor);
     return cur > maxc - 1 ? u8_skip(e->buf, e->len, 0, cur - (maxc - 1)) : 0;
 }
+/* A field holding Arabic (or marks) is laid out like any line: joined, right to left when its first letter is (then
+ * also aligned right). Returns the number of cells in le_cells, -1 for an ordinary field. *shift: where cell 0 sits,
+ * in pixels from the text's left edge (negative: scrolled), chosen so that the cursor is always inside the box. */
+static BdCell le_cells[BD_MAX];
+static int le_bidi(const LineEdit* e, int maxc, int* shift, int* rtl) {
+    if (e->password || maxc <= 0 || !bd_needed(e->buf, e->len)) return -1;
+    *rtl = bd_first_rtl(e->buf, e->len);
+    int n = bd_line(e->buf, e->len, *rtl, 0, le_cells, BD_MAX);
+    int col = bd_cursor_x(le_cells, n, e->cursor) / 8, start;
+    if (n <= maxc) start = *rtl ? n - maxc : 0;
+    else {
+        start = *rtl ? col : col - (maxc - 1);
+        if (start > n - maxc) start = n - maxc;
+        if (start < 0) start = 0;
+    }
+    *shift = -start * 8;
+    return n;
+}
 /* The character boundary (byte offset) nearest to a click `rel_px` pixels right of the text's left edge. */
 static int le_col_at(const LineEdit* e, int rel_px, int maxc) {
+    int shift, rtl, n = le_bidi(e, maxc, &shift, &rtl);
+    if (n >= 0) return bd_off_at(le_cells, n, rel_px - shift, e->len, rtl);
     int c = rel_px < 0 ? 0 : (rel_px + 4) / 8;
     if (c > maxc) c = maxc;
     return u8_skip(e->buf, e->len, le_first(e, maxc), c);

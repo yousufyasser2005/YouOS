@@ -21,9 +21,26 @@ Terminals, shell and kernel console stay ASCII; user names and passwords too. No
 * `tools/gen_bidi_cases.py` records answers from python-bidi and arabic_reshaper for the host test.
 * Known differences: a wrapped row is ordered on its own; arabic_reshaper's single-glyph word "Allah" is not used.
 
-## Stage 3 (next): typing (Arabic 101, Alt+Shift, taskbar indicator). Stage 4: editing in fields and Notepad.
+## Stage 3 (v56): typing
+* `kblayout.h` turns the physical key (scancode from either driver) into a character: the host's layout plays no part.
+  Tables in `kbmaps.h` are generated from the X keyboard database (`tools/gen_keymap.py`): Arabic (101) and UK.
+* English is US or UK (Settings -> Language, `kbd_en` in yos.conf); the lock screen and passwords use it too.
+  Changing it changes what some password symbols' keys type (UK: Shift+2 is `"`, Shift+' is `@`).
+* Alt+Shift (held together and let go, nothing pressed in between) or the taskbar button switches English / Arabic.
+  Not saved: every start and every log-out returns to English.
+* Arabic reaches Notepad, File Manager name fields and both search boxes. Terminals, passwords, Ctrl shortcuts and
+  the start menu always get English. The B key types lam and alef as two letters.
+* Not done: AltGr levels; the keypad "/" types the Arabic letter of the main "/" key on a PS/2 keyboard.
+
+## Stage 4 (v57): editing
+* Text fields (dialog names, Notepad file name, both search boxes) are laid out like Notepad lines: joined, right to
+  left and right-aligned when the first letter is Arabic; clicks, selection and scrolling follow what is drawn.
+* Left / Right (also with Ctrl and Shift) trade places on a right-to-left line or field. Inside an English word on
+  such a line they therefore move against the arrow. Home / End stay logical (start = right edge).
+* Up / Down and Page Up / Down keep the cursor's place on screen when an Arabic row is involved.
+* The language button's labels are pre-rendered smooth pictures (`tools/gen_langicon.py`, `docs/licenses/dejavu.txt`).
 
 ## Limits
-* Text fields (rename, search) still show Arabic letters unjoined, in typing order, until stage 4.
 * Terminal text is not shaped (one cell per byte).
-* File listings carry 31 bytes of a name (about 15 Arabic letters); a longer name is cut and cannot be opened.
+* File listings carry 31 bytes of a name (about 15 Arabic letters). From v56 New Folder and Rename refuse a longer
+  one; a longer name made some other way is cut and cannot be opened.

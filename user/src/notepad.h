@@ -106,6 +106,8 @@ static void npx_reveal(int wi) {
 /* A display row holding Arabic (or marks): its cells in screen order. Returns their number and where they start
  * (a right-to-left line is aligned right), or -1 for an ordinary row, which is handled column by column. */
 static BdCell npx_cells[BD_MAX];
+/* defined with the other dialog fields in desktop.c: draws a field that needs layout */
+static int fld_bidi(const LineEdit* e, int tx, int y, int maxc, unsigned fg, unsigned bg, unsigned selfg, unsigned selbg, int* cx);
 static int npx_row_cells(const TxDoc* d, int row, int cols, int* x0, int* rtl) {
     int s = tx_row_start(d, row), e = tx_row_end(d, row);
     if (e <= s || !bd_needed(d->buf + s, e - s)) return -1;
@@ -123,6 +125,28 @@ static void npx_click(TxDoc* d, const NpGeom* g, int mx, int row, int col, int e
     int s = tx_row_start(d, row);
     tx_set_cursor(d, s + bd_off_at(npx_cells, n, mx - g->ta_x - x0, tx_row_end(d, row) - s, rtl), extend);
     d->want_col = -1;
+}
+/* Is the cursor's line written right to left? */
+static int npx_line_rtl(const TxDoc* d) {
+    int ls = d->cursor; while (ls > 0 && d->cursor - ls < 4096 && d->buf[ls - 1] != '\n') ls--;
+    return d->len > ls && bd_first_rtl(d->buf + ls, d->len - ls);
+}
+/* Up / Down. Ordinary rows keep the typing column (tx_move_rows). Where the row left or entered is laid out right to
+ * left or mixed, the cursor keeps its place ON SCREEN instead; want_col == -2 marks that npx_want_x is being kept. */
+static int npx_want_x;
+static void npx_move_rows(TxDoc* d, int cols, int delta, int extend) {
+    int r = tx_row_of(d, d->cursor), nr = r + delta, x0, rtl, n;
+    if (nr < 0 || nr >= tx_rows(d)) { tx_move_rows(d, delta, extend); return; }
+    n = npx_row_cells(d, r, cols, &x0, &rtl);
+    int x = n < 0 ? tx_col_of(d, r, d->cursor) * NPX_CW : x0 + bd_cursor_x(npx_cells, n, d->cursor - tx_row_start(d, r));
+    int m = npx_row_cells(d, nr, cols, &x0, &rtl);
+    if (n < 0 && m < 0 && d->want_col != -2) { tx_move_rows(d, delta, extend); return; }
+    if (d->want_col != -2) npx_want_x = x;
+    int s = tx_row_start(d, nr), off;
+    if (m >= 0) off = s + bd_off_at(npx_cells, m, npx_want_x - x0, tx_row_end(d, nr) - s, rtl);
+    else off = tx_off_at(d, nr, (npx_want_x + NPX_CW / 2) / NPX_CW, 0);
+    tx_set_cursor(d, off, extend);
+    d->want_col = -2;
 }
 static void npx_title(int wi) {
     NpTab* t = npx_tab(wi); int k = 0;
@@ -466,12 +490,16 @@ static void npx_draw_field(int x, int y, int w, const LineEdit* e, int focus) {
     rect(x, y, w, 22, 0x010409); outline(x, y, w, 22, focus ? cfg_accent : BORDER);
     int maxc = (w - 12) / NPX_CW, first = le_first(e, maxc);
     int a, b; le_sel(e, &a, &b);
+    int cx;
+    if (!fld_bidi(e, x + 6, y + 3, maxc, TEXT, 0x010409, TEXT, NPX_SEL, &cx)) {
     for (int i = first, col = 0; i < e->len && col < maxc; i = u8_next(e->buf, e->len, i), col++) {
         int gx = x + 6 + col * NPX_CW;
         int sel = (i >= a && i < b);
         glyph(gx, y + 3, le_display_char(e, i), TEXT, sel ? NPX_SEL : 0x010409);
     }
-    if (focus && cursor_blink < 50) rect(x + 6 + u8_count(e->buf, e->len, first, e->cursor) * NPX_CW, y + 3, 2, 16, cfg_accent);
+    cx = x + 6 + u8_count(e->buf, e->len, first, e->cursor) * NPX_CW;
+    }
+    if (focus && cursor_blink < 50) rect(cx, y + 3, 2, 16, cfg_accent);
 }
 
 static void npx_draw_dialog(int wi, const NpGeom* g) {
@@ -650,8 +678,7 @@ static int npx_mouse_down(int wi, int mx, int my, int button) {
         }
         int fx = dl.x + 10 + 11 * NPX_CW, fw = dl.w - 20 - 11 * NPX_CW;
         if (in_box(mx, my, fx, dl.name_y, fw, 22)) {
-            int first = n->fn.cursor > (fw - 12) / NPX_CW - 1 ? n->fn.cursor - ((fw - 12) / NPX_CW - 1) : 0;
-            le_click(&n->fn, first + (mx - fx - 6 + NPX_CW / 2) / NPX_CW, npx_shift);
+            le_click(&n->fn, le_col_at(&n->fn, mx - fx - 6, (fw - 12) / NPX_CW), npx_shift);
         }
         return 1;
     }
@@ -809,30 +836,30 @@ static int npx_key(int wi, int ch, int shift, int ctrl) {
             case 'o': npx_dlg_open(wi, 0); return 1;
             case 'w': npx_cmd_close_tab(wi, n->cur); return 1;
             case '\t': npx_switch(wi, shift ? (n->cur + n->ntabs - 1) % n->ntabs : (n->cur + 1) % n->ntabs); return 1;
-            case 1003: tx_move_word_left(d, shift); npx_reveal(wi); return 1;
-            case 1004: tx_move_word_right(d, shift); npx_reveal(wi); return 1;
+            case 1003: if (npx_line_rtl(d)) tx_move_word_right(d, shift); else tx_move_word_left(d, shift); npx_reveal(wi); return 1;
+            case 1004: if (npx_line_rtl(d)) tx_move_word_left(d, shift); else tx_move_word_right(d, shift); npx_reveal(wi); return 1;
             case 1005: tx_move_doc_home(d, shift); npx_reveal(wi); return 1;
             case 1006: tx_move_doc_end(d, shift); npx_reveal(wi); return 1;
         }
         return 1;                                                  /* other Ctrl combinations are swallowed, never typed */
     }
     switch (ch) {
-        case 1001: tx_move_rows(d, -1, shift); npx_reveal(wi); return 1;
-        case 1002: tx_move_rows(d, 1, shift); npx_reveal(wi); return 1;
-        case 1003: tx_move_left(d, shift); npx_reveal(wi); return 1;
-        case 1004: tx_move_right(d, shift); npx_reveal(wi); return 1;
+        case 1001: npx_move_rows(d, g.cols, -1, shift); npx_reveal(wi); return 1;
+        case 1002: npx_move_rows(d, g.cols, 1, shift); npx_reveal(wi); return 1;
+        case 1003: if (npx_line_rtl(d)) tx_move_right(d, shift); else tx_move_left(d, shift); npx_reveal(wi); return 1;
+        case 1004: if (npx_line_rtl(d)) tx_move_left(d, shift); else tx_move_right(d, shift); npx_reveal(wi); return 1;
         case 1005: tx_move_home(d, shift); npx_reveal(wi); return 1;
         case 1006: tx_move_end(d, shift); npx_reveal(wi); return 1;
-        case 1008: tx_move_rows(d, -(g.rows - 1), shift); npx_reveal(wi); return 1;
-        case 1009: tx_move_rows(d, g.rows - 1, shift); npx_reveal(wi); return 1;
+        case 1008: npx_move_rows(d, g.cols, -(g.rows - 1), shift); npx_reveal(wi); return 1;
+        case 1009: npx_move_rows(d, g.cols, g.rows - 1, shift); npx_reveal(wi); return 1;
         case 1007: d->flags = 0; tx_delete_fwd(d); npx_after_edit(wi); return 1;
         case 8: case 127: d->flags = 0; tx_backspace(d); npx_after_edit(wi); return 1;
         case '\n': case '\r': d->flags = 0; tx_type_char(d, '\n'); npx_after_edit(wi); return 1;
         case '\t': d->flags = 0; tx_type_char(d, '\t'); npx_after_edit(wi); return 1;
         case 27: if (tx_has_sel(d)) { tx_set_cursor(d, d->cursor, 0); } return 1;
     }
-    if (ch >= 32 && ch < 127) {
-        d->flags = 0; tx_type_char(d, (char)ch);
+    if (le_is_text(ch)) {
+        d->flags = 0; tx_type_cp(d, ch);
         if (d->flags & TXF_TRUNC) npx_status(wi, "Document limit reached (1 MB).");
         npx_after_edit(wi); return 1;
     }

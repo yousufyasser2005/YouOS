@@ -115,7 +115,7 @@ check "desktop: the output queue is drained 32 messages per frame (so pasted ech
 check "shell: Ctrl+C / Ctrl+U handled, other control codes never stored" "grep -q 'Ctrl+C: abandon' user/src/shell.c && grep -q 'Ctrl+U: erase' user/src/shell.c"
 check "desktop: right-click on text opens the text menu before the desktop menu" "grep -aq 'tmenu_open_for(th)' $D"
 check "desktop: a click on the text menu runs the entry (tmenu_do) and swallows the click" "grep -aq 'tmenu_do(cid)' $D && grep -aq 'if(btn_down&&tmenu.open){' $D"
-check "desktop: the text menu is drawn after the toast and the notification centre, so it is never hidden by them" "grep -aq 'draw_notif_popup();draw_notif_center();draw_tmenu();' $D"
+check "desktop: the text menu is drawn after the toast and the notification centre, so it is never hidden by them" "grep -aq 'draw_notif_popup();draw_notif_center();draw_lang_menu();draw_tmenu();' $D"
 check "desktop: the text menu is drawn, hovered and validated every frame" "grep -aq 'draw_tmenu();' $D && grep -aq 'tmenu.hov=tmenu.open?cm_item_at' $D && grep -aq '^        tmenu_validate();' $D"
 check "desktop: any key closes the text menu and Esc is used up" "grep -aq 'if(tmenu.open&&ch!=0){cm_close(&tmenu);if(ch==27)ch=0;}' $D"
 check "desktop: right-click on a notification opens the notification menu, never the desktop menu" "grep -aq 'if(tmenu_open_notif())goto click_done;' $D"
@@ -155,7 +155,7 @@ check "kernel: the extended listing entry is exactly 64 bytes and the inode stay
 check "tools/ycfs.py carries the created time in the inode (offset 94, after dindirect)" "grep -q 'INODE_FMT = \"<IQII12IIQIIHIQ\"' tools/ycfs.py && python3 -c \"import struct;assert struct.calcsize('<IQII12IIQIIHIQ')==102\""
 check "desktop: the file list formats sizes with the tested formatter (20 MB no longer shows as a few KB)" "grep -aq 'fmz_entry_size(e->size,0,sz)' $D && grep -aq 'fm_fsz_column(full,sz' $D && ! grep -aq 'static void fmt_size' $D"
 check "desktop: a click in a File Manager window goes to fm_click" "grep -aq 'if(w->id==WIN_FILES&&!w->minimized){fm_click(hit);goto click_done;}' $D"
-check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manager" "grep -aq 'fm_rclick(fmi);' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,1)' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,0)' $D && grep -aq 'fm_wheel(top,(int)wdelta)' $D"
+check "desktop: right-click, keys, Ctrl keys and the wheel reach the File Manager" "grep -aq 'fm_rclick(fmi);' $D && grep -aq 'fm_key(focused,(int)ch,key_shift,1)' $D && grep -aq 'fm_key(focused,typed\[k\],key_shift,0)' $D && grep -aq 'fm_wheel(top,(int)wdelta)' $D"
 check "desktop: every frame drives the library index and the pointer / drag state" "grep -aq 'fm_index_frame();' $D && grep -aq 'fm_frame_input();' $D"
 check "desktop: file operations take their paths from fm_entry_full / fm_entry_sibling (so they work on library and search results)" "[ \$(grep -ac 'fm_entry_full(fm_selected' $D) -ge 4 ] && [ \$(grep -ac 'fm_entry_sibling(fm_selected,fm_dlg_buf,np,' $D) -eq 1 ] && ! grep -aq 'fm_build_path(op,sizeof(op),fm_path' $D && ! grep -aq 'fm_build_path(dpath,sizeof(dpath),fm_path,fm_entries' $D"
 check "desktop: the File Manager window opens 900x580 with a 600x360 minimum and a fresh view state" "grep -aq 'open_files_ex(CH_F_NONE,\"File Manager\",900,580,0)' $D && grep -aq 'wm_new(WIN_FILES,ox,oy,ww,wh,title' $D && grep -aq 'wins\[i\].min_w=600;wins\[i\].min_h=360;' $D && grep -aq 'zero_bytes(&fmv_states\[i\]' $D"
@@ -659,14 +659,14 @@ gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/mst" "$DW/ms
 check "SYS_MODS: kernel and user library agree on 67, and the driver exports keyboard_mods" "grep -q '^#define SYS_MODS  *67' \"$ROOT/include/kernel/syscall.h\" && grep -q '^#define SYS_MODS  *67' \"$ROOT/user/lib/syscall.h\" && grep -q '^int  *keyboard_mods' \"$ROOT/kernel/drivers/keyboard.c\""
 check "main loop: fm_queue_pump() runs right after xfer_pump()" "grep -v '^ *//' \"$ROOT/user/src/desktop.c\" | awk '/ xfer_pump[(][)];/{a=NR} / fm_queue_pump[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 check "Shift+click reaches Notepad: npx_shift is set right before npx_mouse_down()" "grep -v '^ *//' \"$ROOT/user/src/desktop.c\" | awk '/npx_shift=click_shift[(][)];/{a=NR} /npx_mouse_down[(]hit/{b=NR} END{exit !(a&&b==a+1)}'"
-check "Shift+click: the Settings search box extends the selection" "grep -q 'le_click(&sv_st.q,u8_skip(sv_st.qbuf,sv_st.q.len,le_first(&sv_st.q,15),col),click_shift())' \"$ROOT/user/src/desktop.c\""
+check "Shift+click: the Settings search box extends the selection" "grep -q 'le_click(&sv_st.q,le_col_at(&sv_st.q,rx-(L.search.x+32),15),click_shift())' \"$ROOT/user/src/desktop.c\""
 # the parts of desktop.c that only run inside main() / the window loop cannot be driven on the host: check the wiring text
 DSK="$ROOT/user/src/desktop.c"
 check "start-up loads the settings file (cfg_load) before the lock screen" "grep -q '^    cfg_load();' \"$DSK\""
 check "the Settings wallpaper card's 'Use default' button calls wall_clear" "grep -q 'wall_path\\[0\\]?0:2))wall_clear();' \"$DSK\""
 check "the old on/off wallpaper toggle and the fixed binary blob are gone" "! grep -q 'load_wallpaper_bmp\\|CfgBlob\\|wallpaper_on' \"$DSK\""
 check "main loop: a click inside the Settings window goes to settings_click" "grep -v '^ *//' \"$DSK\" | grep -qF 'if(w->id==WIN_SETTINGS&&!w->minimized){settings_click(w);goto click_done;}'"
-check "main loop: keys reach the Settings window (plain keys and Ctrl keys)" "grep -v '^ *//' \"$DSK\" | grep -qF 'settings_key(focused,(int)ch,key_shift,0)' && grep -v '^ *//' \"$DSK\" | grep -qF 'settings_key(focused,(int)ch,key_shift,1)'"
+check "main loop: keys reach the Settings window (plain keys and Ctrl keys)" "grep -v '^ *//' \"$DSK\" | grep -qF 'settings_key(focused,typed[k],key_shift,0)' && grep -v '^ *//' \"$DSK\" | grep -qF 'settings_key(focused,(int)ch,key_shift,1)'"
 check "wheel_dispatch: the wheel over the Settings window scrolls it (and logs it)" "grep -v '^ *//' \"$DSK\" | grep -qF 'wins[top].id==WIN_SETTINGS){int b0=sv_cur_scroll(&sv_st);settings_wheel(top,(int)wdelta);'"
 check "main loop: the scrollbar thumb follows the mouse while the button is held" "grep -v '^ *//' \"$DSK\" | grep -qF 'settings_drag_update(mouse_btn&1);'"
 check "main loop: the maximize button calls wm_toggle_max (restore goes back to the saved geometry)" "grep -v '^ *//' \"$DSK\" | grep -qF 'wm_toggle_max(w);'"
@@ -687,7 +687,7 @@ check "every date shown from a file time goes through tz_file_time (File Manager
 check "the clock converts the hardware clock with the chosen offset (time_refresh uses tz_civil) and a zone choice saves and re-reads the clock" "grep -v '^ *//' \"$DSK\" | grep -qF ',cfg_tz_min,&g_yr,&g_mo,&g_dy,&g_hh,&g_mi,&g_ss);' && grep -v '^ *//' \"$DSK\" | grep -qF 'cfg_tz_min=m;g_rtc_polled=0;cfg_save();'"
 check "the time zone is saved to and loaded from yos.conf (tz_offset_min)" "grep -v '^ *//' \"$DSK\" | grep -qF 'cs_set_int(&g_cfg,\"tz_offset_min\",cfg_tz_min);' && grep -v '^ *//' \"$DSK\" | grep -qF 'cfg_tz_min=cs_get_int(&g_cfg,\"tz_offset_min\",0,TZ_MIN_MIN,TZ_MAX_MIN);'"
 
-check "main loop: dialog keys go to fm_dlg_key, once with and once without Ctrl" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,(int)ch,key_shift,1)' | grep -c . | grep -qx 1 && grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,(int)ch,key_shift,0)' | grep -c . | grep -qx 1"
+check "main loop: dialog keys go to fm_dlg_key, once with and once without Ctrl" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,(int)ch,key_shift,1)' | grep -c . | grep -qx 1 && grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_key(focused,typed\[k\],key_shift,0)' | grep -c . | grep -qx 1"
 check "the hand-made dialog text editing (append / backspace on dlg_buf and the owner buffer) is gone" "! grep -q 'fm_dlg_buf\\[fm_dlg_len++\\]\\|fm_prop_owner_buf\\[fm_prop_owner_len++\\]\\|fm_dlg_buf\\[--fm_dlg_len\\]' \"$DSK\""
 check "the four dialog fields are drawn by fld_draw (Rename, New Folder, owner, permissions) and pressed through fld_press (name box, owner, permissions; fld_press calls fld_click once)" "grep -v '^ *//' \"$DSK\" | grep -o 'fld_draw(' | grep -c . | grep -qx 5 && grep -v '^ *//' \"$DSK\" | grep -o 'fld_press(' | grep -c . | grep -qx 4 && grep -v '^ *//' \"$DSK\" | grep -o 'fld_click(' | grep -c . | grep -qx 2"
 check "Enter and the dialog button share one commit (fm_dlg_commit: called once from the key and once from the click)" "grep -v '^ *//' \"$DSK\" | grep -o 'fm_dlg_commit();' | grep -c . | grep -qx 2"
@@ -715,6 +715,13 @@ gcc -g -w -fsanitize=address,undefined -o "$W/bidit" "$ROOT/tests/host/bidi_test
 cp "$ROOT/tests/host/utf8_ui_test.c" "$DW/"; cp "$ROOT/user/src/utf8.h" "$DW/user/src/"
 gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/u8ui" "$DW/utf8_ui_test.c" -lm && timeout 60 "$DW/u8ui" > "$DW/u8ui.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "UTF-8 on screen ($(grep -c '^  ok' "$DW/u8ui.out") checks)" || { grep FAIL "$DW/u8ui.out" | head; bad "UTF-8 on screen"; }
+cp "$ROOT/tests/host/kbd_ui_test.c" "$DW/"
+gcc -g -w -O0 -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/kbd" "$DW/kbd_ui_test.c" -lm && timeout 60 "$DW/kbd" > "$DW/kbd.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "keyboard layouts and Arabic typing in the real desktop.c ($(grep -c '^  ok' "$DW/kbd.out") checks)" || { grep FAIL "$DW/kbd.out" | head; bad "keyboard layouts and Arabic typing"; }
+check "main loop: Alt+Shift is polled once per frame, and Ctrl keys never go through the Arabic layout" "grep -v '^ *//' \"$DSK\" | grep -qF 'kb_hotkey(&kb_hot,sys_mods(),' && grep -v '^ *//' \"$DSK\" | grep -qF 'kb_typed(input_ar,key_ctrl,'"
+check "main loop: all three key readers (account setup, lock screen, desktop) use the chosen English layout" "[ \$(grep -v '^ *//' \"$DSK\" | grep -o 'ch=kb_code(kev);' | grep -c .) -eq 3 ]"
+check "main loop: each text target gets every typed character" "for f in settings_key fm_dlg_key fm_key npx_key; do grep -qF \"for(int k=0;k<ntyped;k++)\$f(focused,typed[k],key_shift,0);\" \"$DSK\" || exit 1; done"
+check "kernel: the USB keyboard reports scancodes and held modifiers" "grep -q 'e.scancode=husage_scan(k);' $ROOT/kernel/drivers/uhci.c && grep -q 'keyboard_set_usb_mods(sh' $ROOT/kernel/drivers/uhci.c"
 echo
 [ $fails -eq 0 ] && echo "ALL HOST TESTS PASSED" || echo "$fails TEST(S) FAILED"
 exit $fails
