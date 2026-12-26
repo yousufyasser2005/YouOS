@@ -45,6 +45,10 @@ The superblock carries `state` (0 = clean, 1 = mounted), `mount_count` and `reco
 * Lines not yet written are lost if the machine stops: up to about 2 s normally, more if the desktop itself is hung
   or a long disk operation was running. A kernel panic line is not saved here (`crashlog` has the panic record).
 
+## Atomic operations (v58)
+Create, new folder, rename, delete, permissions and owner are all-or-nothing: see `docs/atomic_metadata.md`. Older
+text in this file that describes leftovers after a cut during those operations applies to v57 and before.
+
 ## Limits
 * A file whose extension was cut short can keep blocks beyond its size (at most one chunk, 1 MiB); they belong to the
   file and are freed when it is deleted or truncated.

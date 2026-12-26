@@ -34,23 +34,22 @@ static int clear_dirent(uint32_t dir_inode, const char* name);
 
 /* 64-bit LBA math: a block number can reach 2^32 (16TB) and the sector
  * index of block N is N*8, which overflows 32 bits from 2TB up. */
-/* ---- write batch (v47): many operations, every block written once ----
- * Each disk write is a separate synchronous command (a measured delete of ONE file costs 12 of them, ~0.13 s), so
- * deleting many files one by one is slow. While a batch is open, write_block() keeps the new contents of a block in
- * this overlay instead of writing it, and read_block() / the bulk read path in ycfs_read_impl() see the overlay first, so
- * the operations behave exactly as if every write had happened. When the batch ends (or the overlay fills up) each
- * distinct block is written ONCE, in the order it was first changed: as one journaled transaction (txn = 1, the name
- * and inode half of a delete) or as plain writes (txn = 0, the block-freeing half, which is not journaled either).
- * Only ycfs_unlink_many_impl() uses it, with the storage lock held. */
-#define BATCH_MAX 24                       /* distinct blocks held; must not exceed YCFS_MAX_STAGE (the replay table) */
-static int      batch_on = 0, batch_txn = 0, batch_n = 0;
-static uint32_t batch_blk[BATCH_MAX];
-static uint8_t  batch_dat[BATCH_MAX][YCFS_BLOCK_SIZE];
+/* ---- transactions (docs/atomic_metadata.md) ----
+ * While a transaction is open (batch_on), write_block() keeps the new contents of a block in this overlay instead of
+ * writing it, and read_block() / the bulk read path in ycfs_read_impl() see the overlay first, so the operation behaves
+ * as if every write had happened -- but the disk still holds the old state. txn_commit() then writes the whole set to the
+ * journal, then one commit record, and only then puts the blocks in their places: after a power cut at any moment,
+ * either all of the operation is there or none of it. Used under the storage lock by create, mkdir, rename, unlink,
+ * chmod and chown. */
+#define TX_MAX 64                  /* blocks one transaction holds; the journal needs TX_MAX + 2 */
+static int      batch_on = 0, batch_n = 0;
+static uint32_t batch_blk[TX_MAX];
+static uint8_t  batch_dat[TX_MAX][YCFS_BLOCK_SIZE];
 static int batch_find(uint32_t b) {
     for (int i = 0; i < batch_n; i++) if (batch_blk[i] == b) return i;
     return -1;
 }
-/* The blocks [first, first+count) of a bulk read just came from the disk: put the batch's newer contents over them. */
+/* The blocks [first, first+count) of a bulk read just came from the disk: put the transaction's newer contents over them. */
 static void batch_patch(uint32_t first, uint32_t count, uint8_t* dst) {
     if (!batch_on) return;
     for (int i = 0; i < batch_n; i++) {
@@ -60,7 +59,11 @@ static void batch_patch(uint32_t first, uint32_t count, uint8_t* dst) {
         for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) d[k] = batch_dat[i][k];
     }
 }
-static void batch_flush(int txn);
+static int tx_write_out(void);
+static int tx_broken = 0;               /* a committed change could not be put in place: no more writes until a reboot */
+static void txn_begin(void);
+static void txn_abort(void);
+static int txn_commit(void);
 static int read_block(uint32_t block_num, void* buf) {
     if (batch_on) {
         int i = batch_find(block_num);
@@ -151,7 +154,9 @@ int ycfs_init(void) {
     }
     ps_invalidate();
     initialized = 1;
+    tx_broken = 0;
     ycfs_journal_replay();
+    if (ata_read_sectors(lba, (uint8_t)SECTORS_PER_BLOCK, blockbuf) == 0 && s->magic == YCFS_MAGIC) sb = *s;   /* replay may have changed it */
     /* The disk is "in use" from the moment it is mounted until a proper shutdown says otherwise. Finding it in use
      * here means the last session never got to shut down (a crash, a hang, a power cut, a closed window): sweep it
      * back to a consistent state before anything else touches it. */
@@ -217,7 +222,7 @@ static int64_t ycfs_read_impl(uint32_t inode_num, uint64_t offset, uint32_t size
             }
             uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)phys_block * SECTORS_PER_BLOCK;
             if (ata_read_sectors(lba, (uint8_t)(run * SECTORS_PER_BLOCK), dst + bytes_read) != 0) break;
-            batch_patch(phys_block, run, dst + bytes_read);             /* a batch in progress has newer contents than the disk */
+            batch_patch(phys_block, run, dst + bytes_read);             /* a transaction in progress has newer contents than the disk */
             bytes_read += run * YCFS_BLOCK_SIZE;
             offset     += (uint64_t)run * YCFS_BLOCK_SIZE;
             continue;
@@ -282,6 +287,7 @@ static int ycfs_lookup_impl(uint32_t dir_inode, const char* name,
 /* ==================== Phase 2: writes ==================== */
 
 static int raw_write_block(uint32_t block_num, const void* buf) {
+    if (tx_broken) return -1;
     uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)block_num * SECTORS_PER_BLOCK;
     return ata_write_sectors(lba, (uint8_t)SECTORS_PER_BLOCK, buf);
 }
@@ -294,6 +300,7 @@ static int raw_write_block(uint32_t block_num, const void* buf) {
  * next ordinary write, and every ycfs_write ends with the inode write, so the data is on the disk
  * before the metadata that refers to it, and flushed before the call returns. */
 static int raw_write_data_blocks(uint32_t start, uint32_t count, const void* buf) {
+    if (tx_broken) return -1;
     const uint8_t* p = (const uint8_t*)buf;
     while (count) {
         uint32_t n = count > WRUN_BLOCKS ? WRUN_BLOCKS : count;
@@ -303,255 +310,138 @@ static int raw_write_data_blocks(uint32_t start, uint32_t count, const void* buf
     }
     return 0;
 }
-static int raw_write_blocks(uint32_t start, uint32_t count, const void* buf) {
-    const uint8_t* p = (const uint8_t*)buf;
-    while (count) {
-        uint32_t n = count > WRUN_BLOCKS ? WRUN_BLOCKS : count;
-        uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)start * SECTORS_PER_BLOCK;
-        if (ata_write_sectors(lba, (uint8_t)(n * SECTORS_PER_BLOCK), p) != 0) return -1;
-        start += n; count -= n; p += (uint64_t)n * YCFS_BLOCK_SIZE;
+
+
+/* ---- the journal ----
+ * Block 0 of the journal region: a descriptor (which blocks, a checksum); blocks 1..n: their new contents; block n+1:
+ * the commit record. Only a commit record that matches the descriptor, with a matching checksum over what is really in
+ * the journal, makes the transaction count. Block 0 is zeroed once every block is in its place. */
+#define TX_DESC_MAGIC   0x32524A59u   /* "YJR2" */
+#define TX_COMMIT_MAGIC 0x32434A59u   /* "YJC2" */
+typedef struct { uint32_t magic, count; uint64_t seq, sum; } tx_rec_t;
+static uint32_t tx_counter = 0;
+static uint32_t tx_split = 0;         /* transactions that did not fit and were written in two parts (not atomic) */
+static union { uint8_t b[YCFS_BLOCK_SIZE]; tx_rec_t h; } tx_blk;        /* a journal record being written or read */
+
+static uint64_t tx_sum(uint32_t n) {                        /* FNV-1a over the targets and contents in the overlay */
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t i = 0; i < n; i++) {
+        h = (h ^ batch_blk[i]) * 1099511628211ull;
+        for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) h = (h ^ batch_dat[i][k]) * 1099511628211ull;
     }
-    return 0;
+    return h;
 }
-
-/* ---- journaling machinery ----
- * current_txn_id != 0 means every write_block() call between txn_begin()
- * and txn_commit() gets logged to the journal (write-ahead) before the
- * real write happens. journal_pos is in-memory only and resets to 0 each
- * boot, since ycfs_journal_replay() always wipes the journal region
- * after replaying it. */
-static uint32_t current_txn_id = 0;
-static uint32_t journal_pos    = 0;
-static uint32_t next_txn_id    = 1;
-/* Set by journal_log()/txn_commit() whenever journal_pos wraps back to 0
- * mid-transaction (i.e. this transaction's own writes filled the journal
- * region and looped). When set, a transaction's entries are NOT a single
- * contiguous [0, journal_pos) range, so txn_commit()'s wipe must fall
- * back to clearing the whole journal region instead of just that range.
- * Reset at the start of every transaction in txn_begin(). */
-static int txn_wrapped = 0;
-
-static int journal_log(uint32_t txn_id, uint32_t target_block, const void* data) {
-    if (sb.journal_num_blocks == 0) return -1; /* unformatted / no journal */
-    if (journal_pos + 2 > sb.journal_num_blocks) { txn_wrapped = 1; journal_pos = 0; }
-    /* Descriptor + logged data go out as ONE two-block write (same on-disk
-     * layout as before: descriptor block, then the data block). */
-    static uint8_t jbuf[2 * YCFS_BLOCK_SIZE];
-    for (uint32_t i = 0; i < YCFS_BLOCK_SIZE; i++) jbuf[i] = 0;
-    ycfs_journal_hdr_t* hdr = (ycfs_journal_hdr_t*)jbuf;
-    hdr->magic        = YCFS_JOURNAL_MAGIC;
-    hdr->txn_id       = txn_id;
-    hdr->target_block = target_block;
-    hdr->type         = YCFS_JTYPE_DESC;
-    const uint8_t* d = (const uint8_t*)data;
-    for (uint32_t i = 0; i < YCFS_BLOCK_SIZE; i++) jbuf[YCFS_BLOCK_SIZE + i] = d[i];
-    raw_write_blocks(sb.journal_start_block + journal_pos, 2, jbuf);
-    journal_pos += 2;
-    return 0;
+static void tx_record(uint32_t magic, uint32_t n, uint64_t seq, uint64_t sum) {
+    for (uint32_t i = 0; i < YCFS_BLOCK_SIZE; i++) tx_blk.b[i] = 0;
+    tx_blk.h.magic = magic; tx_blk.h.count = n; tx_blk.h.seq = seq; tx_blk.h.sum = sum;
 }
-
-static uint32_t txn_begin(void) {
-    current_txn_id = next_txn_id++;
-    txn_wrapped = 0;
-    return current_txn_id;
+/* The descriptor and the n blocks of the overlay, flushed. The transaction does not count yet. */
+static int tx_journal(uint32_t n, uint64_t seq, uint64_t sum) {
+    tx_record(TX_DESC_MAGIC, n, seq, sum);
+    uint32_t* targets = (uint32_t*)(tx_blk.b + sizeof(tx_rec_t));
+    for (uint32_t i = 0; i < n; i++) targets[i] = batch_blk[i];
+    if (raw_write_data_blocks(sb.journal_start_block, 1, tx_blk.b) != 0) return -1;
+    if (raw_write_data_blocks(sb.journal_start_block + 1, n, batch_dat) != 0) return -1;
+    return ata_flush_now();
 }
-
-static void txn_commit(void) {
-    if (current_txn_id == 0) return;
-    if (sb.journal_num_blocks != 0) {
-        if (journal_pos + 1 > sb.journal_num_blocks) { txn_wrapped = 1; journal_pos = 0; }
-        ycfs_journal_hdr_t hdr;
-        uint8_t* hp = (uint8_t*)&hdr;
-        for (uint32_t i = 0; i < sizeof(hdr); i++) hp[i] = 0;
-        hdr.magic  = YCFS_JOURNAL_MAGIC;
-        hdr.txn_id = current_txn_id;
-        hdr.type   = YCFS_JTYPE_COMMIT;
-        raw_write_block(sb.journal_start_block + journal_pos, &hdr);
-        journal_pos += 1;
-        uint32_t commit_pos = journal_pos; /* this txn's entries span
-                                             * [0, commit_pos) UNLESS
-                                             * txn_wrapped is set, in which
-                                             * case that range isn't
-                                             * reliable and we fall back
-                                             * to a full-region wipe below */
-
-        /* Wipe the journal immediately -- confirmed bug fix, 2026-08-29.
-         * write_block() logs to the journal THEN performs the real,
-         * synchronous raw_write_block() in the same call (write-ahead
-         * logging here logs before the real write, it does not defer
-         * it) -- so by the time this function returns, every write made
-         * during this transaction is already fully durable on disk. The
-         * journal entries serve no further purpose after that point.
-         *
-         * Leaving them in place until the NEXT boot's
-         * ycfs_journal_replay() is what caused the bug: replay
-         * unconditionally re-applies every committed transaction it
-         * finds, with no way to know a target block has been legitimately
-         * updated again since. ycfs_create()'s own transaction (blank
-         * inode + new dirent) would sit here un-cleared for the rest of
-         * the session; a subsequent ycfs_write() call updates that same
-         * inode with the real file content -- correctly, but NOT inside
-         * a transaction, so the journal never learns about it. At the
-         * next boot, replay would blindly restore the stale blank inode
-         * from the old transaction, stomping the real content right back
-         * to size=0/no data block -- confirmed via direct byte-level
-         * inspection of disk.img (correct inode present pre-reboot,
-         * reverted to blank post-reboot, with the exact stale DESC/COMMIT
-         * records for this transaction still sitting in the journal
-         * beforehand). Clearing the journal here, right after everything
-         * in it has already been durably applied, removes that window
-         * entirely -- mirrors the same zero-fill idiom
-         * ycfs_journal_replay() already uses at its own end. */
-        static uint8_t zeros[WRUN_BLOCKS * YCFS_BLOCK_SIZE];   /* .bss: already zero */
-        uint32_t wipe_count = txn_wrapped ? sb.journal_num_blocks : commit_pos;
-        for (uint32_t i = 0; i < wipe_count; i += WRUN_BLOCKS) {
-            uint32_t n = wipe_count - i > WRUN_BLOCKS ? WRUN_BLOCKS : wipe_count - i;
-            raw_write_blocks(sb.journal_start_block + i, n, zeros);
-        }
-        journal_pos = 0;
+static int tx_commit_record(uint32_t n, uint64_t seq, uint64_t sum) {       /* one flushed write: the moment it happens */
+    tx_record(TX_COMMIT_MAGIC, n, seq, sum);
+    return raw_write_block(sb.journal_start_block + 1 + n, tx_blk.b);
+}
+static int tx_clear_journal(void) {
+    for (uint32_t i = 0; i < YCFS_BLOCK_SIZE; i++) tx_blk.b[i] = 0;
+    return raw_write_block(sb.journal_start_block, tx_blk.b);
+}
+static int tx_write_home(uint32_t n) {
+    int r = 0;
+    for (uint32_t i = 0; i < n; i++) if (raw_write_data_blocks(batch_blk[i], 1, batch_dat[i]) != 0) r = -1;
+    if (ata_flush_now() != 0) r = -1;
+    return r;
+}
+/* The journal holds a committed change that is not in place. Writing anything else would overwrite the journal or build
+ * on the old blocks, so the file system takes no more writes; the next mount applies the journal. */
+static void tx_stop(void) {
+    tx_broken = 1;
+    vga_puts_color("  [!!] YCFS: disk write failed; the file system is read-only until a restart\n", VGA_LIGHT_RED, VGA_BLACK);
+}
+/* Make the overlay durable. -1: nothing happened (the disk holds the old state). */
+static int tx_write_out(void) {
+    uint32_t n = (uint32_t)batch_n;
+    if (n == 0) return 0;
+    if (sb.journal_num_blocks < n + 2) return tx_write_home(n);        /* a disk formatted without a journal */
+    uint64_t seq = ((uint64_t)sb.mount_count << 32) | ++tx_counter, sum = tx_sum(n);
+    if (tx_journal(n, seq, sum) != 0 || tx_commit_record(n, seq, sum) != 0) {
+        tx_clear_journal();                                            /* make sure a half-written commit cannot count */
+        return -1;
     }
-    current_txn_id = 0;
+    /* committed: from here on the operation has happened. */
+    for (int attempt = 0; attempt < 3; attempt++) if (tx_write_home(n) == 0) { tx_clear_journal(); return 0; }
+    tx_stop();
+    return 0;
 }
 
 static int write_block(uint32_t block_num, const void* buf) {
-    if (batch_on) {
-        int i = batch_find(block_num);
-        if (i < 0) {
-            int cap = BATCH_MAX;                                       /* a journaled flush must fit the journal: 2 blocks per entry + the commit record */
-            if (batch_txn && sb.journal_num_blocks != 0) { int jc = (int)((sb.journal_num_blocks - 1) / 2); if (jc < 1) jc = 1; if (jc < cap) cap = jc; }
-            if (batch_n >= cap) batch_flush(batch_txn);                /* full: write what is held (in order), then go on */
-            i = batch_n++; batch_blk[i] = block_num;
-        }
-        const uint8_t* s = (const uint8_t*)buf;
-        for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) batch_dat[i][k] = s[k];
-        return 0;
+    if (!batch_on) return raw_write_block(block_num, buf);
+    int i = batch_find(block_num);
+    if (i < 0) {
+        int cap = TX_MAX;
+        if (sb.journal_num_blocks >= 3 && sb.journal_num_blocks - 2 < TX_MAX) cap = (int)sb.journal_num_blocks - 2;
+        if (batch_n >= cap) { tx_write_out(); batch_n = 0; tx_split++; }   /* only a huge delete on a huge volume */
+        i = batch_n++; batch_blk[i] = block_num;
     }
-    if (current_txn_id != 0) journal_log(current_txn_id, block_num, buf);
-    return raw_write_block(block_num, buf);
+    const uint8_t* s = (const uint8_t*)buf;
+    for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) batch_dat[i][k] = s[k];
+    return 0;
 }
-/* Write every block the batch holds, once each, in the order they were first changed (one transaction when `txn`). */
-static void batch_flush(int txn) {
-    int n = batch_n, on = batch_on;
-    if (n == 0) return;
-    batch_on = 0;                                                      /* these writes go to the disk */
-    if (txn) txn_begin();
-    for (int i = 0; i < n; i++) write_block(batch_blk[i], batch_dat[i]);
-    if (txn) txn_commit();
-    batch_n = 0; batch_on = on;
-}
-static void batch_begin(int txn) { batch_on = 1; batch_txn = txn; batch_n = 0; }
-static void batch_end(void) { batch_flush(batch_txn); batch_on = 0; batch_n = 0; }
 
-/* Replay any committed-but-possibly-unapplied transactions, discard any
- * incomplete (no matching commit) ones, then wipe the journal so the
- * next boot starts clean. Safe to call even if journal_num_blocks == 0
- * (old/unformatted superblock) — becomes a no-op. */
+/* At mount: apply a transaction that committed but may not be in place; drop anything else. (A leftover of the old
+ * journal format is only dropped: that format wrote every block in place before committing.) */
 static void ycfs_journal_replay(void) {
-    if (sb.journal_num_blocks == 0) return;
-
-    #define YCFS_MAX_STAGE 32
-    static uint8_t  hdrbuf[YCFS_BLOCK_SIZE];
-    static uint8_t  databuf[YCFS_BLOCK_SIZE];
-    static uint32_t stage_targets[YCFS_MAX_STAGE];
-    static uint8_t  stage_data[YCFS_MAX_STAGE][YCFS_BLOCK_SIZE];
-    uint32_t stage_count = 0;
-    uint32_t stage_txn   = 0;
-    int replayed_any = 0;
-
-    uint32_t pos = 0;
-    while (pos < sb.journal_num_blocks) {
-        if (read_block(sb.journal_start_block + pos, hdrbuf) != 0) break;
-        ycfs_journal_hdr_t* hdr = (ycfs_journal_hdr_t*)hdrbuf;
-        if (hdr->magic != YCFS_JOURNAL_MAGIC) break;
-
-        if (hdr->type == YCFS_JTYPE_DESC) {
-            if (stage_count == 0) stage_txn = hdr->txn_id;
-            if (hdr->txn_id != stage_txn) {
-                /* a different transaction started without the previous
-                 * one committing — the previous group is incomplete */
-                stage_count = 0;
-                stage_txn   = hdr->txn_id;
-            }
-            if (pos + 1 >= sb.journal_num_blocks) break;
-            if (read_block(sb.journal_start_block + pos + 1, databuf) != 0) break;
-            if (stage_count < YCFS_MAX_STAGE) {
-                stage_targets[stage_count] = hdr->target_block;
-                for (int i = 0; i < YCFS_BLOCK_SIZE; i++) stage_data[stage_count][i] = databuf[i];
-                stage_count++;
-            }
-            pos += 2;
-        } else if (hdr->type == YCFS_JTYPE_COMMIT) {
-            if (hdr->txn_id == stage_txn && stage_count > 0) {
-                for (uint32_t i = 0; i < stage_count; i++)
-                    raw_write_block(stage_targets[i], stage_data[i]);
-                replayed_any = 1;
-            }
-            stage_count = 0;
-            stage_txn   = 0;
-            pos += 1;
-        } else {
-            break;
+    if (sb.journal_num_blocks < 3) return;
+    if (read_block(sb.journal_start_block, tx_blk.b) != 0 || tx_blk.h.magic == 0) return;
+    tx_rec_t d = tx_blk.h;
+    int apply = d.magic == TX_DESC_MAGIC && d.count > 0 && d.count <= TX_MAX && d.count + 2 <= sb.journal_num_blocks;
+    if (apply) {
+        const uint32_t* targets = (const uint32_t*)(tx_blk.b + sizeof(tx_rec_t));
+        for (uint32_t i = 0; i < d.count; i++) {
+            batch_blk[i] = targets[i];
+            if (targets[i] >= sb.total_blocks ||
+                (targets[i] >= sb.journal_start_block && targets[i] < sb.journal_start_block + sb.journal_num_blocks)) apply = 0;
         }
     }
-
-    /* Wipe the whole journal region (one command per 31 blocks, not per block). */
-    {
-        static uint8_t zeros[WRUN_BLOCKS * YCFS_BLOCK_SIZE];      /* .bss: already zero */
-        for (uint32_t i = 0; i < sb.journal_num_blocks; i += WRUN_BLOCKS) {
-            uint32_t n = sb.journal_num_blocks - i > WRUN_BLOCKS ? WRUN_BLOCKS : sb.journal_num_blocks - i;
-            raw_write_blocks(sb.journal_start_block + i, n, zeros);
-        }
+    if (apply)
+        apply = read_block(sb.journal_start_block + 1 + d.count, tx_blk.b) == 0 && tx_blk.h.magic == TX_COMMIT_MAGIC &&
+                tx_blk.h.count == d.count && tx_blk.h.seq == d.seq && tx_blk.h.sum == d.sum;
+    for (uint32_t i = 0; apply && i < d.count; i++) if (read_block(sb.journal_start_block + 1 + i, batch_dat[i]) != 0) apply = 0;
+    if (apply && tx_sum(d.count) == d.sum) {
+        if (tx_write_home(d.count) != 0) { tx_stop(); return; }        /* keep the journal for the next mount */
+        vga_puts_color("  [OK] YCFS journal: completed an interrupted operation\n", VGA_LIGHT_GREEN, VGA_BLACK);
     }
-    journal_pos = 0;
-
-    if (replayed_any)
-        vga_puts_color("  [OK] YCFS journal: replayed pending transaction(s)\n", VGA_LIGHT_GREEN, VGA_BLACK);
+    tx_clear_journal();
 }
 
-/* Deliberately simulates both crash scenarios to prove replay makes the
- * right call in each, rather than just hoping the logic is correct:
- *   1. An incomplete transaction (logged, no commit) must be discarded.
- *   2. A complete transaction (logged + committed) whose real write never
- *      landed before the "crash" must still get applied by replay.
- * Uses the volume's last block as scratch space (well past any real
- * data at this filesystem's size). Non-destructive to real content. */
+/* Proves at boot that replay makes the right call: a journaled but uncommitted change is dropped, a committed one that
+ * never reached its place is applied. Uses the volume's last block and puts back what was in it. */
 static int ycfs_journal_self_test_impl(void) {
     if (sb.journal_num_blocks < 6) return -1;
     uint32_t scratch = sb.total_blocks - 1;
-    static uint8_t testblock[YCFS_BLOCK_SIZE];
-    static uint8_t check[YCFS_BLOCK_SIZE];
-
-    for (int i = 0; i < YCFS_BLOCK_SIZE; i++) testblock[i] = 0;
-    raw_write_block(scratch, testblock);
-
-    /* Test 1: log a write but never commit it, and never perform the
-     * real write either (simulating a crash right after logging). */
-    uint32_t txn1 = 999000;
-    for (int i = 0; i < YCFS_BLOCK_SIZE; i++) testblock[i] = 0xAA;
-    journal_log(txn1, scratch, testblock);
-    ycfs_journal_replay();
-    read_block(scratch, check);
-    int test1_ok = 1;
-    for (int i = 0; i < YCFS_BLOCK_SIZE; i++) if (check[i] != 0) { test1_ok = 0; break; }
-
-    /* Test 2: log a write AND its commit, but skip the real write
-     * (simulating a crash after the journal was durable but before the
-     * real target update landed) — replay must still apply it. */
-    uint32_t txn2 = 999001;
-    for (int i = 0; i < YCFS_BLOCK_SIZE; i++) testblock[i] = 0xBB;
-    journal_log(txn2, scratch, testblock);
-    ycfs_journal_hdr_t hdr;
-    uint8_t* hp = (uint8_t*)&hdr;
-    for (uint32_t i = 0; i < sizeof(hdr); i++) hp[i] = 0;
-    hdr.magic = YCFS_JOURNAL_MAGIC; hdr.txn_id = txn2; hdr.type = YCFS_JTYPE_COMMIT;
-    raw_write_block(sb.journal_start_block + journal_pos, &hdr);
-    journal_pos += 1;
-    ycfs_journal_replay();
-    read_block(scratch, check);
-    int test2_ok = 1;
-    for (int i = 0; i < YCFS_BLOCK_SIZE; i++) if (check[i] != 0xBB) { test2_ok = 0; break; }
-
-    return (test1_ok && test2_ok) ? 0 : -1;
+    static uint8_t orig[YCFS_BLOCK_SIZE], check[YCFS_BLOCK_SIZE];
+    if (read_block(scratch, orig) != 0) return -1;
+    int ok = 1;
+    for (int commit = 0; commit < 2; commit++) {
+        for (int i = 0; i < YCFS_BLOCK_SIZE; i++) check[i] = 0;
+        raw_write_block(scratch, check);
+        batch_blk[0] = scratch;
+        for (int i = 0; i < YCFS_BLOCK_SIZE; i++) batch_dat[0][i] = 0xBB;
+        uint64_t seq = ((uint64_t)sb.mount_count << 32) | ++tx_counter, sum = tx_sum(1);
+        if (tx_journal(1, seq, sum) != 0) ok = 0;
+        if (commit && tx_commit_record(1, seq, sum) != 0) ok = 0;
+        ycfs_journal_replay();
+        read_block(scratch, check);
+        for (int i = 0; i < YCFS_BLOCK_SIZE; i++) if (check[i] != (commit ? 0xBB : 0)) ok = 0;
+    }
+    raw_write_block(scratch, orig);
+    return ok ? 0 : -1;
 }
 
 static int write_superblock(void) {
@@ -873,7 +763,7 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
         if (run == 0) break;
 
         int werr = 0;
-        if (current_txn_id != 0 || batch_on) {          /* inside a transaction (or a write batch, which becomes one): every block goes through write_block */
+        if (batch_on) {                                  /* inside a transaction: every block goes through write_block */
             for (uint32_t i = 0; i < run && !werr; i++)
                 if (write_block(run_start + i, wbuf + (uint64_t)i * YCFS_BLOCK_SIZE) != 0) werr = 1;
         } else {
@@ -922,7 +812,7 @@ static int ycfs_create_impl(uint32_t dir_inode, const char* name, uint32_t type,
     txn_begin();
 
     uint32_t new_inode_num;
-    if (alloc_inode_num(&new_inode_num) != 0) { txn_commit(); return -1; }
+    if (alloc_inode_num(&new_inode_num) != 0) { txn_abort(); return -1; }
 
     ycfs_inode_t ni;
     uint8_t* p = (uint8_t*)&ni;
@@ -943,11 +833,11 @@ static int ycfs_create_impl(uint32_t dir_inode, const char* name, uint32_t type,
     ni.uid  = creator_uid;
     ni.gid  = creator_gid;
     ni.perm = (type == YCFS_TYPE_DIR) ? 0755 : 0644;
-    if (write_inode(new_inode_num, &ni) != 0) { txn_commit(); return -1; }
+    if (write_inode(new_inode_num, &ni) != 0) { txn_abort(); return -1; }
 
-    if (append_dirent(dir_inode, new_inode_num, name, type) != 0) { txn_commit(); return -1; }
+    if (append_dirent(dir_inode, new_inode_num, name, type) != 0) { txn_abort(); return -1; }
 
-    txn_commit();
+    if (txn_commit() != 0) return -1;
     if (out_inode) *out_inode = new_inode_num;
     return 0;
 }
@@ -979,19 +869,34 @@ static void free_flush(void) {
     if (sb_dirty) { write_superblock(); sb_dirty = 0; }
 }
 
+static ycfs_superblock_t tx_sb;          /* the in-memory superblock as it was, for an abort */
+static int tx_sb_dirty;
+static void txn_begin(void) { tx_sb = sb; tx_sb_dirty = sb_dirty; batch_n = 0; batch_on = 1; }
+/* Forget the transaction: the disk was not touched, so only what is remembered in memory has to go back. */
+static void txn_abort(void) {
+    batch_on = 0; batch_n = 0;
+    sb = tx_sb; sb_dirty = tx_sb_dirty;
+    bm_blk = 0xFFFFFFFFu; bm_dirty = 0;
+    pool_n = pool_i = pool_acct = 0; pool_want = 0;
+    ps[0].blk = ps[1].blk = 0; ps[0].dirty = ps[1].dirty = 0; defer_ptr = 0;
+}
+static int txn_commit(void) {
+    free_flush();
+    if (ps_flush_all() != 0 || tx_write_out() != 0) { txn_abort(); return -1; }
+    batch_on = 0; batch_n = 0;
+    return 0;
+}
+
 /* ======================================================================================================
  * Boot-time recovery: the "fsck" that runs by itself after an unclean shutdown.
  *
- * Why it is needed. A crash cannot corrupt data blocks that were already committed, but it CAN leave the
- * bookkeeping half done, because no operation is atomic from start to end:
- *   - allocation reserves blocks in the bitmap BEFORE the data and the inode are written, and a delete frees its
- *     data blocks AFTER the inode is released (outside the journal: a big file has more blocks than it can log).
- *     Both orders make a crash LEAK blocks (marked used, owned by nobody), never give one block to two files. A
- *     crash during a 1 MiB write leaks 257 blocks; during the delete of a 400 MB file, about a hundred thousand.
- *   - a block written inside a transaction goes to its home place at once (the journal only guarantees that a
- *     COMMITTED transaction is completed), and directory entries are plain data writes. So a crash in the middle of
- *     a delete can leave the entry gone but the inode still allocated: an ORPHAN, invisible and unreachable.
- *   - counters (free blocks, free inodes, a file's block count) can lag behind what really happened.
+ * Why it is still needed. Create, mkdir, rename, delete, chmod and chown are atomic (the journal above), but writing and
+ * truncating a file are not yet (docs/atomic_metadata.md):
+ *   - a write reserves blocks in the bitmap BEFORE the data and the inode are written, so a cut LEAKS blocks (marked
+ *     used, owned by nobody), never gives one block to two files. A cut during a 1 MiB write leaks 257 blocks.
+ *   - a truncate releases the inode's pointers before the bitmap: again only a leak.
+ *   - disks written by v57 or older can still hold orphans and leaks from a cut back then.
+ *   - counters (free blocks, a file's block count) can lag behind what really happened.
  *
  * What it does, in this order (the same order tools/ycfs.py fsck --repair uses):
  *   1. REACHABILITY   walk every directory from the root and note which inodes a name leads to.
@@ -1608,9 +1513,8 @@ static int unlink_check(const char* path, uint32_t* parent, char* name, uint32_t
     return 0;
 }
 
-/* Phase 2 of an unlink (not journaled): release the data and pointer blocks. A crash in here leaks blocks but cannot
- * corrupt anything, and doing it outside the journal matters -- a multi-GB file has hundreds of thousands of blocks,
- * far more than the journal region can log. The caller does free_flush(). */
+/* Release the data and pointer blocks. Part of the unlink's transaction: only bitmap blocks change (pointer blocks are
+ * just read), so even a very large file takes few of them. The caller commits. */
 static void unlink_free_blocks(const ycfs_inode_t* ti) {
     static uint32_t l1[PPB], l2[PPB];
     for (int i = 0; i < YCFS_DIRECT_BLOCKS; i++)
@@ -1642,26 +1546,16 @@ static int ycfs_unlink_impl(const char* path) {
     ycfs_inode_t ti; int have_inode;
     if (unlink_check(path, &parent, name, &target_inode, &ti, &have_inode) != 0) return -1;
 
-    /* Phase 1 (journaled): remove the directory entry and release the
-     * inode. After this the file is gone as far as the namespace goes. */
     txn_begin();
-    if (clear_dirent(parent, name) != 0) { txn_commit(); return -1; }
+    if (clear_dirent(parent, name) != 0) { txn_abort(); return -1; }
     free_inode_num(target_inode);
-    free_flush();
-    txn_commit();
-
-    /* Phase 2 (not journaled): the data. */
-    if (have_inode) {
-        unlink_free_blocks(&ti);
-        free_flush();
-    }
-    return 0;
+    if (have_inode) unlink_free_blocks(&ti);
+    return txn_commit();
 }
 
-/* Delete up to UNLINK_MANY_MAX paths (files or empty folders) in one go: the same two phases as ycfs_unlink_impl, but
- * phase 1 of ALL of them is one journaled transaction and phase 2 of all of them one plain flush, and inside each phase
- * every block is written once (the write batch above). A folder's entries, the folder's inode, the inode bitmap and the
- * superblock are changed by every delete, so they cost one write for the whole list instead of one per file.
+/* Delete up to UNLINK_MANY_MAX paths (files or empty folders) in one go, as one transaction: a folder's entries, the
+ * folder's inode, the bitmaps and the superblock are changed by every delete, so they cost one write for the whole list
+ * instead of one per file. A list too large for one transaction is committed in parts, each file whole in one of them.
  * Returns how many paths, counted from the start of the list, were removed; the next one (if any) was refused, exactly
  * as ycfs_unlink would refuse it, and nothing after it was touched. */
 #define UNLINK_MANY_MAX 32
@@ -1669,26 +1563,22 @@ static int ycfs_unlink_many_impl(const char* const* paths, int n) {
     if (n <= 0) return 0;
     if (!initialized) return -1;
     if (n > UNLINK_MANY_MAX) n = UNLINK_MANY_MAX;
-    static ycfs_inode_t tis[UNLINK_MANY_MAX];
-    static int have[UNLINK_MANY_MAX];
-    int k = 0;
-    batch_begin(1);
+    static ycfs_inode_t ti;
+    int k = 0, done = 0;
+    txn_begin();
     while (k < n) {
-        uint32_t parent, ino; char name[56];
-        if (unlink_check(paths[k], &parent, name, &ino, &tis[k], &have[k]) != 0) break;
+        uint32_t parent, ino; char name[56]; int have;
+        if (batch_n > TX_MAX - 24 && k > done) {           /* leave room for the next one */
+            if (txn_commit() != 0) return done;
+            done = k; txn_begin();
+        }
+        if (unlink_check(paths[k], &parent, name, &ino, &ti, &have) != 0) break;
         if (clear_dirent(parent, name) != 0) break;
         free_inode_num(ino);
+        if (have) unlink_free_blocks(&ti);
         k++;
     }
-    free_flush();
-    batch_end();                                   /* phase 1 of all k, one transaction */
-    if (k > 0) {
-        batch_begin(0);
-        for (int i = 0; i < k; i++) if (have[i]) unlink_free_blocks(&tis[i]);
-        free_flush();
-        batch_end();                               /* phase 2 of all k, plain writes */
-    }
-    return k;
+    return txn_commit() == 0 ? k : done;
 }
 
 static int ycfs_rename_impl(const char* old_path, const char* new_path) {
@@ -1716,10 +1606,9 @@ static int ycfs_rename_impl(const char* old_path, const char* new_path) {
     }
 
     txn_begin();
-    if (append_dirent(new_parent, target_inode, new_name, target_type) != 0) { txn_commit(); return -1; }
-    int r = clear_dirent(old_parent, old_name);
-    txn_commit();
-    return r;
+    if (append_dirent(new_parent, target_inode, new_name, target_type) != 0) { txn_abort(); return -1; }
+    if (clear_dirent(old_parent, old_name) != 0) { txn_abort(); return -1; }
+    return txn_commit();
 }
 
 /* Returns 0 and fills uid_out/gid_out/perm_out on success. */
@@ -1752,9 +1641,8 @@ static int ycfs_chmod_impl(const char* path, uint16_t perm) {
 
     ti.perm = perm & 0777;
     txn_begin();
-    int r = write_inode(inode, &ti);
-    txn_commit();
-    return r;
+    if (write_inode(inode, &ti) != 0) { txn_abort(); return -1; }
+    return txn_commit();
 }
 
 /* chown — root or an elevated (youdo) session only. Real POSIX chown
@@ -1777,9 +1665,8 @@ static int ycfs_chown_impl(const char* path, uint32_t new_uid, uint32_t new_gid)
     ti.uid = new_uid;
     ti.gid = new_gid;
     txn_begin();
-    int r = write_inode(inode, &ti);
-    txn_commit();
-    return r;
+    if (write_inode(inode, &ti) != 0) { txn_abort(); return -1; }
+    return txn_commit();
 }
 
 static int ycfs_stat_impl(const char* path, uint32_t* size_out, uint8_t* is_dir_out) {

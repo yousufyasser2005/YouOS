@@ -48,6 +48,7 @@ BITS = BLOCK * 8                        # bits per bitmap block
 INODES_PER_BLOCK = BLOCK // INODE_SIZE
 MAGIC = 0x59434653
 JOURNAL_MAGIC = 0x594A524E
+TX_DESC_MAGIC = 0x32524A59   # "YJR2"
 TYPE_FILE, TYPE_DIR = 1, 2
 ROOT_INODE = 1
 JOURNAL_BLOCKS = 128
@@ -199,11 +200,10 @@ class Image:
         sb = self.sb
         if not sb["journal_num_blocks"]:
             return False
-        data = self.read_blks(sb["journal_start_block"], sb["journal_num_blocks"])
-        for i in range(0, len(data), BLOCK):
-            if struct.unpack_from("<I", data, i)[0] == JOURNAL_MAGIC:
-                return True
-        return False
+        # block 0 holds the descriptor of a transaction not yet fully in place (zeroed afterwards); the second value
+        # is the journal format up to v57
+        head = self.read_blks(sb["journal_start_block"], 1)
+        return struct.unpack_from("<I", head, 0)[0] in (TX_DESC_MAGIC, JOURNAL_MAGIC)
 
     def require_clean_for_write(self, force=False):
         if self.journal_dirty() and not force:

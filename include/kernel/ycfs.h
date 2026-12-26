@@ -92,29 +92,10 @@ uint32_t ycfs_recovered_total(void);
 void ycfs_shutdown_prepare(void);
 int ycfs_recovery_summary(char* out, int cap);   /* a line for the system log; 0 when no recovery ran */
 
-/* ---- Phase 3: journaling ----
- * Write-ahead log: before any metadata write inside a transaction, log
- * {target_block, new content} as a (descriptor, data) block pair. Once
- * every write in the transaction is logged, write one commit record.
- * At mount, replay scans from journal block 0: any transaction whose
- * commit is present gets its logged writes re-applied (idempotent —
- * harmless even if the real write already landed before a crash);
- * anything logged without a matching commit (crash happened mid-
- * transaction) is discarded entirely, so the filesystem never ends up
- * half-updated. The journal is wiped after every replay so each boot
- * starts clean. */
-#define YCFS_JOURNAL_MAGIC   0x594A524Eu  /* "YJRN" */
-#define YCFS_JTYPE_DESC      1
-#define YCFS_JTYPE_COMMIT    2
-
-typedef struct {
-    uint32_t magic;
-    uint32_t txn_id;
-    uint32_t target_block;   /* unused for YCFS_JTYPE_COMMIT */
-    uint32_t type;
-    uint8_t  reserved[4096 - 16];
-} __attribute__((packed)) ycfs_journal_hdr_t;
-
+/* ---- journaling ----
+ * A redo journal (kernel/fs/ycfs.c, docs/atomic_metadata.md): an operation's changed blocks are held in memory, written
+ * to the journal, committed by one record with a checksum, and only then put in place. At mount a committed
+ * transaction is applied; anything else is dropped, and the blocks in place were never touched. */
 int ycfs_journal_self_test(void);
 
 /* Owner/group/permission bits, added for Phase 3.5 item 4 (multi-user
@@ -188,7 +169,7 @@ typedef FsEnt ycfs_entry3_t;
  * and resolve real nested directories via repeated ycfs_lookup(). */
 int ycfs_unlink(const char* path);
 /* Delete up to 32 paths (files or empty folders) in one go, with far fewer disk writes than 32 ycfs_unlink calls: one
- * journaled transaction for the names and inodes, one flush for the data blocks. Returns how many paths from the start
+ * atomic transaction for the whole list (split only if it would not fit). Returns how many paths from the start
  * of the list were removed; the next one (if any) was refused as ycfs_unlink would refuse it and nothing after it was
  * touched. (SYS_UNLINKV, syscall 65.) */
 int ycfs_unlink_many(const char* const* paths, int n);

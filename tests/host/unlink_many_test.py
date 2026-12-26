@@ -74,13 +74,25 @@ def exists(img, path):
 
 
 def same_image(a, b):
+    """Every byte outside the journal region, whose leftovers depend on how the changes were grouped."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "tools"))
+    import ycfs
+    im = ycfs.Image(a)
+    start = ycfs.START + im.sb["journal_start_block"] * ycfs.BLOCK
+    end = start + im.sb["journal_num_blocks"] * ycfs.BLOCK
+    im.close()
     with open(a, "rb") as fa, open(b, "rb") as fb:
+        pos = 0
         while True:
-            x, y = fa.read(1 << 20), fb.read(1 << 20)
+            x, y = bytearray(fa.read(1 << 20)), bytearray(fb.read(1 << 20))
+            lo, hi = max(start - pos, 0), min(end - pos, len(x))
+            if lo < hi:
+                x[lo:hi] = y[lo:hi] = bytes(hi - lo)
             if x != y:
                 return False
             if not x:
                 return True
+            pos += len(x)
 
 
 def field(out, key):
