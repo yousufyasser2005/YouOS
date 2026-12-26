@@ -42,7 +42,7 @@ static uint32_t uid = 0;
 int session_lookup(uint32_t* u, uint32_t* g) { *u = uid; *g = uid; return 0; }
 int session_is_elevated(void) { return 0; }
 int rtc_read(rtc_time_t* t) { (void)t; return -1; }
-void vga_puts_color(const char* s, int a, int b) { (void)s; (void)a; (void)b; }
+void vga_puts_color(const char* s, int a, int b) { (void)a; (void)b; fputs(s, stdout); }
 
 static unsigned char data[6 * 1024 * 1024];
 static void make(const char* path, uint32_t size) {
@@ -72,6 +72,10 @@ int main(int argc, char** argv) {
         printf("free blocks %llu inodes %llu\n", s.free_blocks, s.free_inodes);
         const char* note = ycfs_recovery_note(); printf("NOTE %s\n", note ? note : "-");
         ycfs_shutdown_prepare(); return 0;
+    }
+    if (!strcmp(op, "scratch")) {
+        uint64_t l = ycfs_dma_scratch_lba();
+        printf("scratch %llu\n", (unsigned long long)l); ycfs_shutdown_prepare(); return 0;
     }
     if (!strcmp(op, "selftest")) { int r = ycfs_journal_self_test(); printf("selftest %d\n", r); ycfs_shutdown_prepare(); return r != 0; }
     if (!strcmp(op, "fill")) {                       /* leave no free block, then ask for one inside a create */

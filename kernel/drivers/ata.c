@@ -196,13 +196,6 @@ int ata_init(void) {
         }
     }
 
-    /* Bus-master DMA writes (needs the multiple-sector/PIO paths to be settled first: it uses
-     * them to put its scratch sectors back). */
-    if (ata_enable_dma() == 1)
-        vga_puts_color("       DMA writes: enabled (self-test passed)\n", VGA_LIGHT_GREEN, VGA_BLACK);
-    else
-        vga_puts_color("       DMA writes: not used\n", VGA_LIGHT_GREEN, VGA_BLACK);
-
     return 1;
 }
 
@@ -421,6 +414,8 @@ static void ata_log_str(char* b, int* k, const char* a);
 /* How long a DMA command may take before we give up (TSC cycles; ~13 s at 2.3 GHz).
  * A variable so the host tests can shorten it. */
 uint64_t ata_dma_timeout_cycles = 5000000000ULL;   /* ~2 s; a healthy command finishes in well under a millisecond */
+static uint64_t ata_scratch = 0;   /* 256 sectors the self-test may destroy (0: it looks for blank ones) */
+void ata_set_dma_scratch(uint64_t lba) { ata_scratch = lba; }
 static pci_device_t ata_pci;                       /* the IDE controller, remembered by ata_enable_dma() */
 static int ata_pci_ok = 0;
 static uint32_t ata_dma_pcicmd = 0, ata_dma_bme_fixed = 0;   /* PCI command word at the last command; times bus mastering had to be re-enabled */
@@ -743,7 +738,9 @@ int ata_enable_dma(void) {
     if (ata_sectors < 8192) return -1;
 
     /* scratch: 256 sectors (a multiple of 256, near the end of the disk) that read as all zeros */
-    uint64_t lba = 0; int fz = 0;
+    /* Better: the area the caller named (the file system's idle journal). Looking for blank sectors fails for good once
+     * the disk has been filled to its end, since deleting a file does not blank it. */
+    uint64_t lba = ata_scratch; int fz = ata_scratch != 0;
     for (int t = 0; t < 4 && !fz; t++) {
         uint64_t cand = ((ata_sectors - 512) & ~255ull) - (uint64_t)t * 1024;
         if (ata_read_sectors(cand, 255, back) != 0) return -1;

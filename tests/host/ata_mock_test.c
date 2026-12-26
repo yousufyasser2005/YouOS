@@ -514,6 +514,13 @@ int main(void) {
         ata_dma_ok = 0; ata_bm = 0;
         for (int t_ = 1; t_ < 4; t_++) pwrite(dfd, j256, sizeof j256, (off_t)((sc0 - (uint64_t)t_ * 1024) * 512));
         expect(ata_enable_dma() == -1 && !ata_dma_active(), "no all-zero scratch region anywhere: DMA not enabled");
+        /* a filled disk: every usual region holds old data, but a scratch area is named */
+        pwrite(dfd, j256, sizeof j256, (off_t)(sc0 * 512));
+        ata_set_dma_scratch(4096);
+        expect(ata_enable_dma() == 1 && ata_dma_reads_active(), "disk full of old data, scratch area named: DMA enabled");
+        { int kept = 1; for (int t_ = 0; t_ < 4; t_++) { pread(dfd, d256, sizeof d256, (off_t)((sc0 - (uint64_t)t_ * 1024) * 512)); if (memcmp(d256, j256, sizeof d256)) kept = 0; }
+          expect(kept, "...and none of the sectors holding data was touched"); }
+        ata_set_dma_scratch(0); ata_dma_ok = 0; ata_dma_read_ok = 0; ata_bm = 0;
         ZERO_ALL();
 
         printf("--- DMA runtime fallback\n");

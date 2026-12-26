@@ -60,6 +60,7 @@ static void batch_patch(uint32_t first, uint32_t count, uint8_t* dst) {
     }
 }
 static int tx_write_out(void);
+static int replay_quiet = 0;            /* the boot self test replays on purpose: nothing to announce */
 static int tx_broken = 0;               /* a committed change could not be put in place: no more writes until a reboot */
 static void txn_begin(void);
 static void txn_abort(void);
@@ -415,7 +416,7 @@ static void ycfs_journal_replay(void) {
     for (uint32_t i = 0; apply && i < d.count; i++) if (read_block(sb.journal_start_block + 1 + i, batch_dat[i]) != 0) apply = 0;
     if (apply && tx_sum(d.count) == d.sum) {
         if (tx_write_home(d.count) != 0) { tx_stop(); return; }        /* keep the journal for the next mount */
-        vga_puts_color("  [OK] YCFS journal: completed an interrupted operation\n", VGA_LIGHT_GREEN, VGA_BLACK);
+        if (!replay_quiet) vga_puts_color("  [OK] YCFS journal: completed an interrupted operation\n", VGA_LIGHT_GREEN, VGA_BLACK);
     }
     tx_clear_journal();
 }
@@ -436,7 +437,9 @@ static int ycfs_journal_self_test_impl(void) {
         uint64_t seq = ((uint64_t)sb.mount_count << 32) | ++tx_counter, sum = tx_sum(1);
         if (tx_journal(1, seq, sum) != 0) ok = 0;
         if (commit && tx_commit_record(1, seq, sum) != 0) ok = 0;
+        replay_quiet = 1;
         ycfs_journal_replay();
+        replay_quiet = 0;
         read_block(scratch, check);
         for (int i = 0; i < YCFS_BLOCK_SIZE; i++) if (check[i] != (commit ? 0xBB : 0)) ok = 0;
     }
@@ -1559,6 +1562,14 @@ static int ycfs_unlink_impl(const char* path) {
  * Returns how many paths, counted from the start of the list, were removed; the next one (if any) was refused, exactly
  * as ycfs_unlink would refuse it, and nothing after it was touched. */
 #define UNLINK_MANY_MAX 32
+/* Could the next delete overflow the transaction? It may dirty every block of the block bitmap (32 of them on a 4 GB
+ * volume) and about four others, so count the others that are already held and keep room for the whole bitmap. */
+static int tx_nearly_full(void) {
+    uint32_t maps = sb.block_bitmap_blocks ? sb.block_bitmap_blocks : 1;
+    uint32_t others = 0;
+    for (int i = 0; i < batch_n; i++) if (batch_blk[i] < sb.block_bitmap_block || batch_blk[i] >= sb.block_bitmap_block + maps) others++;
+    return others + maps + 4 > TX_MAX;
+}
 static int ycfs_unlink_many_impl(const char* const* paths, int n) {
     if (n <= 0) return 0;
     if (!initialized) return -1;
@@ -1568,7 +1579,7 @@ static int ycfs_unlink_many_impl(const char* const* paths, int n) {
     txn_begin();
     while (k < n) {
         uint32_t parent, ino; char name[56]; int have;
-        if (batch_n > TX_MAX - 24 && k > done) {           /* leave room for the next one */
+        if (tx_nearly_full() && k > done) {                /* leave room for the next one */
             if (txn_commit() != 0) return done;
             done = k; txn_begin();
         }
@@ -1851,6 +1862,16 @@ int ycfs_lookup(uint32_t dir_inode, const char* name,
     int r = ycfs_lookup_impl(dir_inode, name, out_inode, out_type, out_size);
     storage_unlock();
     return r;
+}
+uint64_t ycfs_dma_scratch_lba(void) {
+    if (!initialized || tx_broken || sb.journal_num_blocks < 2) return 0;       /* a stuck journal must be kept */
+    storage_lock();
+    uint64_t first = YCFS_START_LBA + (uint64_t)(sb.journal_start_block + 1) * SECTORS_PER_BLOCK;   /* block 0 stays */
+    uint64_t end = YCFS_START_LBA + (uint64_t)(sb.journal_start_block + sb.journal_num_blocks) * SECTORS_PER_BLOCK;
+    uint64_t lba = (first + 255) & ~255ull;
+    if (lba + 256 > end || read_block(sb.journal_start_block, tx_blk.b) != 0 || tx_blk.h.magic != 0) lba = 0;
+    storage_unlock();
+    return lba;
 }
 int ycfs_journal_self_test(void) {
     storage_lock();

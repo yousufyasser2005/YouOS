@@ -19,5 +19,11 @@ An operation that fails (disk full, write error) leaves nothing behind.
 * Writing, appending, truncating (stage 2). Creating a file and writing its contents are two steps: a cut between them
   leaves an empty file.
 * Saving over a file rewrites it in place: a cut can leave a mix of old and new (stage 3).
-* A delete too large for one transaction (only possible on volumes far larger than 1 GB) is committed in parts.
+* A delete too large for one transaction is committed in parts. The volume has one bitmap block per 128 MB (32 on a
+  4 GB disk), so a single file cannot need that before about 7 GB; a list of files is split between files.
 * `tools/ycfs.py` writes to an image are not journaled (QEMU closed).
+
+## The DMA self test's scratch area (v59)
+The ATA driver proves DMA on 256 sectors it may overwrite. It used to look for blank sectors near the end of the disk;
+a disk filled once (deleting does not blank) had none, so DMA stayed off and every disk write was slow. It is now started
+after the mount and lent part of the idle journal (`ycfs_dma_scratch_lba`).

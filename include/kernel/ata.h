@@ -66,6 +66,7 @@ int     ata_enable_multiple(uint8_t max_sectors_per_block);
  * and memory canaries around the DMA buffers) and returns 1 on success, -1 if DMA
  * is unavailable or failed the test (PIO writes keep working). */
 int     ata_enable_dma(void);
+void    ata_set_dma_scratch(uint64_t lba);   /* before it: 256 sectors the self-test may overwrite */
 int     ata_dma_active(void);
 int     ata_dma_reads_active(void);
 /* Interrupt-driven waits. ata_irq_init() must run after multitasking and the PIC are up; it turns the

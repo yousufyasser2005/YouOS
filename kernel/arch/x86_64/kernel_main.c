@@ -16,6 +16,7 @@
 #include <kernel/vfs.h>
 #include <kernel/fat16.h>
 #include <kernel/ata.h>
+#include <kernel/ycfs.h>
 #include <kernel/sync.h>
 #include <kernel/fb.h>
 #include <kernel/pci.h>
@@ -577,6 +578,13 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
             vga_puts_color("  [!!] YCFS mount failed (did you run mkycfs.py?)\n", VGA_LIGHT_RED, VGA_BLACK);
         }
     }
+    /* Bus-master DMA, now that the file system can name a place its self-test may overwrite. */
+    ata_set_dma_scratch(ycfs_dma_scratch_lba());
+    if (ata_enable_dma() == 1)
+        vga_puts_color("  [OK] ATA: DMA enabled (self-test passed)\n", VGA_LIGHT_GREEN, VGA_BLACK);
+    else
+        vga_puts_color("  [!!] ATA: DMA not used, the disk will be slow\n", VGA_YELLOW, VGA_BLACK);
+
     vga_puts_color("  [OK] ", VGA_LIGHT_GREEN, VGA_BLACK);
     vga_puts("Heap initialized\n");
 

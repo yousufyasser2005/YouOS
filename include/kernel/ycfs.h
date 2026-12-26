@@ -97,6 +97,8 @@ int ycfs_recovery_summary(char* out, int cap);   /* a line for the system log; 0
  * to the journal, committed by one record with a checksum, and only then put in place. At mount a committed
  * transaction is applied; anything else is dropped, and the blocks in place were never touched. */
 int ycfs_journal_self_test(void);
+/* 256 sectors (first LBA, a multiple of 256) inside the journal that hold nothing right now, or 0. */
+uint64_t ycfs_dma_scratch_lba(void);
 
 /* Owner/group/permission bits, added for Phase 3.5 item 4 (multi-user
  * + POSIX-style permissions). uid 0 = root; every user gets a private

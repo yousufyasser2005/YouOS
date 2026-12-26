@@ -26,7 +26,10 @@ def run(img, op, **env):
     e.pop("STAYS", None)
     e.update({k: str(v) for k, v in env.items()})
     p = subprocess.run([H, img, op], env=e, capture_output=True, text=True, timeout=60)
-    return p.returncode, p.stdout
+    out = p.stdout
+    if op == "snap":
+        out = "".join(l for l in out.splitlines(True) if not l.startswith("  "))
+    return p.returncode, out
 
 
 def copy(a, b):
@@ -139,6 +142,8 @@ new_state = run(img, "snap")[1].replace("NOTE Disk checked, nothing needed repai
 copy(base, img)
 run(img, "rename")
 expect(new_state == run(img, "snap")[1], "cut right after the commit record: replay finishes the operation")
+copy(committed, img)
+expect("completed an interrupted operation" in subprocess.run([H, img, "snap"], capture_output=True, text=True).stdout, "and the boot says so")
 for what, off in (("a journaled block", ycfs.BLOCK + 100), ("the commit record's sequence", (1 + count) * ycfs.BLOCK + 8),
                   ("the commit record's checksum", (1 + count) * ycfs.BLOCK + 16)):
     copy(committed, img)
@@ -159,7 +164,22 @@ r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "ycfs.py"), "mkf
 rc, out = run(small, "fill")
 expect(r.returncode == 0 and rc == 0 and clean(small), "a create that fails for lack of space takes nothing %s" % (out.strip() if rc else ""))
 
+# the place lent to the DMA self test: inside the journal, not its first block, and never while the journal is in use
+rc, out = run(base, "scratch")
+im = ycfs.Image(base)
+j0 = (ycfs.START + im.sb["journal_start_block"] * ycfs.BLOCK) // 512
+jn = im.sb["journal_num_blocks"] * 8
+im.close()
+lba = int(out.split("scratch ")[1].split()[0])
+expect(lba % 256 == 0 and j0 + 8 <= lba and lba + 256 <= j0 + jn, "the DMA test area is 256 aligned sectors inside the journal")
+copy(base, ref)
+with open(ref, "r+b") as f:
+    f.seek(lba * 512)
+    f.write(bytes([0x5A]) * (256 * 512))
+rc, out = run(ref, "snap")
+expect(out == before and clean(ref), "overwriting that area changes nothing")
+
 copy(base, ref)
 rc, out = run(ref, "selftest")
-expect(rc == 0 and "selftest 0" in out and run(ref, "snap")[1] == before and clean(ref), "the boot-time journal self test passes and changes nothing")
+expect(rc == 0 and "selftest 0" in out and "interrupted" not in out and run(ref, "snap")[1] == before and clean(ref), "the boot-time journal self test passes and changes nothing")
 sys.exit(1 if fails else 0)
