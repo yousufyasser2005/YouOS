@@ -1,0 +1,50 @@
+# drivers, locks and small shared modules
+cd "$ROOT"
+echo "== ATA driver: LBA28 below 2^28 sectors, LBA48 above (mock controller)"
+"$W/ata_test" > "$W/ata.out" 2>&1; rc=$?; grep -c '^ok' "$W/ata.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "ATA driver" || { cat "$W/ata.out"; bad "ATA driver"; }
+
+echo "== kernel mutex: mutual exclusion, recursion, owner death, deferred kill (real sync.c, simulated scheduler)"
+gcc -g -O0 -fsanitize=undefined -DSYNC_HOST_TEST -I include -o "$W/sync_test" tests/host/sync_test.c kernel/proc/sync.c || { echo "sync test build failed"; exit 1; }
+"$W/sync_test" > "$W/sync.out" 2>&1; rc=$?; grep -c '^  ok' "$W/sync.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "kernel mutex" || { cat "$W/sync.out"; bad "kernel mutex"; }
+
+echo "== clipboard, key events, editor memory and the text engine (kernel/clipboard.c, keyev.h, txarena.h, textedit.h)"
+gcc -g -O0 -fsanitize=address,undefined -I include -o "$W/clip_test" tests/host/clip_test.c kernel/clipboard.c || { echo "clip test build failed"; exit 1; }
+"$W/clip_test" > "$W/clip.out" 2>&1; rc=$?; grep -c '^  ok' "$W/clip.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "system clipboard + key events" || { cat "$W/clip.out"; bad "system clipboard + key events"; }
+gcc -g -O0 -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/termsel_test" tests/host/termsel_test.c || { echo "termsel test build failed"; exit 1; }
+"$W/termsel_test" > "$W/ts.out" 2>&1; rc=$?; grep -c '^  ok' "$W/ts.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "terminal clipboard core (selection, copy text, paste sanitising + pacing, Ctrl keys)" || { grep -E "FAIL|ERROR|runtime" "$W/ts.out" | head; bad "terminal clipboard core"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -o "$W/ctxmenu_test" tests/host/ctxmenu_test.c || { echo "ctxmenu test build failed"; exit 1; }
+"$W/ctxmenu_test" > "$W/cm.out" 2>&1; rc=$?; grep -c '^  ok' "$W/cm.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "right-click menu logic (entries, enabling, placement, hit testing)" || { grep -E "FAIL|ERROR|runtime" "$W/cm.out" | head; bad "right-click menu logic"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -o "$W/notiflist_test" tests/host/notiflist_test.c || { echo "notiflist test build failed"; exit 1; }
+"$W/notiflist_test" > "$W/nl.out" 2>&1; rc=$?; grep -c '^  ok' "$W/nl.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "notification list logic (which card is under the pointer, Copy / Copy All text)" || { grep -E "FAIL|ERROR|runtime" "$W/nl.out" | head; bad "notification list logic"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -o "$W/cliphist_test" tests/host/cliphist_test.c || { echo "cliphist test build failed"; exit 1; }
+"$W/cliphist_test" > "$W/chh.out" 2>&1; rc=$?; grep -c '^  ok' "$W/chh.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "clipboard history (store, dedupe, previews, panel keys and geometry, random-operation model)" || { grep -E "FAIL|ERROR|runtime" "$W/chh.out" | head; bad "clipboard history"; }
+gcc -g -O0 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/ttyfg_test" tests/host/ttyfg_test.c || { echo "ttyfg test build failed"; exit 1; }
+"$W/ttyfg_test" > "$W/tf.out" 2>&1; rc=$?; grep -c '^  ok' "$W/tf.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "terminal foreground job selection (which process Ctrl+C stops, per terminal)" || { grep -E "FAIL|ERROR|runtime" "$W/tf.out" | head; bad "terminal foreground job selection"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/cfgstore_test" tests/host/cfgstore_test.c || { echo "cfgstore test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/cfgstore_test" > "$W/cfgstore.out" 2>&1; rc=$?; grep -c '^  ok' "$W/cfgstore.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "versioned settings store (key=value text, unknown keys kept, tolerant reader, migration from the old yos.cfg blob)" || { grep -E "FAIL|ERROR|runtime" "$W/cfgstore.out" | head; bad "versioned settings store"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/textwrap_test" tests/host/textwrap_test.c || { echo "textwrap test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/textwrap_test" > "$W/textwrap.out" 2>&1; rc=$?; grep -c '^  ok' "$W/textwrap.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "notification word wrap (examples, exact fits, truncation, 4000 random texts)" || { grep -E "FAIL|ERROR|runtime" "$W/textwrap.out" | head; bad "notification word wrap"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/fsstat_test" tests/host/fsstat_test.c || { echo "fsstat test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/fsstat_test" > "$W/fsstat.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fsstat.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "disk usage numbers (FsStat layout, validity, percent, bar width, warning levels, text)" || { grep -E "FAIL|ERROR|runtime" "$W/fsstat.out" | head; bad "disk usage numbers"; }
+gcc -g -O1 -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=undefined -I . -o "$W/tzone_test" tests/host/tzone_test.c || { echo "tzone test build failed"; exit 1; }
+ASAN_OPTIONS=detect_leaks=0 "$W/tzone_test" > "$W/tzone.out" 2>&1; rc=$?; grep -c '^  ok' "$W/tzone.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "time zones (offset list, stepping, labels, clamping, UTC -> local with date roll-over, 40000-case property test)" || { grep -E "FAIL|ERROR|runtime" "$W/tzone.out" | head; bad "time zones"; }
+ASAN_OPTIONS=detect_leaks=0 "$W/tzone_test" dump | grep '^DUMP' | python3 -c "
+import sys,datetime
+n=0;bad=0
+for l in sys.stdin:
+    _,t,off,d,tm=l.split(); n+=1
+    exp=(datetime.datetime(1970,1,1)+datetime.timedelta(seconds=int(t)+int(off)*60)).strftime('%Y-%m-%d %H:%M:%S')
+    if exp!=d+' '+tm: bad+=1
+sys.exit(0 if n==3000 and bad==0 else 1)" && ok "time zone conversion equals Python's datetime for 3000 random times and offsets" || bad "time zone conversion differs from Python's datetime"

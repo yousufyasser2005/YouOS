@@ -4,7 +4,7 @@
 # Needs: gcc, python3 with Pillow (pip install pillow). Output: /tmp/youos_render/*.png
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); W=/tmp/youos_render; rm -rf $W; mkdir -p $W/user/lib $W/user/src
-cp "$ROOT"/user/src/*.h "$ROOT"/user/src/desktop.c $W/user/src/
+cp "$ROOT"/user/src/*.h "$ROOT"/user/src/desktop.c $W/user/src/; cp -r "$ROOT"/user/src/apps $W/user/src/
 python3 - "$ROOT" "$W" << 'PY'
 import sys
 root, w = sys.argv[1:3]

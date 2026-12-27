@@ -8,6 +8,12 @@
 #define SYS_GETPID     3
 #define SYS_YIELD      4
 #define SYS_SLEEP      5
+#define SYS_OPEN        6
+#define SYS_CLOSE       7
+#define SYS_FREAD       8
+#define SYS_SHUTDOWN    9
+#define SYS_REBOOT     10
+#define SYS_EXEC       11
 #define SYS_FBINFO     12
 #define SYS_FBWRITE    13
 #define SYS_KEYPOLL    14

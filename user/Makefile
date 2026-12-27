@@ -9,6 +9,13 @@ CFLAGS  = -ffreestanding -fno-stack-protector -mno-red-zone \
 LDFLAGS = -T user.ld -nostdlib
 
 CRT0    = lib/crt0.o
+
+# The lanes' own folders: a new .c or .h there is picked up without editing this file.
+LANE_DIRS = src/apps src/media src/browser
+APP_C     = $(wildcard $(LANE_DIRS:%=%/*.c))
+APP_O     = $(APP_C:.c=.o)
+# The desktop is rebuilt when any header it can include has changed.
+DESK_H    = $(wildcard src/*.h $(LANE_DIRS:%=%/*.h) lib/*.h ../include/kernel/*.h)
 PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker
 
 all: $(PROGS:%=bin/%)
@@ -74,7 +81,7 @@ src/copyd.o: src/copyd.c src/fs_tree.h src/xfer_proto.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 clean:
-	rm -f lib/*.o src/*.o bin/*
+	rm -f lib/*.o src/*.o $(LANE_DIRS:%=%/*.o) bin/*
 
 bin/cat: src/cat.o $(CRT0) | bin/
 	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
@@ -94,10 +101,13 @@ bin/fbtest: src/fbtest.o $(CRT0) | bin/
 src/fbtest.o: src/fbtest.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-bin/desktop: src/desktop.o $(CRT0) | bin/
-	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
+bin/desktop: src/desktop.o $(APP_O) $(CRT0) | bin/
+	$(LD) $(LDFLAGS) $(CRT0) src/desktop.o $(APP_O) -o $@
 
-src/desktop.o: src/desktop.c
+src/desktop.o: src/desktop.c $(DESK_H)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(APP_O): %.o: %.c $(DESK_H)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # --- MicroPython REPL ----------------------------------------------------
