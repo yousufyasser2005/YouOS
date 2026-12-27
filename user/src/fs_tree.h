@@ -190,11 +190,12 @@ enum { FTJ_IDLE = 0, FTJ_SCAN, FTJ_COPY, FTJ_DONE, FTJ_ERROR, FTJ_CANCELLED };
 
 typedef struct { char sp[FT_PATH_MAX]; char dp[FT_PATH_MAX]; int n, next; char first[32]; } FtFrame;
 
-enum { FTK_COPY = 0, FTK_DELETE = 1 };
+enum { FTK_COPY = 0, FTK_DELETE = 1, FTK_UNZIP = 2 };
+#include "apps/unzip_job.h"
 
 typedef struct {
     int  state;
-    int  kind;                       /* FTK_COPY or FTK_DELETE */
+    int  kind;                       /* FTK_COPY, FTK_DELETE or FTK_UNZIP */
     int  root_is_dir;
     char root_src[FT_PATH_MAX], root_dst[FT_PATH_MAX];
     FtFrame fr[FTJ_DEPTH];
@@ -230,6 +231,7 @@ static void ftj_copy_str(char* d, const char* s, int max) {
 
 /* Stop with an error: close what is open and remove the partial copy. */
 static int ftj_fail(const char* msg) {
+    if (ft_job.kind == FTK_UNZIP) uz_close();
     if (ft_job.fd >= 0) { sys_close(ft_job.fd); ft_job.fd = -1; }
     if (ft_job.dst_created) {
         ft_remove_tree(ft_job.root_dst, ft_job.root_is_dir, 0);
@@ -292,6 +294,7 @@ static int ft_job_start(const char* src, const char* dst, int is_dir) {
 /* Abort a running job and remove whatever was written. */
 static void ft_job_cancel(void) {
     if (!ftj_active()) return;
+    if (ft_job.kind == FTK_UNZIP) uz_close();
     if (ft_job.fd >= 0) { sys_close(ft_job.fd); ft_job.fd = -1; }
     if (ft_job.dst_created) {
         ft_remove_tree(ft_job.root_dst, ft_job.root_is_dir, 0);
@@ -454,6 +457,41 @@ static int ft_job_start_delete(const char* path, int is_dir) {
     return 0;
 }
 
+/* Begin extracting the ZIP `src` into the folder `dst`, which must not exist
+ * yet. Same contract as ft_job_start(). */
+static int ft_job_start_unzip(const char* src, const char* dst) {
+    if (ftj_active()) { ft_err = "a transfer is already running"; return -1; }
+    FtJob* j = &ft_job;
+    j->state = FTJ_SCAN; j->kind = FTK_UNZIP; j->root_is_dir = 1; j->err = ""; j->fd = -1; j->off = 0;
+    j->target_ms = FT_TARGET_MS; j->total_items = j->done_items = 0; j->total_known = 1;
+    j->total_bytes = j->done_bytes = 0; j->total_files = j->done_files = 0;
+    j->max_step_bytes = 0; j->dst_created = 0; j->depth = -1; j->cur_name[0] = 0;
+    j->t_start = FT_NOW();
+    j->chunk_len = FT_CHUNK_START; j->rate_bpms = 0; j->last_chunk_ms = 0;
+    ftj_copy_str(j->root_src, src, FT_PATH_MAX);
+    ftj_copy_str(j->root_dst, dst, FT_PATH_MAX);
+    const char* why = 0;
+    if (uz_start(src, dst) != 0) why = uz.err;
+    else if (ft_exists(dst)) why = "that folder already exists";
+    else if (sys_mkdir(dst) != 0) why = "cannot create folder";
+    if (why) { uz_close(); j->state = FTJ_ERROR; j->err = why; ft_err = why; return -1; }
+    j->dst_created = 1;
+    j->total_bytes = uz.total_bytes; j->total_files = uz.total_files;
+    j->state = FTJ_COPY;
+    return 0;
+}
+
+static void ftj_unzip_step(void) {
+    FtJob* j = &ft_job;
+    int r = uz_step(ft_chunk, FT_CHUNK / 2);
+    j->done_bytes = uz.done_bytes; j->done_files = uz.done_files;
+    if (r < 0) { ftj_fail(uz.err); return; }
+    if (r == 0) { j->state = FTJ_DONE; j->dst_created = 0; return; }
+    const char* b = uz.e.name;
+    for (const char* q = b; *q; q++) if (*q == '/' && q[1]) b = q + 1;
+    ftj_set_name(b);
+}
+
 /* Do up to `budget` milliseconds of work (and at most `max_iters` loop
  * iterations -- a safety cap that holds even if the clock is wrong), then
  * return the job state.
@@ -464,7 +502,9 @@ static int ft_job_step_n(unsigned long long budget, unsigned max_iters) {
     unsigned long long t0 = FT_NOW(), moved = 0;
     unsigned iters = 0;
     while (ftj_active()) {
-        if (j->kind == FTK_DELETE) {
+        if (j->kind == FTK_UNZIP) {
+            ftj_unzip_step();
+        } else if (j->kind == FTK_DELETE) {
             if (j->state == FTJ_SCAN) ftj_del_scan_step(); else ftj_del_step();
         } else if (j->state == FTJ_COPY && j->fd >= 0) {
             unsigned long long c0 = FT_NOW();

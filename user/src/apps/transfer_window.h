@@ -4,7 +4,7 @@ static void draw_transfer_content(int i){
     int st=ft_job.state;
     char ln[96];int k=0,j=0;
     int isdel=ft_job.kind==FTK_DELETE;
-    const char*verb=st==FTJ_SCAN?"Preparing: ":st==FTJ_COPY?(isdel?"Deleting: ":"Copying: "):st==FTJ_DONE?"Finished: ":st==FTJ_ERROR?(isdel?"Delete failed: ":"Copy failed: "):"Cancelled: ";
+    const char*verb=st==FTJ_SCAN?"Preparing: ":st==FTJ_COPY?xfer_word("Copying: ","Deleting: ","Extracting: "):st==FTJ_DONE?"Finished: ":st==FTJ_ERROR?xfer_word("Copy failed: ","Delete failed: ","Extract failed: "):"Cancelled: ";
     while(verb[j]&&k<40)ln[k++]=verb[j++];
     k+=u8_copy(ln+k,48-k,xfer_name,47);
     ln[k]=0;
@@ -56,7 +56,7 @@ static void draw_transfer_content(int i){
      for(int q=0;q<n1;q++)fl[k++]=fa[q];fl[k++]=' ';fl[k++]='o';fl[k++]='f';fl[k++]=' ';for(int q=0;q<n2;q++)fl[k++]=fb[q];fl[k]=0;
      text(x,by+46,fl,DIM,0x0D1117);}
     if(st==FTJ_ERROR)text(x,by+66,ft_job.err,RED,0x0D1117);
-    else if(!isdel&&st==FTJ_COPY&&ft_job.last_chunk_ms>0){      /* small diagnostic: how the disk is doing */
+    else if(ft_job.kind==FTK_COPY&&st==FTJ_COPY&&ft_job.last_chunk_ms>0){      /* small diagnostic: how the disk is doing */
         char dg[48];int q=0;const char*t1="step ";for(j=0;t1[j];j++)dg[q++]=t1[j];
         char cb[16];fmt_bytes(cb,(u64)ft_job.chunk_len);for(j=0;cb[j];j++)dg[q++]=cb[j];
         dg[q++]=' ';dg[q++]='/';dg[q++]=' ';{int nl=fmt_u64(num,ft_job.last_chunk_ms);for(int z=0;z<nl;z++)dg[q++]=num[z];}

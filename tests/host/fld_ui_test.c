@@ -24,6 +24,8 @@ static const unsigned char TINY_PNG[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72
 static unsigned char fake_wav[44 + 4000]; static unsigned char junk_png[100];
 typedef struct { const char* path; const unsigned char* data; int len; int pos; } FakeFile;
 static FakeFile FFILES[4]; static char last_dbglog[300]; static int n_fake_reads;
+static const unsigned char TINY_ZIP[] = {80,75,3,4,20,0,0,0,0,0,0,0,129,93,122,122,111,237,3,0,0,0,3,0,0,0,5,0,0,0,97,46,116,120,116,104,105,10,80,75,1,2,20,3,20,0,0,0,0,0,0,0,129,93,122,122,111,237,3,0,0,0,3,0,0,0,5,0,0,0,0,0,0,0,0,0,0,0,128,1,0,0,0,0,97,46,116,120,116,80,75,5,6,0,0,0,0,1,0,1,0,51,0,0,0,38,0,0,0,0,0};   /* one stored file, a.txt = "hi\n" */
+static char last_chunk_path[240]; static int last_chunk_len;
 static void build_fake_files(void) {
     memcpy(fake_wav, "RIFF", 4); *(uint32_t*)(fake_wav + 4) = 36 + 4000; memcpy(fake_wav + 8, "WAVEfmt ", 8); *(uint32_t*)(fake_wav + 16) = 16;
     *(uint16_t*)(fake_wav + 20) = 1; *(uint16_t*)(fake_wav + 22) = 2; *(uint32_t*)(fake_wav + 24) = 44100; *(uint32_t*)(fake_wav + 28) = 44100 * 4;
@@ -91,11 +93,14 @@ uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
     if (n == 6 || n == 7) {                          /* SYS_OPEN / SYS_CLOSE: a path exists when the fake disk has it */
         if (n == 7) return 0;
         const char* p = (const char*)a; if (!strcmp(p, "/ycfs/yos.units")) return fake_units_file ? 9 : (uint64_t)-1;
-        for (int q = 0; q < 3; q++) if (FFILES[q].path && !strcmp(p, FFILES[q].path)) { FFILES[q].pos = 0; return (uint64_t)(40 + q); }
+        for (int q = 0; q < 4; q++) if (FFILES[q].path && !strcmp(p, FFILES[q].path)) { FFILES[q].pos = 0; return (uint64_t)(40 + q); }
         if (!strcmp(p, "/ycfs") || !strcmp(p, "/ycfs/")) return 3;
         for (int i = 0; i < NROW; i++) { char full[260]; snprintf(full, sizeof full, "%s/%s", ROW[i].dir, ROW[i].e.name); if (!strcmp(full, p)) return 3; }
         return (uint64_t)-1;
     }
+    if (n == 53 && a >= 40 && a < 44) return (uint64_t)FFILES[a - 40].len;                 /* SYS_FSIZE of a fake file */
+    if (n == 52 && a >= 40 && a < 44) { FFILES[a - 40].pos = (int)b; return b; }           /* SYS_FSEEK (from the start) */
+    if (n == 54) { snprintf(last_chunk_path, sizeof last_chunk_path, "%s", (const char*)a); last_chunk_len = (int)c; return c; }   /* SYS_SAVECHUNK */
     if (n == 15) return fake_ticks;                  /* SYS_TICKS */
     if (n == 26) return (uint64_t)-1;                /* SYS_READDIR2: not needed, the extended listing works */
     if (n == 25) { snprintf(last_rename_from, sizeof last_rename_from, "%s", (const char*)a); snprintf(last_rename_to, sizeof last_rename_to, "%s", (const char*)b); n_rename++; return 0; }
@@ -388,6 +393,28 @@ int main(void) {
       dclick(dx + 8 + 4 + 8, dy + 46 + 10); mouse_x = dx + 8 + 4 + 2 * 8;
       fm_dialog = 2; fld_drag_frame(); expect(g_fld_drag.wi == -1, "an owner-box drag ends if the dialog is no longer Properties");
       mouse_btn = 0; fm_dialog = 0; }
+
+    printf("== Extract here\n");
+    {
+        fm_dialog = 0; add("/ycfs", "Set.ZIP", 0, sizeof TINY_ZIP, D(13, 8), D(13, 8)); add("/ycfs", "new.zip", 0, 9, D(13, 9), D(13, 9));
+        fake_seq++; fm_load();
+        FmMenuItem mi[FMV_MENU_MAX]; int mn, has;
+        #define HAS_EXTRACT() (mn = fm_menu_build(mi, 0, fm_selected), has = 0, ({ for (int q = 0; q < mn; q++) if (mi[q].id == FMX_EXTRACT) has = mi[q].enabled ? q : 0; }), has)
+        expect(sel_name("Set.ZIP") && HAS_EXTRACT() == 1, "a .zip (any case) has Extract here right under Open");
+        expect(sel_name("hello.py") && !HAS_EXTRACT(), "other files do not");
+        FFILES[3].path = "/ycfs/Set.ZIP"; FFILES[3].data = TINY_ZIP; FFILES[3].len = sizeof TINY_ZIP;
+        ft_tsc_per_ms = 1000000;                      /* skip calibration: this fake clock only moves when told */
+        sel_name("Set.ZIP"); n_mkdir = 0; fm_do_action(FMX_EXTRACT);
+        expect(ftj_active() && ft_job.kind == FTK_UNZIP && n_mkdir == 1 && !strcmp(last_mkdir, "/ycfs/Set"), "it starts an extraction into a folder named after the archive");
+        expect(xfer_win >= 0 && wins[xfer_win].visible && !strcmp(wins[xfer_win].title, "Extracting"), "with the progress window");
+        for (int i = 0; i < 50 && ftj_active(); i++) { tick(100); xfer_pump(); }
+        expect(ft_job.state == FTJ_DONE && !strcmp(last_chunk_path, "/ycfs/Set/a.txt") && last_chunk_len == 3 && !wins[xfer_win].visible, "which writes the file and closes when done");
+        FFILES[3].path = "/ycfs/new.zip"; fm_current = W;                 /* a folder "new" exists */
+        sel_name("new.zip"); n_mkdir = 0; fm_do_action(FMX_EXTRACT);
+        expect(!strcmp(last_mkdir, "/ycfs/new 2"), "a taken folder name gets a number");
+        for (int i = 0; i < 50 && ftj_active(); i++) { tick(100); xfer_pump(); }
+        FFILES[3].path = 0;
+    }
 
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;

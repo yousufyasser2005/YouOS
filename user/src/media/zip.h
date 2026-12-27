@@ -83,14 +83,15 @@ static u32 zip_le32(const u8* p) {
     return (u32)p[0] | ((u32)p[1] << 8) | ((u32)p[2] << 16) | ((u32)p[3] << 24);
 }
 
-static u32 zip_crc32(const u8* p, u32 n) {
+/* crc is 0 for the first piece */
+static u32 zip_crc32_more(u32 before, const u8* p, u32 n) {
     u32 table[16];
     for (u32 i = 0; i < 16; i++) {
         u32 c = i;
         for (int k = 0; k < 4; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1)));
         table[i] = c;
     }
-    u32 crc = 0xFFFFFFFFu;
+    u32 crc = before ^ 0xFFFFFFFFu;
     for (u32 i = 0; i < n; i++) {
         crc ^= p[i];
         crc = (crc >> 4) ^ table[crc & 15];
@@ -98,6 +99,7 @@ static u32 zip_crc32(const u8* p, u32 n) {
     }
     return crc ^ 0xFFFFFFFFu;
 }
+static u32 zip_crc32(const u8* p, u32 n) { return zip_crc32_more(0, p, n); }
 
 static int zip_read_at(zip_t* z, u32 off, u8* buf, u32 n) {
     if (off > z->size || n > z->size - off) return ZIP_ERR_CORRUPT;
@@ -226,17 +228,10 @@ static int zip_name_check(const zip_entry_t* e, u32 max_part) {
     return too_long ? ZIP_NAME_TOO_LONG : ZIP_NAME_OK;
 }
 
-/* Unpack one entry into out (at least e->usize bytes). comp is work space of at
- * least e->csize bytes for deflated entries; stored entries do not use it.
- * On any error the contents of out must not be used. */
-static int zip_extract(zip_t* z, const zip_entry_t* e, u8* comp, u32 comp_cap,
-                       u8* out, u32 out_cap) {
+/* Where an entry's compressed data starts, checked to lie before the directory. */
+static int zip_locate(zip_t* z, const zip_entry_t* e, u32* data) {
     u8 h[30];
-    if (e->flags & 1) return ZIP_ERR_ENCRYPTED;
-    if (e->method != 0 && e->method != 8) return ZIP_ERR_METHOD;
-    if (e->usize > out_cap || (e->method == 8 && e->csize > comp_cap)) return ZIP_ERR_TOO_LARGE;
     if (e->local_off > z->cd_start - z->base) return ZIP_ERR_CORRUPT;
-
     u32 lh = z->base + e->local_off;
     int rc = zip_read_at(z, lh, h, 30);
     if (rc != ZIP_OK) return rc;
@@ -244,7 +239,21 @@ static int zip_extract(zip_t* z, const zip_entry_t* e, u8* comp, u32 comp_cap,
     /* the local name and extra lengths may differ from the central ones */
     u32 skip = 30u + zip_le16(h + 26) + zip_le16(h + 28);
     if (skip > z->cd_start - lh || e->csize > z->cd_start - lh - skip) return ZIP_ERR_CORRUPT;
-    u32 data = lh + skip;
+    *data = lh + skip;
+    return ZIP_OK;
+}
+
+/* Unpack one entry into out (at least e->usize bytes). comp is work space of at
+ * least e->csize bytes for deflated entries; stored entries do not use it.
+ * On any error the contents of out must not be used. */
+static int zip_extract(zip_t* z, const zip_entry_t* e, u8* comp, u32 comp_cap,
+                       u8* out, u32 out_cap) {
+    u32 data;
+    if (e->flags & 1) return ZIP_ERR_ENCRYPTED;
+    if (e->method != 0 && e->method != 8) return ZIP_ERR_METHOD;
+    if (e->usize > out_cap || (e->method == 8 && e->csize > comp_cap)) return ZIP_ERR_TOO_LARGE;
+    int rc = zip_locate(z, e, &data);
+    if (rc != ZIP_OK) return rc;
 
     if (e->method == 0) {
         if (e->csize != e->usize) return ZIP_ERR_CORRUPT;

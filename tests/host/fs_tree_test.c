@@ -63,6 +63,9 @@ static uint64_t fake_ms = 0, fake_step = 1;
 static uint64_t sys_ticks(void) { return fake_ms / 10; }
 static int64_t  sys_fsize(int fd) { return (int64_t)fds[fd].size; }
 static int  sys_mkdir(const char* p)                    { return ycfs_mkdir(p); }
+/* used by "Extract here" (apps/unzip_job.h), tested in tests/host/media/unzip_test.c */
+static int64_t sys_fseek(int64_t fd, int64_t off, int wh) { (void)wh; fds[fd].off = (uint64_t)off; return off; }
+static long sys_fsstat(void* out) { (void)out; return -1; }
 /* Delete calls, counted: the job should send runs of files through sys_unlink_many and use sys_unlink for folders and leftovers.
  * Fault injection: FT_DENY=text makes both calls refuse any path containing it (a folder or file nobody may delete: the batched call stops in front of it,
  * like the kernel's does), FT_NO_BATCH=1 makes sys_unlink_many fail with -1 like a kernel that does not know the call. */

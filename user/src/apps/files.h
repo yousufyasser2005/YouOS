@@ -187,6 +187,7 @@ static int fm_is_text_name(const char*n){
     for(int i=0;t[i];i++)if(fm_name_has_ext(n,t[i]))return 1;
     return 0;
 }
+static int fm_is_zip_name(const char*n){return fm_name_has_ext(n,"zip");}
 static int fm_is_media_name(const char*n){
     return fm_name_has_ext(n,"wav")||fm_name_has_ext(n,"png")||fm_name_has_ext(n,"jpg")||fm_name_has_ext(n,"jpeg")||fm_name_has_ext(n,"ymjp");
 }
@@ -303,8 +304,33 @@ static void fm_queue_pump(void){
 static int fm_menu_build(FmMenuItem*mi,int result,int sel){
     int img=sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_image_name(fm_entries[sel].name);
     int n=fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img);
-    if(sel>=0&&fm_sel_count()>1)for(int q=0;q<n;q++){int id=mi[q].id;if(id==FMX_OPEN||id==FMX_OPENLOC||id==FMX_WALLPAPER||id==FMX_RENAME||id==FMX_PROPS)mi[q].enabled=0;}
+    if(sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_zip_name(fm_entries[sel].name)&&n<FMV_MENU_MAX){
+        for(int q=n;q>1;q--)mi[q]=mi[q-1];                          /* right under Open */
+        mi[1].id=FMX_EXTRACT;mi[1].enabled=1;n++;
+    }
+    if(sel>=0&&fm_sel_count()>1)for(int q=0;q<n;q++){int id=mi[q].id;if(id==FMX_OPEN||id==FMX_OPENLOC||id==FMX_WALLPAPER||id==FMX_EXTRACT||id==FMX_RENAME||id==FMX_PROPS)mi[q].enabled=0;}
     return n;
+}
+/* "Extract here": into a new folder beside the archive, named after it ("photos.zip" -> "photos", then "photos 2" ...). */
+static void fm_extract(int i){
+    if(i<0||i>=fm_count||fm_entries[i].is_dir||!fm_is_zip_name(fm_entries[i].name))return;
+    if(g_qn){fm_q_error("the previous transfer is still finishing");return;}
+    char src[220],dst[220],stem[32],name[32];
+    fm_entry_full(i,src,(int)sizeof src);
+    int sl=slen(fm_entries[i].name)-4;if(sl>27)sl=27;               /* room for " 99" within 31 bytes */
+    while(sl>0&&((unsigned char)fm_entries[i].name[sl]&0xC0)==0x80)sl--; /* not inside a UTF-8 character */
+    for(int k=0;k<sl;k++)stem[k]=fm_entries[i].name[k];
+    stem[sl]=0;
+    for(int n=1;;n++){
+        int p=fmz_put_str(name,0,stem);
+        if(n>1){name[p++]=' ';p=fmz_put_u64(name,p,(u64)n);}
+        name[p]=0;
+        fm_entry_sibling(i,name,dst,(int)sizeof dst);
+        if(!ft_exists(dst))break;
+        if(n>=99){fm_q_error("too many folders with this name");return;}
+    }
+    if(xfer_begin_unzip(src,dst,fm_entries[i].name)!=0)fm_q_error(ft_err);
+    fm_fill(1);
 }
 static void fm_open_item(int i){
     if(i<0||i>=fm_count)return;
@@ -319,6 +345,7 @@ static void fm_open_item(int i){
     char full[220];fm_entry_full(i,full,(int)sizeof full);
     if(fm_is_text_name(n))open_notepad_p(n,full);
     else if(fm_is_media_name(n))open_media_player(full,n);
+    else if(fm_is_zip_name(n))notif_add("ZIP archive","Right-click it and choose Extract here.");
     else{char t[40];int q=fmz_put_str(t,0,"Cannot open ");q+=u8_copy(t+q,40-q,n,39);notif_add(t,"No program can open this kind of file yet.");}
 }
 /* ---- chooser: what Select, Enter and a double-click do ---- */
@@ -366,7 +393,8 @@ static void fm_do_action(int id){
     }
     if(id==FMX_NEWFOLDER){if(!fm_result_mode()){le_init(&fm_dlg_le,fm_dlg_buf,FM_NAME_CAP,0);fm_dialog=3;fm_dlg_has_err=0;}return;}
     int multi=sel>=0&&fm_sel_count()>1;
-    if(multi&&(id==FMX_OPEN||id==FMX_OPENLOC||id==FMX_WALLPAPER||id==FMX_RENAME||id==FMX_PROPS))return;
+    if(multi&&(id==FMX_OPEN||id==FMX_OPENLOC||id==FMX_WALLPAPER||id==FMX_EXTRACT||id==FMX_RENAME||id==FMX_PROPS))return;
+    if(id==FMX_EXTRACT){fm_extract(sel);return;}
     if((id==FMX_COPY||id==FMX_CUT)&&multi){
         g_nclips=fm_sel_list(g_clips);
         int p=fmz_put_u64(fm_clip,0,(u64)g_nclips);p=fmz_put_str(fm_clip,p," items");fm_clip[p]=0;

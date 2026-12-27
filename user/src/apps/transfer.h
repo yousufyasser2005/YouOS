@@ -76,7 +76,7 @@ static int xfer_remote_start(int kind,int is_dir,const char*src,const char*dst){
     FtJob*j=&ft_job;
     j->state=FTJ_SCAN;j->kind=kind;j->root_is_dir=is_dir;j->depth=-1;j->fd=-1;
     j->total_bytes=j->done_bytes=0;j->total_files=j->done_files=0;j->total_items=j->done_items=0;
-    j->total_known=(kind==FTK_COPY)?1:0;
+    j->total_known=(kind==FTK_DELETE)?0:1;
     j->cur_name[0]=0;j->chunk_len=0;j->rate_bpms=0;j->last_chunk_ms=0;j->max_step_bytes=0;
     xfer_err_store[0]=0;j->err=xfer_err_store;
     j->t_start=ft_now_ms();
@@ -92,6 +92,18 @@ static int xfer_begin(const char*src,const char*dst,int is_dir,const char*name){
         if(ft_job_start(src,dst,is_dir)!=0)return -1;       /* no worker: do it here, paced, as before */
     }
     xfer_open_window(name,"Copying");
+    return 0;
+}
+/* Unpack a ZIP into the not-yet-existing folder dst. */
+static int xfer_begin_unzip(const char*src,const char*dst,const char*name){
+    ft_tsc_calibrate();
+    xfer_input_ms=ft_now_ms();
+    if(xfer_remote){ft_err="the previous transfer is still finishing";return -1;}
+    if(ftj_active()){ft_err="a transfer is already running";return -1;}
+    if(xfer_remote_start(FTK_UNZIP,0,src,dst)!=0){
+        if(ft_job_start_unzip(src,dst)!=0)return -1;
+    }
+    xfer_open_window(name,"Extracting");
     return 0;
 }
 /* Delete a folder (and everything in it) without freezing the desktop. */
@@ -147,17 +159,20 @@ static void xfer_dbg_print(int idle){
     #undef PUTN
     sys_dbglog(b,(u64)k);
 }
+/* The words for each kind of job. */
+static const char* xfer_word(const char*copy,const char*del,const char*unzip){
+    return ft_job.kind==FTK_DELETE?del:ft_job.kind==FTK_UNZIP?unzip:copy;
+}
 static void xfer_job_ended_ui(void){
-    int isdel=ft_job.kind==FTK_DELETE;
     if(ft_job.state==FTJ_ERROR)g_qn=0;             /* a failure stops the rest of a selection */
     if(ft_job.state==FTJ_DONE&&g_qn&&g_qi<g_qn){}    /* more to do: the window stays, one notification at the end */
     else if(ft_job.state==FTJ_DONE){
         xfer_hide_window();
-        xfer_notify(isdel?"Deleted ":"Copied ",0);
+        xfer_notify(xfer_word("Copied ","Deleted ","Extracted "),0);
     } else if(ft_job.state==FTJ_ERROR){
-        xfer_set_title(isdel?"Delete failed":"Copy failed",-1);
+        xfer_set_title(xfer_word("Copy failed","Delete failed","Extract failed"),-1);
         if(xfer_win>=0&&!wins[xfer_win].visible){wins[xfer_win].visible=1;wins[xfer_win].minimized=0;wm_focus(xfer_win);}
-        xfer_notify(isdel?"Delete failed: ":"Copy failed: ",0);
+        xfer_notify(xfer_word("Copy failed: ","Delete failed: ","Extract failed: "),0);
     }
     xfer_refresh_filemanagers();
 }
@@ -178,7 +193,7 @@ static void xfer_pump_remote(void){
     }
     if(!xfer_cancelling&&ftj_active()){
         int isdel=ft_job.kind==FTK_DELETE;
-        xfer_set_title(isdel?"Deleting":(ft_job.state==FTJ_SCAN?"Preparing":"Copying"),ft_job.state==FTJ_SCAN||(isdel&&!ft_job.total_known)?-1:ft_job_percent());
+        xfer_set_title(isdel?"Deleting":(ft_job.state==FTJ_SCAN?"Preparing":xfer_word("Copying","Deleting","Extracting")),ft_job.state==FTJ_SCAN||(isdel&&!ft_job.total_known)?-1:ft_job_percent());
     } else if(!xfer_cancelling&&!xfer_ui_done){
         xfer_ui_done=1;xfer_dbg_t=0;
         xfer_job_ended_ui();
@@ -218,7 +233,7 @@ static void xfer_pump(void){
 
     if(ftj_active()){
         int isdel=ft_job.kind==FTK_DELETE;
-        xfer_set_title(isdel?"Deleting":(ft_job.state==FTJ_SCAN?"Preparing":"Copying"),ft_job.state==FTJ_SCAN||(isdel&&!ft_job.total_known)?-1:ft_job_percent());
+        xfer_set_title(isdel?"Deleting":(ft_job.state==FTJ_SCAN?"Preparing":xfer_word("Copying","Deleting","Extracting")),ft_job.state==FTJ_SCAN||(isdel&&!ft_job.total_known)?-1:ft_job_percent());
         return;
     }
     xfer_dbg_t=0;
@@ -227,11 +242,10 @@ static void xfer_pump(void){
 static void xfer_cancel(void){
     if(!ftj_active()){if(g_qn){g_qn=0;xfer_hide_window();xfer_refresh_filemanagers();}return;}
     g_qn=0;
-    int isdel=ft_job.kind==FTK_DELETE;
     if(xfer_remote){xr_cancel();xfer_cancelling=1;ft_job.state=FTJ_CANCELLED;}   /* the worker removes what it wrote, then exits */
     else ft_job_cancel();
     xfer_hide_window();
-    xfer_notify(isdel?"Stopped deleting ":"Cancelled copying ",0);
+    xfer_notify(xfer_word("Cancelled copying ","Stopped deleting ","Cancelled extracting "),0);
     xfer_refresh_filemanagers();
 }
 /* A killed process may not be gone yet: if it was in the middle of a disk operation the kernel lets it

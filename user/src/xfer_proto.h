@@ -6,7 +6,7 @@
  * the desktop: the transfer neither freezes the cursor nor has to be throttled while you move it.
  *
  *   desktop -> worker  queue "xfer_dn"   XferCmd  (128 bytes)
- *       'K' a=kind (FTK_COPY/FTK_DELETE) b=is_dir      what to do
+ *       'K' a=kind (FTK_COPY/DELETE/UNZIP) b=is_dir      what to do
  *       'S' a=part  len  data                          source path, in pieces of <=120 bytes
  *       'D' a=part  len  data                          destination path, same
  *       'G'                                            go (all pieces sent)
@@ -160,7 +160,9 @@ static int xw_poll(XferWorker* w) {
         if (w->cancel) { ft_job.state = FTJ_CANCELLED; ft_job.err = ""; w->phase = XW_FINAL; return 1; }
         if (w->go) {
             if (!w->have_k || !w->have_s) { xw_fail("transfer request incomplete"); ft_job.kind = w->kind; w->phase = XW_FINAL; return 1; }
-            int r = w->kind == FTK_DELETE ? ft_job_start_delete(w->src, w->is_dir) : ft_job_start(w->src, w->dst, w->is_dir);
+            int r = w->kind == FTK_DELETE ? ft_job_start_delete(w->src, w->is_dir)
+                  : w->kind == FTK_UNZIP  ? ft_job_start_unzip(w->src, w->dst)
+                                          : ft_job_start(w->src, w->dst, w->is_dir);
             if (r != 0) { const char* e = ft_err; ft_job.state = FTJ_ERROR; ft_job.kind = w->kind; ft_job.err = e; w->phase = XW_FINAL; return 1; }
             ft_job.target_ms = 1000;                    /* nobody to keep smooth here: let the chunk grow to its maximum */
             w->phase = XW_RUN; w->last_post = 0;
