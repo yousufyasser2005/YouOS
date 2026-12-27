@@ -372,6 +372,7 @@ static int jpeg__read_sof0(jpeg__ctx_t* c, int seglen) {
         c->comp[i].id = id;
         c->comp[i].h = hv >> 4;
         c->comp[i].v = hv & 0xF;
+        if (tq > 3) return JPEG_ERR_BAD_COMPONENTS;       /* indexes qtab[4] */
         c->comp[i].tq = tq;
         c->comp[i].dc_pred = 0;
         if (c->comp[i].h < 1 || c->comp[i].h > 4 || c->comp[i].v < 1 || c->comp[i].v > 4)
@@ -393,6 +394,7 @@ static int jpeg__read_sos_header(jpeg__ctx_t* c, int seglen) {
         int found = -1;
         for (int j = 0; j < c->ncomp; j++) if (c->comp[j].id == cs) { found = j; break; }
         if (found < 0) return JPEG_ERR_BAD_COMPONENTS;
+        if ((tdta >> 4) > 3 || (tdta & 0xF) > 3) return JPEG_ERR_BAD_COMPONENTS;
         c->comp[found].td = tdta >> 4;
         c->comp[found].ta = tdta & 0xF;
     }

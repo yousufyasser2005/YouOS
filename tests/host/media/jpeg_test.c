@@ -80,6 +80,13 @@ int main(int argc, char** argv) {
         int e2 = run(u, bn, 75, 53, 0).error;
         ck(e1 == JPEG_ERR_BAD_COMPONENTS && e2 == JPEG_ERR_BAD_COMPONENTS,
            "the same is caught before a baseline file reaches jpeg_decoder.h");
+        static u8 big[75 * 53 * 4];
+        memcpy(u, b, bn); u[bsof + 12] = 200;
+        e1 = jpeg_decode_ex(u, bn, big, scr, sizeof scr, 75, 53).error;
+        memcpy(u, b, bn); u[bsos + 6] = 0xF0;
+        e2 = jpeg_decode_ex(u, bn, big, scr, sizeof scr, 75, 53).error;
+        ck(e1 == JPEG_ERR_BAD_COMPONENTS && e2 == JPEG_ERR_BAD_COMPONENTS,
+           "jpeg_decoder.h refuses bad table numbers itself");
         free(u); free(b);
     }
     free(d);
