@@ -1,5 +1,10 @@
 # System lane: status (newest first)
 
+## S4: saving and writing are atomic
+* After a power cut a saved file has its old contents or its new ones; a failed save changes nothing.
+* Apps lane: a copy made with `write_chunk` is atomic per chunk only. To replace a file all-or-nothing, copy to a
+  temporary name in the same folder and then rename (rename refuses an existing name today: ask if you need that).
+
 ## S3: user heap
 * `lib/heap.h`: `malloc` / `calloc` / `realloc` / `free`, 16-byte aligned, up to 128 MB per program (less when
   memory is short: always check for 0). `lib/heap.o` is already linked into the desktop; any other program that

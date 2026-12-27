@@ -78,6 +78,24 @@ int main(int argc, char** argv) {
         printf("scratch %llu\n", (unsigned long long)l); ycfs_shutdown_prepare(); return 0;
     }
     if (!strcmp(op, "selftest")) { int r = ycfs_journal_self_test(); printf("selftest %d\n", r); ycfs_shutdown_prepare(); return r != 0; }
+    if (!strcmp(op, "inplace")) {                    /* a full disk: saving over a file still works */
+        uint32_t fino, ino, t; uint64_t sz, at = 0; FsStat s;
+        memset(data, 3, sizeof data);
+        ycfs_create(ycfs_root_inode(), "filler", YCFS_TYPE_FILE, &fino);
+        for (uint32_t n = 1 << 20; n >= 4096; ) { if (ycfs_write(fino, at, n, data) == n) at += n; else n /= 2; }
+        ycfs_get_stats(&s); unsigned long long left = s.free_blocks;
+        memset(data, 4, sizeof data);
+        int64_t w = ycfs_savefile("/ycfs/a/big", data, 5 * 1024 * 1024);
+        ycfs_lookup(ycfs_root_inode(), "a", &ino, &t, &sz);
+        memset(data, 0, sizeof data);
+        int64_t g = ycfs_read_file("/ycfs/a/big", data, sizeof data);
+        int ok = left < 16 && w == 5 * 1024 * 1024 && g == w && data[0] == 4 && data[w - 1] == 4;
+        /* a save that needs more room than there is changes nothing */
+        memset(data, 5, sizeof data);
+        ok = ok && ycfs_savefile("/ycfs/a/small", data, 1 << 20) == -1 && ycfs_read_file("/ycfs/a/small", data, sizeof data) == 100;
+        printf("inplace: free %llu, %d\n", left, ok);
+        ycfs_shutdown_prepare(); return ok ? 0 : 1;
+    }
     if (!strcmp(op, "fill")) {                       /* leave no free block, then ask for one inside a create */
         FsStat s; uint32_t dir, t; uint64_t sz, at = 0; static uint32_t fino, ino;
         ycfs_mkdir("/ycfs/full"); char p[64];
@@ -97,6 +115,7 @@ int main(int argc, char** argv) {
     if (!strcmp(op, "setup")) {
         char p[64];
         ycfs_mkdir("/ycfs/a"); ycfs_mkdir("/ycfs/b"); ycfs_mkdir("/ycfs/empty"); ycfs_mkdir("/ycfs/full"); ycfs_mkdir("/ycfs/many");
+        make("/ycfs/sys.log", 0); ycfs_save_system("sys.log", "old log\n", 8);
         make("/ycfs/a/small", 100); make("/ycfs/a/big", 5 * 1024 * 1024); make("/ycfs/b/other", 70000);
         for (int i = 0; i < 63; i++) { snprintf(p, sizeof p, "/ycfs/full/f%d", i); make(p, 0); }     /* one dirent short of a block */
         ycfs_mkdir("/ycfs/full/last");                                                                /* 64: the next one needs a new block */
@@ -120,6 +139,20 @@ int main(int argc, char** argv) {
         static char names[32][40]; const char* list[32];
         for (int i = 0; i < 32; i++) { snprintf(names[i], 40, "/ycfs/many/m%d", i); list[i] = names[i]; }
         r = ycfs_unlink_many(list, 32) == 32 ? 0 : -1;
+    }
+    else if (!strncmp(op, "w_", 2)) {                      /* file contents: stages 2 and 3 */
+        for (uint32_t i = 0; i < sizeof data; i++) data[i] = (unsigned char)(i * 11 + 5);
+        uint32_t ino, t; uint64_t sz, dir = 0; (void)dir;
+        uint32_t a; ycfs_lookup(ycfs_root_inode(), "a", &a, &t, &sz);
+        if (!strcmp(op, "w_new")) r = ycfs_savefile("/ycfs/a/fresh", data, 300000) == 300000 ? 0 : -1;
+        else if (!strcmp(op, "w_longer")) r = ycfs_savefile("/ycfs/a/small", data, 90000) == 90000 ? 0 : -1;
+        else if (!strcmp(op, "w_shorter")) r = ycfs_savefile("/ycfs/a/big", data, 1000) == 1000 ? 0 : -1;
+        else if (!strcmp(op, "w_same")) r = ycfs_savefile("/ycfs/a/big", data, 5 * 1024 * 1024) == 5 * 1024 * 1024 ? 0 : -1;
+        else if (!strcmp(op, "w_empty")) r = ycfs_savefile("/ycfs/b/other", data, 0) == 0 ? 0 : -1;
+        else if (!strcmp(op, "w_middle")) { ycfs_lookup(a, "big", &ino, &t, &sz); r = ycfs_write(ino, 4100000 - 5000, 200001, data) == 200001 ? 0 : -1; }
+        else if (!strcmp(op, "w_append")) r = ycfs_write_chunk("/ycfs/b/other", 70000, data, 100000) == 100000 ? 0 : -1;
+        else if (!strcmp(op, "w_copyover")) r = ycfs_write_chunk("/ycfs/a/big", 0, data, 1 << 20) == 1 << 20 ? 0 : -1;
+        else if (!strcmp(op, "w_system")) r = ycfs_save_system("sys.log", data, 8192) == 8192 ? 0 : -1;
     }
     printf("result %d writes %ld\n", r, n_w); fflush(stdout);
     if (getenv("THEN")) { fail_at = -1;                                    /* the disk works again */ printf("then %d\n", ycfs_mkdir("/ycfs/afterwards")); }   /* the same mount carries on */

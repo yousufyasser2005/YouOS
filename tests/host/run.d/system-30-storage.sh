@@ -155,11 +155,11 @@ cmp -s short.txt moved.txt && ok "moved folder's file intact" || bad "moved fold
 $Y get ops.img /odd.bin odd.out >/dev/null 2>&1; cmp -s huge.bin odd.out && ok "20MB written in odd 4093-byte chunks: byte-identical" || bad "chunked 20MB"
 $Y fsck ops.img | tail -1 | grep -q OK && ok "fsck after all of it (no leaks, no orphans)" || bad "fsck after operations"
 
-echo "== write efficiency (every disk command costs a drive-cache flush, so fewer commands = faster copies)"
+echo "== write efficiency (what makes a write slow is the drive-cache flush: count those)"
 truncate -s 64M perf.img; $Y mkfs perf.img --size 1G --yes >/dev/null
 printf 'chunkfile /big.bin huge.bin 65536\n' > perf1.txt
-w=$("$W/kh" perf.img script perf1.txt 2>&1 | grep -o '[0-9]* writes' | grep -o '^[0-9]*')
-[ "${w:-999999}" -lt 2500 ] && ok "20MB copy in 64KB chunks: $w write commands (was 20003 before batching)" || bad "20MB copy used ${w:-?} write commands (limit 2500)"
+w=$("$W/kh" perf.img script perf1.txt 2>&1 | grep -o 'flushes: [0-9]*' | grep -o '[0-9]*$')
+[ "${w:-999999}" -lt 1500 ] && ok "20MB copy in 64KB chunks: $w drive-cache flushes (the slow part of a write; each chunk is one transaction)" || bad "20MB copy used ${w:-?} cache flushes (limit 1500)"
 printf 'chunkfile /big1m.bin huge.bin 1048576\n' > perf3.txt
 w=$("$W/kh" perf.img script perf3.txt 2>&1 | grep -o '[0-9]* writes' | grep -o '^[0-9]*')
 [ "${w:-999999}" -lt 400 ] && ok "20MB copy in 1MB chunks: $w write commands (8KB chunks cost 12231)" || bad "20MB in 1MB chunks used ${w:-?} write commands (limit 400)"

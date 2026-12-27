@@ -8,7 +8,8 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 import ycfs  # noqa: E402
 os.makedirs(W, exist_ok=True)
 fails = 0
-OPS = ["create", "create_grow", "mkdir", "rename", "move", "movedir", "unlink", "rmdir", "chmod", "chown", "unlink_many"]
+OPS = ["create", "create_grow", "mkdir", "rename", "move", "movedir", "unlink", "rmdir", "chmod", "chown", "unlink_many",
+       "w_new", "w_longer", "w_shorter", "w_same", "w_empty", "w_middle", "w_append", "w_copyover", "w_system"]
 
 
 def expect(c, m):
@@ -75,7 +76,7 @@ for op in OPS:
     expect(total > 0 and before != after and not bad and seen["old"] and seen["new"],
            "%-11s cut before each of %2d writes: old state %3d times, new %3d, never anything else %s" % (op, total, seen["old"], seen["new"], bad[:2] if bad else ""))
 # a disk write that ERRORS (no power cut): the operation fails cleanly or has happened, and the mount carries on
-for op in ("create", "unlink", "move", "unlink_many"):
+for op in ("create", "unlink", "move", "unlink_many", "w_longer", "w_shorter", "w_middle", "w_copyover"):
     copy(base, ref)
     total = int(run(ref, op)[1].split()[-1])
     states = []
@@ -98,7 +99,7 @@ for op in ("create", "unlink", "move", "unlink_many"):
 
 # the disk fails from some write until the call returns, then works again. A committed change that could not be put in
 # place must survive: no further writes until the next boot.
-for op in ("create", "unlink", "move", "unlink_many"):
+for op in ("create", "unlink", "move", "unlink_many", "w_longer", "w_shorter", "w_middle", "w_copyover"):
     copy(base, ref)
     total = int(run(ref, op)[1].split()[-1])
     done = run(ref, "snap")[1]
@@ -163,6 +164,10 @@ with open(small, "wb") as f:
 r = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "ycfs.py"), "mkfs", small, "--size", "96M", "--yes"], capture_output=True, text=True)
 rc, out = run(small, "fill")
 expect(r.returncode == 0 and rc == 0 and clean(small), "a create that fails for lack of space takes nothing %s" % (out.strip() if rc else ""))
+
+copy(base, img)
+rc, out = run(img, "inplace")
+expect(rc == 0 and clean(img), "a full disk: a save over a file works in place, one that needs room changes nothing %s" % (out.strip() if rc else ""))
 
 # the place lent to the DMA self test: inside the journal, not its first block, and never while the journal is in use
 rc, out = run(base, "scratch")

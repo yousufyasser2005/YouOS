@@ -306,7 +306,7 @@ int main(int argc, char** argv) {
     } else if (!strcmp(cmd, "journaltest")) {
         int r = ycfs_journal_self_test(); printf("journal self test: %s\n", r == 0 ? "PASS" : "FAIL"); if (r) return 1;
     } else return die("unknown command");
-    fprintf(stderr, "[io: %ld reads %ld writes, highest LBA %llu, %ld unflushed data writes]\n", n_r, n_w, (unsigned long long)max_lba, n_nf);
+    fprintf(stderr, "[io: %ld reads %ld writes, highest LBA %llu, %ld unflushed data writes]\n[flushes: %ld]\n", n_r, n_w, (unsigned long long)max_lba, n_nf, n_w - n_nf + n_flush);
     if (!getenv("HARNESS_DIRTY_EXIT")) ycfs_shutdown_prepare();      /* a normal exit is a proper shutdown; a crash test never gets here */
     return 0;
 }

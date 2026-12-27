@@ -41,4 +41,4 @@ check "main loop: each text target gets every typed character" "for f in setting
 check "kernel: the USB keyboard reports scancodes and held modifiers" "grep -q 'e.scancode=husage_scan(k);' $ROOT/kernel/drivers/uhci.c && grep -q 'keyboard_set_usb_mods(sh' $ROOT/kernel/drivers/uhci.c"
 echo "== atomic operations: power cuts, lost cache writes, write errors, damaged journal (real ycfs.c)"
 gcc -g -w -fsanitize=address,undefined -I "$ROOT/include" -o "$W/atom" "$ROOT/tests/host/atomic_test.c" "$ROOT/kernel/fs/ycfs.c" && timeout 250 python3 "$ROOT/tests/host/atomic_test.py" "$W/atom" "$W/atomd" > "$W/atom.out" 2>&1; rc=$?
-[ $rc -eq 0 ] && ok "atomic create / rename / delete / permissions ($(grep -c '^  ok' "$W/atom.out") checks)" || { grep -E 'FAIL|rror' "$W/atom.out" | head | cut -c1-300; bad "atomic operations"; }
+[ $rc -eq 0 ] && ok "atomic create / rename / delete / permissions / save / write ($(grep -c '^  ok' "$W/atom.out") checks)" || { grep -E 'FAIL|rror' "$W/atom.out" | head | cut -c1-300; bad "atomic operations"; }

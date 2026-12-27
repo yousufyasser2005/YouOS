@@ -39,8 +39,8 @@ static int clear_dirent(uint32_t dir_inode, const char* name);
  * writing it, and read_block() / the bulk read path in ycfs_read_impl() see the overlay first, so the operation behaves
  * as if every write had happened -- but the disk still holds the old state. txn_commit() then writes the whole set to the
  * journal, then one commit record, and only then puts the blocks in their places: after a power cut at any moment,
- * either all of the operation is there or none of it. Used under the storage lock by create, mkdir, rename, unlink,
- * chmod and chown. */
+ * either all of the operation is there or none of it. Used under the storage lock by everything that changes the
+ * volume; file contents are not journaled but written to new blocks (copy on write, below). */
 #define TX_MAX 64                  /* blocks one transaction holds; the journal needs TX_MAX + 2 */
 static int      batch_on = 0, batch_n = 0;
 static uint32_t batch_blk[TX_MAX];
@@ -712,6 +712,42 @@ static uint32_t ptr_blocks_needed(ycfs_inode_t* inode, uint32_t first, uint32_t 
     return n;
 }
 
+/* ---- copy on write ----
+ * Inside a transaction, a file's data never replaces data the disk's current state refers to: a block that is being
+ * overwritten gets a NEW block, the data goes straight there (it is free on disk until the commit), the pointer change
+ * is journaled, and the old block is freed by the same commit. Directory blocks go through the journal themselves. */
+#define COW_MAX        16384u                 /* overwritten blocks one transaction can replace (64 MiB) */
+#define WRITE_TX_BYTES (16u << 20)            /* a longer ycfs_write() commits in pieces of this size */
+static uint32_t cow_old[COW_MAX], cow_n = 0;
+static void free_block_num(uint32_t block_num);
+
+/* Point logical block `idx`, which is mapped already, at block `nb`. */
+static int set_block_ptr(ycfs_inode_t* inode, uint32_t idx, uint32_t nb) {
+    if (idx < YCFS_DIRECT_BLOCKS) { inode->direct[idx] = nb; return 0; }
+    idx -= YCFS_DIRECT_BLOCKS;
+    if (idx < PPB) {
+        if (ps_load(0, inode->indirect) != 0) return -1;
+        ps[0].p[idx] = nb;
+        return ps_commit(0);
+    }
+    idx -= PPB;
+    if (ps_load(0, inode->dindirect) != 0) return -1;
+    uint32_t leaf = ps[0].p[idx / PPB];
+    if (ps_load(1, leaf) != 0) return -1;
+    ps[1].p[idx % PPB] = nb;
+    return ps_commit(1);
+}
+
+/* Where to write logical block `idx`. *old: where its current contents are (0: it has none yet). */
+static int write_target(ycfs_inode_t* inode, uint32_t idx, int cow, uint32_t* old, uint32_t* phys) {
+    if (bmap(inode, idx, 0, old) != 0) return -1;
+    if (!*old) return bmap(inode, idx, 1, phys);
+    if (!cow) { *phys = *old; return 0; }
+    if (cow_n >= COW_MAX || alloc_block_num(phys) != 0 || set_block_ptr(inode, idx, *phys) != 0) return -1;
+    cow_old[cow_n++] = *old;
+    return 0;
+}
+
 static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t size, const void* buf) {
     if (!initialized) return -1;
     ycfs_inode_t inode;
@@ -724,20 +760,29 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
     /* Reserve every block this write will need -- data and pointer blocks,
      * counted exactly -- with one bitmap write instead of a bitmap and a
      * superblock write per block. */
+    int is_file = inode.mode == YCFS_TYPE_FILE;
+    int cow = 0;
+    cow_n = 0;
     if (size > 0) {
         uint32_t first = (uint32_t)(offset / YCFS_BLOCK_SIZE);
         uint32_t last  = (uint32_t)((offset + size - 1) / YCFS_BLOCK_SIZE);
-        uint32_t need = 0;
+        uint32_t need = 0, mapped = 0;
         for (uint32_t idx = first; idx <= last; idx++) {
             uint32_t p;
-            if (bmap(&inode, idx, 0, &p) == 0 && p == 0) need++;
+            if (bmap(&inode, idx, 0, &p) != 0) continue;
+            if (p == 0) need++; else mapped++;
         }
         uint32_t extra = need ? ptr_blocks_needed(&inode, first, last) : 0;
-        pool_want = need ? need + extra : 0;
+        /* Without room for the new copies (a full disk) an overwrite happens in place, as it did before: not
+         * atomic, but saving on a full disk keeps working. */
+        cow = is_file && batch_on && mapped <= COW_MAX && (uint64_t)need + extra + mapped + 8 <= sb.free_blocks;
+        uint32_t fresh = need + (cow ? mapped : 0);
+        pool_want = fresh ? fresh + extra : 0;
     }
     defer_ptr = 1;   /* pointer-block updates are written once, below */
 
     int failed = 0;
+    uint32_t last_idx = 0xFFFFFFFFu, last_old = 0, last_phys = 0;   /* the block that ended a run is staged next */
     while (bytes_written < size && !failed) {
         /* Stage a run of physically contiguous blocks, then write the whole
          * run with one command. */
@@ -746,8 +791,11 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
             uint64_t pos       = offset + bytes_written + staged;
             uint32_t block_idx = (uint32_t)(pos / YCFS_BLOCK_SIZE);
             uint32_t block_off = (uint32_t)(pos % YCFS_BLOCK_SIZE);
-            uint32_t phys;
-            if (bmap(&inode, block_idx, 1, &phys) != 0) { failed = 1; break; }
+            if (block_idx != last_idx) {
+                if (write_target(&inode, block_idx, cow, &last_old, &last_phys) != 0) { failed = 1; break; }
+                last_idx = block_idx;
+            }
+            uint32_t phys = last_phys;
             if (run && phys != run_start + run) break;        /* run ends here; this block starts the next one */
             if (!run) run_start = phys;
 
@@ -757,7 +805,9 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
 
             uint8_t* blk = wbuf + (uint64_t)run * YCFS_BLOCK_SIZE;
             if (block_off != 0 || chunk != YCFS_BLOCK_SIZE) {
-                if (read_block(phys, blk) != 0) { failed = 1; break; }
+                /* the rest of the block: what the file had there, zeros if nothing */
+                if (!last_old) for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) blk[k] = 0;
+                else if (read_block(last_old, blk) != 0) { failed = 1; break; }
             }
             for (uint32_t k = 0; k < chunk; k++) blk[block_off + k] = src[bytes_written + staged + k];
             run++;
@@ -766,7 +816,7 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
         if (run == 0) break;
 
         int werr = 0;
-        if (batch_on) {                                  /* inside a transaction: every block goes through write_block */
+        if (batch_on && !is_file) {                      /* a directory's blocks are metadata: journaled */
             for (uint32_t i = 0; i < run && !werr; i++)
                 if (write_block(run_start + i, wbuf + (uint64_t)i * YCFS_BLOCK_SIZE) != 0) werr = 1;
         } else {
@@ -779,6 +829,8 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
     if (ps_flush_all() != 0) failed = 1;
     defer_ptr = 0;
     pool_release();                                     /* return blocks reserved but not used */
+    for (uint32_t i = 0; i < cow_n; i++) free_block_num(cow_old[i]);   /* freed by the commit, not before */
+    cow_n = 0;
 
     uint64_t new_end = offset + bytes_written;
     if (new_end > inode.size) inode.size = new_end;
@@ -874,9 +926,15 @@ static void free_flush(void) {
 
 static ycfs_superblock_t tx_sb;          /* the in-memory superblock as it was, for an abort */
 static int tx_sb_dirty;
-static void txn_begin(void) { tx_sb = sb; tx_sb_dirty = sb_dirty; batch_n = 0; batch_on = 1; }
+static int tx_depth = 0, tx_failed = 0;  /* transactions nest: a save is one, its create and writes are inside it */
+static void txn_begin(void) {
+    if (tx_depth++) return;
+    tx_failed = 0; tx_sb = sb; tx_sb_dirty = sb_dirty; batch_n = 0; batch_on = 1;
+}
 /* Forget the transaction: the disk was not touched, so only what is remembered in memory has to go back. */
 static void txn_abort(void) {
+    tx_failed = 1;                                   /* an inner abort dooms the whole transaction */
+    if (--tx_depth) return;
     batch_on = 0; batch_n = 0;
     sb = tx_sb; sb_dirty = tx_sb_dirty;
     bm_blk = 0xFFFFFFFFu; bm_dirty = 0;
@@ -884,20 +942,19 @@ static void txn_abort(void) {
     ps[0].blk = ps[1].blk = 0; ps[0].dirty = ps[1].dirty = 0; defer_ptr = 0;
 }
 static int txn_commit(void) {
+    if (tx_depth > 1) { tx_depth--; return 0; }      /* the outermost commit is the moment */
+    if (tx_failed) { txn_abort(); return -1; }
     free_flush();
     if (ps_flush_all() != 0 || tx_write_out() != 0) { txn_abort(); return -1; }
-    batch_on = 0; batch_n = 0;
+    batch_on = 0; batch_n = 0; tx_depth = 0;
     return 0;
 }
 
 /* ======================================================================================================
  * Boot-time recovery: the "fsck" that runs by itself after an unclean shutdown.
  *
- * Why it is still needed. Create, mkdir, rename, delete, chmod and chown are atomic (the journal above), but writing and
- * truncating a file are not yet (docs/atomic_metadata.md):
- *   - a write reserves blocks in the bitmap BEFORE the data and the inode are written, so a cut LEAKS blocks (marked
- *     used, owned by nobody), never gives one block to two files. A cut during a 1 MiB write leaks 257 blocks.
- *   - a truncate releases the inode's pointers before the bitmap: again only a leak.
+ * Why it is still needed. Operations are atomic (the journal above and copy on write), but:
+ *   - a write on a full disk overwrites in place, and a very long one commits in pieces.
  *   - disks written by v57 or older can still hold orphans and leaks from a cut back then.
  *   - counters (free blocks, a file's block count) can lag behind what really happened.
  *
@@ -1787,7 +1844,8 @@ static int64_t ycfs_savefile_impl(const char* path, const void* buf, uint32_t si
     int64_t w = ycfs_write(inode, 0, size, buf);
     /* Overwriting with something shorter must shrink the file, otherwise
      * the old tail survives past the new end. */
-    if (w >= 0 && existing_size > size) ycfs_truncate(inode, size);
+    if (w != (int64_t)size) return -1;
+    if (existing_size > size && ycfs_truncate(inode, size) != 0) return -1;
     return w;
 }
 
@@ -1806,7 +1864,8 @@ static int64_t ycfs_save_system_impl(const char* name, const void* buf, uint32_t
         if (write_inode(inode, &ni) != 0) return -1;
     }
     int64_t w = ycfs_write(inode, 0, size, buf);
-    if (w >= 0 && existing_size > size) ycfs_truncate(inode, size);
+    if (w != (int64_t)size) return -1;
+    if (existing_size > size && ycfs_truncate(inode, size) != 0) return -1;
     return w;
 }
 
@@ -1819,17 +1878,22 @@ static int64_t ycfs_write_chunk_impl(const char* path, uint64_t offset, const vo
     uint32_t parent; char name[56];
     if (ycfs_resolve_parent(path, &parent, name) != 0) return -1;
 
-    uint32_t inode, type; uint64_t existing_size;
+    uint32_t inode, type; uint64_t existing_size = 0;
     if (ycfs_lookup(parent, name, &inode, &type, &existing_size) != 0) {
+        existing_size = 0;
         if (offset != 0) return -1;                 /* continuing a file that is not there */
         if (!ycfs_check_access(parent, YCFS_WANT_W)) return -1;
         if (ycfs_create(parent, name, YCFS_TYPE_FILE, &inode) != 0) return -1;
     } else {
         if (type != YCFS_TYPE_FILE) return -1;
         if (!ycfs_check_access(inode, YCFS_WANT_W)) return -1;
-        if (offset == 0 && existing_size > 0 && ycfs_truncate(inode, 0) != 0) return -1;
     }
-    return ycfs_write(inode, offset, len, buf);
+    /* The first piece replaces the old contents: written first, then the old tail is cut, so that no block of the
+     * old file is handed out again inside this transaction. */
+    int64_t w = ycfs_write(inode, offset, len, buf);
+    if (w != (int64_t)len) return -1;
+    if (offset == 0 && existing_size > len && ycfs_truncate(inode, len) != 0) return -1;
+    return w;
 }
 
 /* Path-based read, mirroring ycfs_savefile's shape. Resolves the full
@@ -1879,9 +1943,24 @@ int ycfs_journal_self_test(void) {
     storage_unlock();
     return r;
 }
+/* A write on its own is atomic; a very long one is atomic piece by piece (the count returned says how far it got).
+ * Inside another transaction it is simply part of that one. */
 int64_t ycfs_write(uint32_t inode_num, uint64_t offset, uint32_t size, const void* buf) {
     storage_lock();
-    int64_t r = ycfs_write_impl(inode_num, offset, size, buf);
+    int64_t r;
+    if (tx_depth) r = ycfs_write_impl(inode_num, offset, size, buf);
+    else {
+        uint32_t done = 0;
+        r = 0;
+        do {
+            uint32_t n = size - done > WRITE_TX_BYTES ? WRITE_TX_BYTES : size - done;
+            txn_begin();
+            if (ycfs_write_impl(inode_num, offset + done, n, (const uint8_t*)buf + done) != (int64_t)n) { txn_abort(); r = -1; break; }
+            if (txn_commit() != 0) { r = -1; break; }
+            done += n;
+        } while (done < size);
+        if (r == 0 || done) r = (int64_t)done;
+    }
     storage_unlock();
     return r;
 }
@@ -1959,19 +2038,28 @@ int ycfs_list_dir3(const char* path, ycfs_entry3_t* entries, int max_entries, in
 }
 int64_t ycfs_savefile(const char* path, const void* buf, uint32_t size) {
     storage_lock();
+    txn_begin();                                     /* create, contents and length: all or nothing */
     int64_t r = ycfs_savefile_impl(path, buf, size);
+    if (r < 0) txn_abort();
+    else if (txn_commit() != 0) r = -1;
     storage_unlock();
     return r;
 }
 int64_t ycfs_save_system(const char* name, const void* buf, uint32_t size) {
     storage_lock();
+    txn_begin();                                     /* create, contents and length: all or nothing */
     int64_t r = ycfs_save_system_impl(name, buf, size);
+    if (r < 0) txn_abort();
+    else if (txn_commit() != 0) r = -1;
     storage_unlock();
     return r;
 }
 int64_t ycfs_write_chunk(const char* path, uint64_t offset, const void* buf, uint32_t len) {
     storage_lock();
+    txn_begin();                                     /* create, contents and length: all or nothing */
     int64_t r = ycfs_write_chunk_impl(path, offset, buf, len);
+    if (r < 0) txn_abort();
+    else if (txn_commit() != 0) r = -1;
     storage_unlock();
     return r;
 }
