@@ -1,5 +1,10 @@
 # System lane: status (newest first)
 
+## S5: clicks went to the window underneath
+* Fixed in the desktop core: after closing a window and opening another, two windows could get the same stacking
+  number; one was drawn on top and the other took the click. `wm_raise()` now keeps the numbers distinct.
+* The second reported bug (no double-click during a copy) is in the File Manager: see `system-requests.md`.
+
 ## S4: saving and writing are atomic
 * After a power cut a saved file has its old contents or its new ones; a failed save changes nothing.
 * Apps lane: a copy made with `write_chunk` is atomic per chunk only. To replace a file all-or-nothing, copy to a

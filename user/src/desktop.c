@@ -757,6 +757,19 @@ static PTerm pterm_states[MAX_WINDOWS];
  * failed until a reboot. */
 #define WIN_FREE (-1)
 static void zero_bytes(void*p,unsigned long n){char*q=(char*)p;for(unsigned long k=0;k<n;k++)q[k]=0;}
+/* Stacking numbers are exactly 0..win_count-1, one window each (hidden and free slots included). Drawing and clicking
+ * both go by them: two windows with the same number would draw one on top and give the click to the other.
+ * Puts window i on top and keeps everybody else's order. */
+static void wm_raise(int i){
+    int nz[MAX_WINDOWS];
+    for(int j=0;j<win_count;j++){
+        int below=0;
+        for(int k=0;k<win_count;k++)if(k!=j&&k!=i&&(wins[k].z<wins[j].z||(wins[k].z==wins[j].z&&k<j)))below++;
+        nz[j]=below;
+    }
+    nz[i]=win_count-1;
+    for(int j=0;j<win_count;j++)wins[j].z=nz[j];
+}
 static int wm_new(int id,int x,int y,int w,int h,const char*title,u32 accent){
     int i=-1;
     for(int k=0;k<win_count;k++)if(wins[k].id==WIN_FREE){i=k;break;}
@@ -764,9 +777,8 @@ static int wm_new(int id,int x,int y,int w,int h,const char*title,u32 accent){
         if(win_count>=MAX_WINDOWS)return -1;
         i=win_count++;
     }
-    int ztop=0;for(int k=0;k<win_count;k++)if(k!=i&&wins[k].z>=ztop)ztop=wins[k].z+1;
     wins[i].id=id;wins[i].x=x;wins[i].y=y;wins[i].w=w;wins[i].h=h;
-    wins[i].visible=1;wins[i].minimized=0;wins[i].z=ztop;wins[i].accent=cfg_accent;(void)accent;   /* every window follows the system accent */
+    wins[i].visible=1;wins[i].minimized=0;wm_raise(i);wins[i].accent=cfg_accent;(void)accent;   /* every window follows the system accent */
     wins[i].anim=ANIM_TICKS;wins[i].anim_type=1;
     wins[i].min_w=200;wins[i].min_h=120;
     wins[i].maxed=0;wins[i].rx=x;wins[i].ry=y;wins[i].rw=w;wins[i].rh=h;
@@ -775,9 +787,7 @@ static int wm_new(int id,int x,int y,int w,int h,const char*title,u32 accent){
 }
 static void wm_focus(int i){
     if(i<0||i>=win_count)return;
-    int tz=wins[i].z;
-    for(int j=0;j<win_count;j++)if(j!=i&&wins[j].z>tz)wins[j].z--;
-    wins[i].z=win_count-1;focused=i;
+    wm_raise(i);focused=i;
 }
 static int wm_hit(int mx,int my){
     int best=-1,bestz=-1;

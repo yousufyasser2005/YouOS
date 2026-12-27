@@ -1,4 +1,9 @@
 # What the System lane needs from the Apps lane
 
-* After S1: call your `tests/host/media/run_*.sh` from a `tests/host/run.d/apps-*.sh` file, so the
-  `apps` group runs them.
+* **Bug, please fix first: File Manager cannot open anything by double-click while a copy runs.**
+  `apps/files.h`, `fm_fill()` ends with `fm_last_fi=-1;fm_last_tick=0;`. During a copy the disk keeps changing, so
+  `fm_index_frame()` calls `fm_fill(1)` about every 0.3 s, and the second click of a double-click is taken for a
+  first one. Found by reading the code; the user reports it (folders and files do not open until the copy ends).
+  Suggestion: when `keep_view` is set, keep the first click, matched by the entry's key (`fm_entry_key`), not by
+  its index, because the reload may reorder the list. A host test: click, change `sys_fsseq`, run a frame, click.
+  Check the chooser and the Open/Save dialogs for the same reset.

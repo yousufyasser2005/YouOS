@@ -57,5 +57,25 @@ int main(void){
     int t=wm_new(WIN_TRANSFER,10,10,420,190,"Copying",GREEN); wins[t].visible=0;
     if(find_win(WIN_TRANSFER)!=t){printf("FAIL: transfer window not findable after hide\n");fails++;}else printf("ok: transfer window slot kept for reopening\n");
 #endif
+#ifndef OLD_CLOSE
+    /* 6. clicks go to the window that is drawn on top: thousands of opens, closes, hides and focus changes */
+    for(int i=0;i<win_count;i++)if(wins[i].visible)close_win(i);
+    srand(11);
+    int shared=0,wrong=0;
+    for(int step=0;step<20000;step++){
+        int op=rand()%4,i=win_count?rand()%win_count:0;
+        if(op==0)open_kind(rand()%4);
+        else if(op==1&&win_count&&wins[i].visible)close_win(i);
+        else if(op==2&&win_count&&wins[i].visible)wm_focus(i);
+        else if(op==3&&win_count&&wins[i].visible)wins[i].minimized^=1;
+        for(int a2=0;a2<win_count;a2++)for(int b2=a2+1;b2<win_count;b2++)if(wins[a2].z==wins[b2].z)shared++;
+        for(int k=0;k<win_count;k++){wins[k].x=100;wins[k].y=100;wins[k].w=300;wins[k].h=200;}   /* all on one spot */
+        int top=-1;wm_sort();
+        for(int k=0;k<win_count;k++){int j=z_order[k];if(wins[j].visible&&!wins[j].minimized)top=j;}   /* last drawn */
+        if(wm_hit(150,150)!=top)wrong++;
+    }
+    if(shared){printf("FAIL: two windows shared a stacking number (%d times)\n",shared);fails++;}else printf("ok: stacking numbers stay distinct through 20000 window operations\n");
+    if(wrong){printf("FAIL: the click went to a window under the one drawn on top (%d of 20000 steps)\n",wrong);fails++;}else printf("ok: a click always goes to the window drawn on top\n");
+#endif
     printf(fails?"RESULT: FAILED\n":"RESULT: PASSED\n"); return fails?1:0;
 }
