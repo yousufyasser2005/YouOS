@@ -57,3 +57,12 @@ check "kernel: every switch saves the old process's FPU state and restores the n
 check "kernel: built so that it cannot use the FPU / SSE registers itself" "grep -q \"'-mgeneral-regs-only'\" kernel/meson.build"
 check "kernel: all C sources still compile with -mgeneral-regs-only" "for f in \$(grep -oE \"'[a-z0-9_/]+\\.c'\" kernel/meson.build | tr -d \"'\"); do gcc -fsyntax-only -ffreestanding -mno-red-zone -mgeneral-regs-only -w -I include kernel/\$f || exit 1; done"
 check "userspace: fputest builds with SSE and needs no libc" "( cd user/src && gcc \$(echo \"\$UF\" | sed 's/-mno-sse2//; s/-mno-sse//') -c fputest.c -o \$W/fpt.o && [ -z \"\$(nm -u \$W/fpt.o)\" ] )"
+
+echo "== user heap (kernel/mm/uheap.c, user/lib/heap.c)"
+for t in uheap heap; do
+    gcc -g -O1 -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -I . -o "$W/${t}_test" tests/host/${t}_test.c || { echo "$t test build failed"; exit 1; }
+    "$W/${t}_test" > "$W/$t.out" 2>&1; rc=$?; grep -c '^  ok' "$W/$t.out" | sed 's/^/  checks passed: /'
+    [ $rc -eq 0 ] && ok "user heap: $t" || { grep -v '^  ok' "$W/$t.out" | head; bad "user heap: $t"; }
+done
+check "kernel: page tables are only touched on the kernel's own tables (reaping, kernel heap growth)" "grep -q 'kspace_t k = kspace_enter();' kernel/proc/scheduler.c && grep -q 'kspace_leave(k);' kernel/proc/scheduler.c && grep -q 'heap_expand_in_kernel_space(bytes);' kernel/mm/heap.c"
+check "userspace: heap.c and heaptest.c need no libc" "( cd user && for f in lib/heap.c src/heaptest.c; do gcc \$UF -c \$f -o \$W/h_\$(basename \$f .c).o || exit 1; done && ld -r \$W/h_heap.o \$W/h_heaptest.o -o \$W/h_all.o && [ -z \"\$(nm -u \$W/h_all.o)\" ] )"

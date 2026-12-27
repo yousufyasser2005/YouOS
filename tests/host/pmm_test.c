@@ -129,6 +129,11 @@ int main(void) {
       pmm_free_page(a); expect(mem_free_pages() == fr - 1 && pmm_alloc_page() == a, "a freed page is handed out again");
       pmm_free_page(0x400000); pmm_free_page(0x5FF000); pmm_free_page(0x600000 - 4096);
       expect(mem_free_pages() == fr - 2, "freeing pages inside the reserved area does nothing (a, b still allocated minus the re-freed a: 2 pages in use)");
+      { uint64_t c[8]; for (int i = 0; i < 8; i++) c[i] = pmm_alloc_page();
+        pmm_free_page(c[5]); pmm_free_page(c[2]);
+        uint64_t x = pmm_alloc_page(), y = pmm_alloc_page(), z = pmm_alloc_page();
+        expect(x == c[2] && y == c[5] && z == c[7] + 4096, "the search hint never skips a freed page: lowest first, then on past the used ones");
+        for (int i = 0; i < 8; i++) pmm_free_page(c[i]); pmm_free_page(z); }
       uint64_t r = pmm_alloc_pages(16);
       expect(r != 0 && r >= 0x600000 && (r & 0xFFF) == 0, "a run of 16 pages comes from above the reservation");
       /* the bitmap is ordinary kernel memory, not a fixed physical address */

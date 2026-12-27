@@ -73,3 +73,7 @@ have user/src/ticker.c
 chk  'FPU / SSE state per process'                      fpu_restore                      kernel/proc/scheduler.c
 have include/kernel/fpu.h
 have user/src/fputest.c
+chk  'user heap (SYS_SBRK)'                             SYS_SBRK                         include/kernel/syscall.h
+have kernel/mm/uheap.c
+have user/lib/heap.c
+have user/src/heaptest.c

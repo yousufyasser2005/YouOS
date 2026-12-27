@@ -3,6 +3,7 @@
 
 /* Syscall numbers */
 #define SYS_EXIT      0
+#define SYS_SBRK       68
 #define SYS_WRITE     1
 #define SYS_READ      2
 #define SYS_GETPID    3
@@ -48,6 +49,9 @@ static inline void    sys_yield(void)
     { _sc(SYS_YIELD, 0, 0, 0, 0, 0); }
 static inline void    sys_sleep(uint64_t t)
     { _sc(SYS_SLEEP, t, 0, 0, 0, 0); }
+/* Move the end of this program's heap by `delta` bytes; returns the old end, or (void*)-1. Use lib/heap.h. */
+static inline void*   sys_sbrk(int64_t delta)
+    { return (void*)_sc(SYS_SBRK, (uint64_t)delta, 0, 0, 0, 0); }
 static inline void    sys_shutdown(void)
     { _sc(SYS_SHUTDOWN, 0, 0, 0, 0, 0); }
 static inline void    sys_reboot(void)

@@ -15,6 +15,7 @@ static uint8_t*  bitmap      = bitmap_store;
 static uint64_t  reserved_end = PMM_MIN_RESERVED;
 static uint64_t  total_pages = 0;
 static uint64_t  free_pages  = 0;
+static uint64_t  search_from = 0;       /* no page below this one is free: allocation need not look there */
 
 static inline void bitmap_set(uint64_t pfn)   { if(pfn<MAX_PAGES) bitmap[pfn/8] |=  (1<<(pfn%8)); }
 static inline void bitmap_clear(uint64_t pfn) { if(pfn<MAX_PAGES) bitmap[pfn/8] &= ~(1<<(pfn%8)); }
@@ -26,7 +27,7 @@ static uint64_t page_up(uint64_t a) { return (a + PAGE_SIZE - 1) & ~(uint64_t)(P
 
 void pmm_init_ex(uint64_t mb2_info_addr, uint64_t kernel_end)
 {
-    total_pages = 0; free_pages = 0;                 /* start from zero: initialising must not depend on earlier state */
+    total_pages = 0; free_pages = 0; search_from = 0;               /* start from zero: initialising must not depend on earlier state */
     /* Mark everything used */
     for (uint64_t i = 0; i < MAX_PAGES/8; i++) bitmap[i] = 0xFF;
 
@@ -98,13 +99,17 @@ void pmm_init_ex(uint64_t mb2_info_addr, uint64_t kernel_end)
 
 uint64_t pmm_alloc_page(void)
 {
-    for (uint64_t pfn = ADDR_TO_PFN(reserved_end); pfn < total_pages; pfn++) {
+    uint64_t pfn = ADDR_TO_PFN(reserved_end);
+    if (search_from > pfn) pfn = search_from;
+    for (; pfn < total_pages; pfn++) {
         if (!bitmap_test(pfn)) {
             bitmap_set(pfn);
             free_pages--;
+            search_from = pfn + 1;
             return PFN_TO_ADDR(pfn);
         }
     }
+    search_from = total_pages;
     return 0;
 }
 
@@ -127,7 +132,7 @@ void pmm_free_page(uint64_t addr)
 {
     uint64_t pfn = ADDR_TO_PFN(addr);
     if (pfn < ADDR_TO_PFN(reserved_end) || pfn >= total_pages) return;
-    if (bitmap_test(pfn)) { bitmap_clear(pfn); free_pages++; }
+    if (bitmap_test(pfn)) { bitmap_clear(pfn); free_pages++; if (pfn < search_from) search_from = pfn; }
 }
 
 pmm_stats_t pmm_get_stats(void)

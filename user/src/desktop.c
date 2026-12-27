@@ -3828,7 +3828,7 @@ static int acct_setup_run(int is_first_boot){
         }
 
         draw_cursor(mx,my);
-        flush();sys_yield();
+        flush();(void)sys_ticks();sys_yield();   /* asking the time marks the frame done (freeze detective) */
     }
     return success;
 }
@@ -3960,7 +3960,7 @@ static int lock_screen_run(int mode){
                 if(t.users[i].uid==0)text_center(cx0+LOGIN_CARD_W/2,cy0+132,"root",cfg_accent,hov?0x21262D:0x161B22);
             }
             draw_cursor(mx,my);
-            flush();sys_yield();
+            flush();(void)sys_ticks();sys_yield();   /* asking the time marks the frame done (freeze detective) */
         } else {
             /* password entry for t.users[sel_idx] */
             int pw_x=LOCK_X,pw_y=LOCK_Y,pw_w=LOCK_W,pw_h=LOCK_H;
@@ -4024,7 +4024,7 @@ static int lock_screen_run(int mode){
              rect_round(bbx,bby,bbw,bbh,8,hov?cfg_accent:0x161B22);outline_round(bbx,bby,bbw,bbh,8,cfg_accent);
              text_center(bbx+bbw/2,bby+9,"Sign In",hov?BG:TEXT,hov?cfg_accent:0x161B22);}
             draw_cursor(mx,my);
-            flush();sys_yield();
+            flush();(void)sys_ticks();sys_yield();   /* asking the time marks the frame done (freeze detective) */
         }
     }
     prev_btn=mb;
@@ -4788,7 +4788,7 @@ int main(void){
         }
         draw_cursor(mouse_x,mouse_y);
         wav_poll();
-        flush();sys_yield();
+        flush();(void)sys_ticks();sys_yield();   /* asking the time marks the frame done (freeze detective) */
     }
     return 0;
 }

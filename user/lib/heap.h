@@ -1,0 +1,12 @@
+#ifndef USER_HEAP_H
+#define USER_HEAP_H
+/* malloc for YouOS programs, on top of SYS_SBRK. Link lib/heap.o. Blocks are 16-byte aligned (so SSE code can
+ * use them). One heap per process, at most 128 MB, and less when the machine is short of memory: always check
+ * for 0. Not safe to call from two threads (there are none yet). */
+#include <stddef.h>
+
+void* malloc(size_t n);
+void* calloc(size_t count, size_t size);
+void* realloc(void* p, size_t n);
+void  free(void* p);
+#endif

@@ -21,7 +21,7 @@ APP_C     = $(wildcard $(LANE_DIRS:%=%/*.c))
 APP_O     = $(APP_C:.c=.o)
 # The desktop is rebuilt when any header it can include has changed.
 DESK_H    = $(wildcard src/*.h $(LANE_DIRS:%=%/*.h) lib/*.h ../include/kernel/*.h)
-PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest
+PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest heaptest
 
 all: $(PROGS:%=bin/%)
 
@@ -86,6 +86,15 @@ src/fputest.o: CFLAGS := $(FPFLAGS)
 src/fputest.o: src/fputest.c src/fputest.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
+bin/heaptest: src/heaptest.o lib/heap.o $(CRT0) | bin/
+	$(LD) $(LDFLAGS) $(CRT0) src/heaptest.o lib/heap.o -o $@
+
+src/heaptest.o: src/heaptest.c lib/heap.h lib/syscall.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+lib/heap.o: lib/heap.c lib/heap.h lib/syscall.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
 bin/copyd: src/copyd.o $(CRT0) | bin/
 	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
 
@@ -113,8 +122,8 @@ bin/fbtest: src/fbtest.o $(CRT0) | bin/
 src/fbtest.o: src/fbtest.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-bin/desktop: src/desktop.o $(APP_O) $(CRT0) | bin/
-	$(LD) $(LDFLAGS) $(CRT0) src/desktop.o $(APP_O) -o $@
+bin/desktop: src/desktop.o $(APP_O) lib/heap.o $(CRT0) | bin/
+	$(LD) $(LDFLAGS) $(CRT0) src/desktop.o $(APP_O) lib/heap.o -o $@
 
 src/desktop.o: src/desktop.c $(DESK_H)
 	$(CC) $(CFLAGS) -c $< -o $@

@@ -51,3 +51,4 @@ check "userspace: shell and ticker compile with the user flags and need no libc 
 check "desktop: the menu's terminal Copy is the same code as Ctrl+Shift+C" "grep -aq 'if(act==TS_KEY_COPY){term_copy(wi);return;}' $D && grep -aq 'if(id==CM_COPY)term_copy(wi);' $D"
 echo "== kernel link sanity (every referenced symbol is defined somewhere)"
 bash "$ROOT/tests/host/link_check.sh" > "$W/link.out" 2>&1 && ok "$(tail -1 "$W/link.out")" || { cat "$W/link.out"; bad "kernel link check"; }
+check "desktop: the account-setup, login and lock-screen loops mark each frame done (no false freeze report)" "! grep -q 'flush();sys_yield();' \$DSK && [ \$(grep -c 'flush();(void)sys_ticks();sys_yield();' user/src/desktop.c) -eq 4 ]"

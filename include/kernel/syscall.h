@@ -152,7 +152,8 @@
 #define SYS_RTCSET        66
 /* SYS_MODS() -> the modifier keys held right now: 1 Shift, 2 Ctrl, 4 Alt. For clicks; key events carry their own. */
 #define SYS_MODS          67
-#define SYSCALL_COUNT  68
+#define SYS_SBRK       68
+#define SYSCALL_COUNT  69
 
 void syscall_init(void);
 #endif

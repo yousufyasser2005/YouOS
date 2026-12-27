@@ -15,6 +15,7 @@
  *   - Coalesce: on free, merge adjacent free blocks to prevent fragmentation
  */
 
+#include <kernel/kspace.h>
 #include <kernel/heap.h>
 #include <kernel/vmm.h>
 #include <kernel/pmm.h>
@@ -31,7 +32,7 @@ static uint64_t        heap_mapped_end  = HEAP_START;
 /* =========================================================================
  * Internal: map more physical pages into the heap virtual region
  * ========================================================================= */
-static int heap_expand(uint64_t bytes)
+static int heap_expand_in_kernel_space(uint64_t bytes)
 {
     /* Round up to page boundary */
     bytes = (bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
@@ -52,6 +53,15 @@ static int heap_expand(uint64_t bytes)
 
     heap_mapped_end = new_end;
     return 0;
+}
+
+/* New heap pages need page tables, which are written by physical address (see kernel/kspace.h). */
+static int heap_expand(uint64_t bytes)
+{
+    kspace_t k = kspace_enter();
+    int rc = heap_expand_in_kernel_space(bytes);
+    kspace_leave(k);
+    return rc;
 }
 
 /* =========================================================================

@@ -1,5 +1,7 @@
 #include <kernel/process.h>
 #include <kernel/fpu.h>
+#include <kernel/kspace.h>
+#include <kernel/uheap.h>
 #include <kernel/sync.h>
 #include <kernel/heap.h>
 #include <kernel/pmm.h>
@@ -809,6 +811,11 @@ void process_reap(process_t* child) {
     if (child->stack_base) kfree_aligned((void*)child->stack_base);
     if (child->fpu_state) kfree_aligned(child->fpu_state);
 
+    /* The page tables below are walked by physical address: that needs the kernel's own tables, not the
+     * caller's (whose program may cover that address). */
+    uheap_free(&child->as, &child->heap_end);
+    kspace_t k = kspace_enter();
+
     /* Free this process's own ELF-segment and ring-3-stack backing
      * physical pages BEFORE tearing down the page tables below --
      * both need to walk/read those still-intact tables (ELF via
@@ -845,5 +852,6 @@ void process_reap(process_t* child) {
     windowed_ipc_queues_free(child->pid);
 
     vmm_destroy_user_as(&child->as);
+    kspace_leave(k);
     kfree(child);
 }

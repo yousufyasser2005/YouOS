@@ -1,5 +1,13 @@
 # System lane: status (newest first)
 
+## S3: user heap
+* `lib/heap.h`: `malloc` / `calloc` / `realloc` / `free`, 16-byte aligned, up to 128 MB per program (less when
+  memory is short: always check for 0). `lib/heap.o` is already linked into the desktop; any other program that
+  uses it lists it in the Makefile. Under it is `SYS_SBRK` (68). Memory is freed when the program ends.
+* The desktop is one program: what it mallocs stays until it frees it. `run heaptest` checks the running system.
+* Also fixed: page tables were followed by physical address while a program's address space was active
+  (reaping a process, growing the kernel heap); the false `[hang]` report on the setup and login screens.
+
 ## S2: float / double for user programs (FPU / SSE state)
 * Each process has its own x87 / SSE registers (saved and restored at every switch). SSE2 only, no AVX.
 * Apps lane: name a file `*_fp.c` (in `user/src/apps/`, `media/` or `browser/`) and the Makefile builds it

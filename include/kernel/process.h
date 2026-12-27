@@ -168,6 +168,7 @@ typedef struct process {
                                       * held forever. See process_kill(). */
     int              kill_pending;   /* a kill arrived while nointr > 0; carried out when it drops to 0 */
     uint8_t*         fpu_state;      /* FXSAVE area: this process's x87 / SSE registers while it is switched out */
+    uint64_t         heap_end;       /* user heap break (see kernel/uheap.h); 0 = no heap yet */
     struct process*  next;
     /* appended at the END so nothing before it moves (the context-switch code uses offsets of the fields above) */
     uint64_t         last_progress;  /* tick of this process's last SYS_TICKS call: the desktop makes one per frame, which

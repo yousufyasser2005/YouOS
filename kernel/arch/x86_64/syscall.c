@@ -1,4 +1,5 @@
 #include <kernel/syscall.h>
+#include <kernel/uheap.h>
 #include <kernel/session.h>
 #include <kernel/ipc.h>
 #include <kernel/syslog.h>
@@ -451,6 +452,12 @@ static uint64_t sys_fsstat(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
     extern void ycfs_get_stats(FsStat*);
     ycfs_get_stats((FsStat*)a1);
     return 0;
+}
+
+static uint64_t sys_sbrk(uint64_t delta, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    process_t* p = process_current();
+    return uheap_sbrk(&p->as, &p->heap_end, (int64_t)delta);
 }
 
 static uint64_t sys_meminfo(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
@@ -1055,6 +1062,7 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     [SYS_UNLINKV         ] = sys_unlinkv,
     [SYS_RTCSET          ] = sys_rtcset,
     [SYS_MODS            ] = sys_mods,
+    [SYS_SBRK            ] = sys_sbrk,
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){
