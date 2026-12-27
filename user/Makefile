@@ -8,6 +8,11 @@ CFLAGS  = -ffreestanding -fno-stack-protector -mno-red-zone \
 
 LDFLAGS = -T user.ld -nostdlib
 
+# Code that uses float / double is opt-in: a lane file named *_fp.c is built with SSE2 (no AVX). Call it from
+# the rest of the program with integers and pointers only: the other files cannot pass or return a float.
+FPFLAGS = $(filter-out -mno-sse -mno-sse2,$(CFLAGS))
+%_fp.o: CFLAGS := $(FPFLAGS)
+
 CRT0    = lib/crt0.o
 
 # The lanes' own folders: a new .c or .h there is picked up without editing this file.
@@ -16,7 +21,7 @@ APP_C     = $(wildcard $(LANE_DIRS:%=%/*.c))
 APP_O     = $(APP_C:.c=.o)
 # The desktop is rebuilt when any header it can include has changed.
 DESK_H    = $(wildcard src/*.h $(LANE_DIRS:%=%/*.h) lib/*.h ../include/kernel/*.h)
-PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker
+PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest
 
 all: $(PROGS:%=bin/%)
 
@@ -72,6 +77,13 @@ bin/ticker: src/ticker.o $(CRT0) | bin/
 	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
 
 src/ticker.o: src/ticker.c
+	$(CC) $(CFLAGS) -c $< -o $@
+
+bin/fputest: src/fputest.o $(CRT0) | bin/
+	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
+
+src/fputest.o: CFLAGS := $(FPFLAGS)
+src/fputest.o: src/fputest.c src/fputest.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/copyd: src/copyd.o $(CRT0) | bin/

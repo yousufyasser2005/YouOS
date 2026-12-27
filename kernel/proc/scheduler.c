@@ -1,4 +1,5 @@
 #include <kernel/process.h>
+#include <kernel/fpu.h>
 #include <kernel/sync.h>
 #include <kernel/heap.h>
 #include <kernel/pmm.h>
@@ -44,6 +45,13 @@ static uint32_t cpu_sample_last_percent = 0;
  * At 100Hz PIT, 4 ticks = ~40ms per slice — responsive but not too chatty. */
 #define TIMESLICE 4
 
+/* A process's x87 / SSE save area, in the state a new program starts from. 0 if out of memory. */
+static uint8_t* fpu_state_new(void) {
+    uint8_t* a = (uint8_t*)kmalloc_aligned(FPU_STATE_SIZE, FPU_STATE_ALIGN);
+    if (a) fpu_state_init(a);
+    return a;
+}
+
 static void setup_stack(process_t* p, void (*entry)(void)) {
     uint64_t* stk = (uint64_t*)p->stack_top;
     stk = (uint64_t*)((uint64_t)stk & ~(uint64_t)0xF);
@@ -69,6 +77,7 @@ static void idle_task_entry(void) {
 }
 
 void scheduler_init(void) {
+    fpu_cpu_init();                     /* before the first ring-3 program */
     process_t* kp = (process_t*)kzalloc(sizeof(process_t));
     kp->pid   = 1;
     kp->state = PROCESS_RUNNING;
@@ -94,6 +103,7 @@ void scheduler_init(void) {
         kp->stack_top  = (uint64_t)pid1_stack + PROCESS_STACK_SIZE;
     }
     kp->timeslice   = TIMESLICE;
+    kp->fpu_state   = fpu_state_new();
     process_list    = kp;
     kp->next        = kp;
     current_process = kp;
@@ -126,6 +136,7 @@ void scheduler_init(void) {
         idle_process->stack_base = (uint64_t)idle_stack;
         idle_process->stack_top  = (uint64_t)idle_stack + PROCESS_STACK_SIZE;
         idle_process->timeslice  = TIMESLICE;
+        idle_process->fpu_state  = fpu_state_new();
         setup_stack(idle_process, idle_task_entry);
     }
 }
@@ -148,6 +159,8 @@ process_t* process_create(const char* name, void (*entry)(void),
      * for kernel stacks regardless. */
     void* stack_page = kmalloc_aligned(PROCESS_STACK_SIZE, PAGE_SIZE);
     if (!stack_page) { kfree(p); return 0; }
+    p->fpu_state = fpu_state_new();
+    if (!p->fpu_state) { kfree_aligned(stack_page); kfree(p); return 0; }
 
     p->pid        = next_pid++;
     /* process_current() is always non-null here in practice --
@@ -227,6 +240,10 @@ static void switch_to(process_t* old, process_t* next) {
         extern uint64_t kernel_stack_top;
         kernel_stack_top = next->stack_top;
     }
+
+    /* x87 / SSE registers belong to the process (see kernel/fpu.h). */
+    fpu_save(old->fpu_state);
+    fpu_restore(next->fpu_state);
 
     switch_context(&old->context.kernel_rsp, next->context.kernel_rsp);
 }
@@ -790,6 +807,7 @@ void process_reap(process_t* child) {
     if (child->state != PROCESS_DEAD) return;
     process_unlink(child);
     if (child->stack_base) kfree_aligned((void*)child->stack_base);
+    if (child->fpu_state) kfree_aligned(child->fpu_state);
 
     /* Free this process's own ELF-segment and ring-3-stack backing
      * physical pages BEFORE tearing down the page tables below --

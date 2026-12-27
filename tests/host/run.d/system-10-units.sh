@@ -48,3 +48,12 @@ for l in sys.stdin:
     exp=(datetime.datetime(1970,1,1)+datetime.timedelta(seconds=int(t)+int(off)*60)).strftime('%Y-%m-%d %H:%M:%S')
     if exp!=d+' '+tm: bad+=1
 sys.exit(0 if n==3000 and bad==0 else 1)" && ok "time zone conversion equals Python's datetime for 3000 random times and offsets" || bad "time zone conversion differs from Python's datetime"
+
+echo "== FPU / SSE state (kernel/fpu.h, fputest)"
+gcc -O2 -Wall -Wextra -I include -I . -o "$W/fpu_test" tests/host/fpu_test.c || { echo "fpu test build failed"; exit 1; }
+"$W/fpu_test" > "$W/fpu.out" 2>&1; rc=$?; grep -c '^  ok' "$W/fpu.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "FPU / SSE save, restore and clean start" || { cat "$W/fpu.out"; bad "FPU / SSE state"; }
+check "kernel: every switch saves the old process's FPU state and restores the next one's, before switch_context" "awk '/^ *fpu_save\(old->fpu_state\);/{a=NR} /^ *fpu_restore\(next->fpu_state\);/{b=NR} /^ *switch_context\(&old->context/{c=NR} END{exit !(a&&b==a+1&&c>b)}' kernel/proc/scheduler.c && grep -q 'fpu_cpu_init();' kernel/proc/scheduler.c && [ \$(grep -c 'fpu_state_new();' kernel/proc/scheduler.c) -eq 3 ]"
+check "kernel: built so that it cannot use the FPU / SSE registers itself" "grep -q \"'-mgeneral-regs-only'\" kernel/meson.build"
+check "kernel: all C sources still compile with -mgeneral-regs-only" "for f in \$(grep -oE \"'[a-z0-9_/]+\\.c'\" kernel/meson.build | tr -d \"'\"); do gcc -fsyntax-only -ffreestanding -mno-red-zone -mgeneral-regs-only -w -I include kernel/\$f || exit 1; done"
+check "userspace: fputest builds with SSE and needs no libc" "( cd user/src && gcc \$(echo \"\$UF\" | sed 's/-mno-sse2//; s/-mno-sse//') -c fputest.c -o \$W/fpt.o && [ -z \"\$(nm -u \$W/fpt.o)\" ] )"

@@ -5,6 +5,7 @@ kernel_c_args = [
   '-mno-mmx',
   '-mno-sse',
   '-mno-sse2',
+  '-mgeneral-regs-only',  # user programs own the x87/SSE registers (include/kernel/fpu.h)
   '-nostdlib',
   '-mcmodel=kernel',
   '-O2',

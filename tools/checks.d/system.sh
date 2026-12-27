@@ -70,3 +70,6 @@ have user/src/arshape.h
 have user/src/utf8.h
 have user/src/bootnote.h
 have user/src/ticker.c
+chk  'FPU / SSE state per process'                      fpu_restore                      kernel/proc/scheduler.c
+have include/kernel/fpu.h
+have user/src/fputest.c
