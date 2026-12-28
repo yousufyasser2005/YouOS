@@ -19,5 +19,10 @@ void       thread_died(process_t* t);              /* call once, right after mar
 void       group_release(process_t* leader);       /* free the dead threads and their stacks (before the leader) */
 int        thread_create(uint64_t stub, uint64_t fn, uint64_t arg);       /* tid, or -1 */
 int        thread_join(uint32_t tid, uint64_t* value);                    /* 0, or -1: not a thread to join */
+/* Sleep while the int at `addr` (in the caller's memory) equals `value`; return at once if it does not. Checking and
+ * going to sleep cannot be separated: interrupts are off. thread_wake() wakes up to `count` sleepers of the same
+ * program on `addr`, and returns how many. lib/mutex.h is built on these. */
+int        thread_wait(const int* addr, int value);                        /* 0, or -1: bad address */
+int        thread_wake(const int* addr, int count);
 void       thread_exit(uint64_t value);            /* never returns; in the main thread it ends the program */
 #endif

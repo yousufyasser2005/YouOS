@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <setjmp.h>
+#include <stdint.h>
 #include <kernel/thread.h>
 #include <kernel/uheap.h>
 
@@ -46,6 +48,8 @@ static void die(process_t* t) { t->state = PROCESS_DEAD; thread_died(t); }
 static uint32_t joined_target;
 static void target_returns(void) { process_t* t = process_get(joined_target); process_t* me = cur; t->exit_value = 77; die(t); if (me->state != PROCESS_READY) { printf("  FAIL joiner not woken\n"); fails++; } }
 
+static jmp_buf back;
+static void stays_asleep(void) { longjmp(back, 1); }
 int main(void) {
     process_t* parent = prog(); (void)parent;
     process_t* a = prog(); cur = a;
@@ -88,6 +92,24 @@ int main(void) {
     die(process_get((uint32_t)t3));
     OK(!group_dead(b->pid) && !woke[b->pid] && woke[t3] == 1, "one thread ending does not end the program");
     OK(thread_join((uint32_t)t3, 0) == 0 && stacks == 0, "joining a thread that already ended");
+
+    /* wait and wake */
+    static int word = 5, other = 5;
+    cur = b;
+    OK(thread_wait(&word, 4) == 0 && cur->state != PROCESS_BLOCKED, "waiting for a value that is not there returns at once");
+    OK(thread_wait((const int*)((char*)&word + 1), 5) == -1 && thread_wait(0, 0) == -1, "a bad address is refused");
+    int w1 = thread_create(1, 2, 3), w2 = thread_create(1, 2, 3), w3 = thread_create(1, 2, 3);
+    process_t* s1 = process_get((uint32_t)w1), * s2 = process_get((uint32_t)w2), * s3 = process_get((uint32_t)w3);
+    on_yield = stays_asleep;
+    cur = s2; if (!setjmp(back)) thread_wait(&word, 5); cur = s1; if (!setjmp(back)) thread_wait(&word, 5); cur = s3; if (!setjmp(back)) thread_wait(&other, 5);
+    on_yield = 0;
+    process_t* x = prog(); x->state = PROCESS_BLOCKED; x->futex_addr = (uintptr_t)&word;   /* same address, another program */
+    cur = b;
+    OK(thread_wake(&word, 1) == 1 && s2->state == PROCESS_READY && s1->state == PROCESS_BLOCKED, "the longest sleeper is woken first");
+    OK(thread_wake(&word, 10) == 1 && s1->state == PROCESS_READY && s3->state == PROCESS_BLOCKED && x->state == PROCESS_BLOCKED, "only this program's sleepers on this address");
+    OK(thread_wake(&word, 1) == 0, "nobody left");
+    group_end(b->pid);
+    OK(s3->state == PROCESS_DEAD, "a sleeping thread ends with its program");
 
     printf(fails ? "FAILED\n" : "passed\n");
     return fails != 0;

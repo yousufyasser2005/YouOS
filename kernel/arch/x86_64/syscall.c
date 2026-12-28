@@ -853,6 +853,8 @@ static uint64_t sys_thread(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint
         if (r == 0 && b) *(uint64_t*)b = v;
         return (uint64_t)(int64_t)r;
     }
+    case THREAD_WAIT:   return (uint64_t)(int64_t)thread_wait((const int*)a, (int)b);
+    case THREAD_WAKE:   return (uint64_t)(int64_t)thread_wake((const int*)a, (int)b);
     }
     return (uint64_t)-1;
 }

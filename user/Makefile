@@ -104,7 +104,7 @@ src/audiotest.o: src/audiotest.c lib/syscall.h
 bin/threadtest: src/threadtest.o $(CRT0) | bin/
 	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
 
-src/threadtest.o: src/threadtest.c lib/syscall.h lib/thread.h
+src/threadtest.o: src/threadtest.c lib/syscall.h lib/thread.h lib/mutex.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/copyd: src/copyd.o $(CRT0) | bin/

@@ -166,6 +166,8 @@
 #define THREAD_CREATE  0   /* (stub, fn, arg) -> thread id, or -1. stub is entered with fn and arg on its stack */
 #define THREAD_EXIT    1   /* (value) ends this thread; in the main thread, the program */
 #define THREAD_JOIN    2   /* (id, uint64 *value or 0) waits for it and frees it -> 0, or -1 */
+#define THREAD_WAIT    3   /* (int *addr, value) sleep while *addr == value (lib/mutex.h) */
+#define THREAD_WAKE    4   /* (int *addr, count) wake sleepers of this program on addr -> how many */
 #define SYSCALL_COUNT  71
 
 void syscall_init(void);

@@ -77,3 +77,8 @@ gcc -g -O1 -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I
 "$W/thread_test" > "$W/thread.out" 2>&1; rc=$?; grep -c '^  ok' "$W/thread.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "threads" || { grep -E "FAIL|ERROR|runtime" "$W/thread.out" | head; bad "threads"; }
 check "kernel: a switch compares with the page tables actually loaded" "grep -q 'if (next->as.pml4_phys != (cr3 & PTE_ADDR_MASK)) {' kernel/proc/scheduler.c"
+
+echo "== user mutex (real lib/mutex.h with real threads)"
+gcc -O2 -Wall -pthread -o "$W/mutex_test" tests/host/mutex_test.c || { echo "mutex test build failed"; exit 1; }
+timeout 60 "$W/mutex_test" > "$W/mutex.out" 2>&1; rc=$?; grep -c '^  ok' "$W/mutex.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "user mutex" || { grep FAIL "$W/mutex.out" | head; bad "user mutex"; }

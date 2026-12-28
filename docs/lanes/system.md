@@ -1,5 +1,9 @@
 # System lane: status (newest first)
 
+## S9: user mutex
+* `lib/mutex.h`: `mutex_t m = MUTEX_INIT; mutex_lock / mutex_trylock / mutex_unlock`. A free lock costs no system
+  call, a taken one puts the thread to sleep. Not recursive. `run threadtest` checks it.
+
 ## S8: threads
 * `lib/thread.h`: `thread_create(fn, arg)`, `thread_join(id, &result)`, `thread_exit`. Up to 16 per program, 64 KB
   stack each (overflow crashes the program), shared memory, terminal and sound stream, own FPU registers.

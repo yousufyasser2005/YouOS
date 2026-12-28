@@ -97,3 +97,38 @@ int thread_join(uint32_t tid, uint64_t* value) {
     process_release(t);
     return 0;
 }
+
+static uint64_t sleep_order;
+
+int thread_wait(const int* addr, int value) {
+    process_t* me = process_current();
+    if (!addr || ((uintptr_t)addr & 3)) return -1;
+    if (*(const volatile int*)addr != value) return 0;
+    me->futex_addr  = (uintptr_t)addr;
+    me->futex_since = ++sleep_order;
+    while (me->futex_addr) {                                /* thread_wake() clears it; a kill never returns here */
+        me->state = PROCESS_BLOCKED;
+        sched_yield_kernel();
+    }
+    return 0;
+}
+
+int thread_wake(const int* addr, int count) {
+    uint32_t tgid = process_current()->tgid;
+    int woken = 0;
+    while (woken < count) {
+        process_t* first = process_first();
+        process_t* p = first;
+        process_t* best = 0;
+        if (!p) break;
+        do {
+            if (p->tgid == tgid && p->state == PROCESS_BLOCKED && p->futex_addr == (uintptr_t)addr && (!best || p->futex_since < best->futex_since)) best = p;
+            p = p->next;
+        } while (p != first);
+        if (!best) break;
+        best->futex_addr = 0;
+        best->state = PROCESS_READY;
+        woken++;
+    }
+    return woken;
+}

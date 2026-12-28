@@ -181,6 +181,8 @@ typedef struct process {
     uint8_t          awaited;        /* somebody is in process_wait() for it and will reap it */
     uint32_t         joiner;         /* thread: the thread that is joining it, 0 = none */
     uint64_t         exit_value;     /* thread: what it returned */
+    uint64_t         futex_addr;     /* asleep in thread_wait() on this address of its program, 0 = not */
+    uint64_t         futex_since;    /* order of going to sleep: the longest sleeper is woken first */
 } process_t;
 
 void       scheduler_init(void);

@@ -3,6 +3,7 @@
  * that end a whole program. */
 #include "../lib/syscall.h"
 #include "../lib/thread.h"
+#include "../lib/mutex.h"
 
 static uint64_t ulen(const char* s) { uint64_t n = 0; while (s[n]) n++; return n; }
 static void say(const char* s) { sys_write(1, s, ulen(s)); sys_dbglog(s, ulen(s)); }
@@ -46,9 +47,27 @@ static long writes(void* arg) {
     return 0;
 }
 
+static mutex_t lock = MUTEX_INIT, never = MUTEX_INIT;
+static long guarded;
+static volatile long took[2];
+/* a read, a pause and a write: without the lock the threads would lose each other's counts */
+static long counts(void* arg) {
+    for (int i = 0; i < 2000; i++) {
+        mutex_lock(&lock);
+        long v = guarded;
+        if ((i + (long)arg) % 50 == 0) sys_yield(); else for (volatile int k = 0; k < 2000; k++) { }
+        guarded = v + 1;
+        mutex_unlock(&lock);
+    }
+    return 0;
+}
+static long hammers(void* arg) { while (!stop) { mutex_lock(&lock); took[(long)arg]++; mutex_unlock(&lock); } return 0; }
+static long blocks(void* arg) { (void)arg; mutex_lock(&never); return 0; }   /* asleep for good: main holds it */
+
 static int child(char what) {
     if (what == 'q') return 0;
     if (what == 'm') {                                     /* main returns while threads run, sleep and wait */
+        mutex_lock(&never); thread_create(blocks, 0);
         thread_create(spinner, (void*)0); thread_create(waiter, 0); thread_create(spinner, (void*)1);
         sys_sleep(5);
         return 0;
@@ -61,7 +80,7 @@ static int child(char what) {
         sys_sleep(30);
         return 0;
     }
-    thread_create(spinner, (void*)0); thread_create(waiter, 0);   /* 'k': runs until killed */
+    mutex_lock(&never); thread_create(blocks, 0); thread_create(spinner, (void*)0); thread_create(waiter, 0);   /* 'k': runs until killed */
     for (;;) sys_yield();
 }
 
@@ -124,6 +143,23 @@ int main(void) {
     int g = thread_create(grows, 0);
     if (thread_join(g, &r) != 0 || (char*)r != before || (char*)sys_sbrk(0) != before + 8192 || before[0] != 42) return failed("threads do not share the heap");
     sys_sbrk(-8192);
+
+    for (int i = 0; i < 4; i++) t[i] = thread_create(counts, (void*)(long)i);
+    for (int i = 0; i < 4; i++) thread_join(t[i], 0);
+    if (guarded != 8000) return failed("the mutex let two threads in at once");
+    mutex_lock(&lock);
+    if (mutex_trylock(&lock)) return failed("trylock took a taken mutex");
+    int b = thread_create(counts, 0);
+    sys_sleep(5);
+    if (guarded != 8000) return failed("a thread got past a locked mutex");
+    mutex_unlock(&lock);
+    if (thread_join(b, 0) != 0 || guarded != 10000) return failed("a sleeping thread was not woken");
+    stop = 0;
+    for (int i = 0; i < 2; i++) t[i] = thread_create(hammers, (void*)(long)i);
+    sys_sleep(50);
+    stop = 1;
+    for (int i = 0; i < 2; i++) thread_join(t[i], 0);
+    if (!took[0] || !took[1]) return failed("one thread never got a busy mutex");
 
     if (all_children()) return 1;                          /* the first round also makes the one-time allocations */
     uint64_t free_before = sys_meminfo();

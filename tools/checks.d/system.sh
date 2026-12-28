@@ -83,3 +83,5 @@ chk  'threads (SYS_THREAD)'                              SYS_THREAD             
 have kernel/proc/thread.c
 have user/lib/thread.h
 have user/src/threadtest.c
+chk  'user mutex (THREAD_WAIT)'                          THREAD_WAIT                      include/kernel/syscall.h
+have user/lib/mutex.h
