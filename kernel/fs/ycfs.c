@@ -65,13 +65,46 @@ static int tx_broken = 0;               /* a committed change could not be put i
 static void txn_begin(void);
 static void txn_abort(void);
 static int txn_commit(void);
+/* ---- block cache ----
+ * Every path lookup reads the same directory, inode and bitmap blocks again. This keeps the last ones read, direct
+ * mapped, write-through: the disk is always current, so losing the cache loses nothing. Everything that writes the
+ * volume goes through raw_write_block / raw_write_data_blocks, which keep it right. The journal's own blocks are
+ * never kept (the DMA self test writes there directly). The memory comes from the caller: a static array this big
+ * would push the kernel's variables past 4 MB, where a program's address space hides them. */
+#define BC_MAX 512
+static uint8_t* bc_mem = 0;
+static uint32_t bc_tag[BC_MAX], bc_n = 0;               /* tag: block number + 1; 0 = empty */
+static void bc_drop_all(void) { for (uint32_t i = 0; i < BC_MAX; i++) bc_tag[i] = 0; }
+void ycfs_cache_enable(void* mem, uint32_t blocks) {
+    bc_drop_all();
+    bc_mem = (uint8_t*)mem;
+    bc_n = mem ? (blocks > BC_MAX ? BC_MAX : blocks) : 0;
+}
+static int bc_usable(uint32_t b) {
+    return bc_n && !(sb.journal_num_blocks && b >= sb.journal_start_block && b < sb.journal_start_block + sb.journal_num_blocks);
+}
+static void bc_copy(uint8_t* to, const uint8_t* from) { for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) to[k] = from[k]; }
+/* A block was written (ok), or a write of it failed and its contents on disk are unknown. */
+static void bc_written(uint32_t b, const void* buf, int ok) {
+    if (!bc_n || bc_tag[b % bc_n] != b + 1) return;
+    if (ok) bc_copy(bc_mem + (uint64_t)(b % bc_n) * YCFS_BLOCK_SIZE, (const uint8_t*)buf);
+    else bc_tag[b % bc_n] = 0;
+}
+
 static int read_block(uint32_t block_num, void* buf) {
     if (batch_on) {
         int i = batch_find(block_num);
         if (i >= 0) { uint8_t* d = (uint8_t*)buf; for (uint32_t k = 0; k < YCFS_BLOCK_SIZE; k++) d[k] = batch_dat[i][k]; return 0; }
     }
+    uint8_t* slot = 0;
+    if (bc_usable(block_num)) {
+        slot = bc_mem + (uint64_t)(block_num % bc_n) * YCFS_BLOCK_SIZE;
+        if (bc_tag[block_num % bc_n] == block_num + 1) { bc_copy((uint8_t*)buf, slot); return 0; }
+    }
     uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)block_num * SECTORS_PER_BLOCK;
-    return ata_read_sectors(lba, (uint8_t)SECTORS_PER_BLOCK, buf);
+    if (ata_read_sectors(lba, (uint8_t)SECTORS_PER_BLOCK, buf) != 0) return -1;
+    if (slot) { bc_copy(slot, (const uint8_t*)buf); bc_tag[block_num % bc_n] = block_num + 1; }
+    return 0;
 }
 
 static uint32_t bbm_blocks(void) { return sb.block_bitmap_blocks ? sb.block_bitmap_blocks : 1; }
@@ -154,6 +187,7 @@ int ycfs_init(void) {
         return -1;
     }
     ps_invalidate();
+    bc_drop_all();
     initialized = 1;
     tx_broken = 0;
     ycfs_journal_replay();
@@ -290,7 +324,9 @@ static int ycfs_lookup_impl(uint32_t dir_inode, const char* name,
 static int raw_write_block(uint32_t block_num, const void* buf) {
     if (tx_broken) return -1;
     uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)block_num * SECTORS_PER_BLOCK;
-    return ata_write_sectors(lba, (uint8_t)SECTORS_PER_BLOCK, buf);
+    int r = ata_write_sectors(lba, (uint8_t)SECTORS_PER_BLOCK, buf);
+    bc_written(block_num, buf, r == 0);
+    return r;
 }
 
 /* Write `count` consecutive blocks starting at `start`. One ATA command (and
@@ -306,7 +342,9 @@ static int raw_write_data_blocks(uint32_t start, uint32_t count, const void* buf
     while (count) {
         uint32_t n = count > WRUN_BLOCKS ? WRUN_BLOCKS : count;
         uint64_t lba = (uint64_t)YCFS_START_LBA + (uint64_t)start * SECTORS_PER_BLOCK;
-        if (ata_write_sectors_nf(lba, (uint8_t)(n * SECTORS_PER_BLOCK), p) != 0) return -1;
+        int r = ata_write_sectors_nf(lba, (uint8_t)(n * SECTORS_PER_BLOCK), p);
+        for (uint32_t i = 0; i < n; i++) bc_written(start + i, p + (uint64_t)i * YCFS_BLOCK_SIZE, r == 0);
+        if (r != 0) return -1;
         start += n; count -= n; p += (uint64_t)n * YCFS_BLOCK_SIZE;
     }
     return 0;
@@ -349,9 +387,12 @@ static int tx_commit_record(uint32_t n, uint64_t seq, uint64_t sum) {       /* o
     tx_record(TX_COMMIT_MAGIC, n, seq, sum);
     return raw_write_block(sb.journal_start_block + 1 + n, tx_blk.b);
 }
+/* Not flushed: the next flush takes it along. A clear that is lost to a power cut leaves the LAST committed change
+ * in the journal, whose blocks are all in place already, so applying it again changes nothing. (Any later change to
+ * those blocks is another transaction, which replaces the journal and flushes first.) */
 static int tx_clear_journal(void) {
     for (uint32_t i = 0; i < YCFS_BLOCK_SIZE; i++) tx_blk.b[i] = 0;
-    return raw_write_block(sb.journal_start_block, tx_blk.b);
+    return raw_write_data_blocks(sb.journal_start_block, 1, tx_blk.b);
 }
 static int tx_write_home(uint32_t n) {
     int r = 0;
@@ -779,6 +820,8 @@ static int64_t ycfs_write_impl(uint32_t inode_num, uint64_t offset, uint32_t siz
         uint32_t fresh = need + (cow ? mapped : 0);
         pool_want = fresh ? fresh + extra : 0;
     }
+    /* An overwrite in place (full disk) must not reach the platter before an earlier journal clear does. */
+    if (size > 0 && !cow && batch_on && is_file) ata_flush_now();
     defer_ptr = 1;   /* pointer-block updates are written once, below */
 
     int failed = 0;

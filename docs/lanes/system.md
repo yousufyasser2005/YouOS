@@ -1,5 +1,11 @@
 # System lane: status (newest first)
 
+## S6: small files faster
+* The filesystem keeps the last 512 blocks it read (2 MB of kernel heap, write-through), and the journal clear no
+  longer flushes on its own. In host measurements, 200 small files copied and removed: about 1/7 of the disk reads
+  and 3/4 of the cache flushes.
+* The kernel link now fails if kernel variables reach 4 MB (programs' memory is mapped there): use `kmalloc`.
+
 ## S5: clicks went to the window underneath
 * Fixed in the desktop core: after closing a window and opening another, two windows could get the same stacking
   number; one was drawn on top and the other took the click. `wm_raise()` now keeps the numbers distinct.

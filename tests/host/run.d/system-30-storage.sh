@@ -172,3 +172,13 @@ echo "== ycfs.py fsck --repair (orphans -> /lost+found, leaks, bad counters, unc
 python3 "$ROOT/tests/host/repair_test.py" > repair.out 2>&1; rc=$?
 grep -E "^  (ok|FAIL)" repair.out | sed 's/^  ok  /  ok    /' | sed 's/^  FAIL  /  FAIL  /'
 [ $rc -eq 0 ] || { fails=$((fails+1)); }
+
+echo "== block cache (small files: fewer disk reads, same contents)"
+head -c 3000 /dev/urandom > bc.bin
+{ echo "mkdir /ycfs/s"; for i in $(seq 1 100); do echo "chunkfile /s/f$i bc.bin 1048576"; done; echo "read /s/f57 bc.out"; for i in $(seq 1 100); do echo "unlink /ycfs/s/f$i"; done; } > bc.txt
+bc_run(){ rm -f bc.img; truncate -s 64M bc.img; python3 "$ROOT/tools/ycfs.py" mkfs bc.img --size 1G --yes >/dev/null; "$W/kh" bc.img script bc.txt 2>&1; }
+with=$(bc_run | grep -o '[0-9]* reads' | grep -o '^[0-9]*'); cmp -s bc.bin bc.out; same=$?
+python3 "$ROOT/tools/ycfs.py" fsck bc.img | grep -q OK; clean=$?
+without=$(NOCACHE=1 bc_run | grep -o '[0-9]* reads' | grep -o '^[0-9]*')
+[ $same -eq 0 ] && [ $clean -eq 0 ] && [ "${with:-999999}" -lt $(( ${without:-0} / 4 )) ] && ok "100 small files copied and removed: $with disk reads with the cache, $without without" || bad "block cache (reads ${with:-?} of ${without:-?}, same=$same clean=$clean)"
+check "kernel: the cache is given heap memory, and the link fails if variables reach 4 MB" "grep -q 'ycfs_cache_enable(kmalloc(' \$ROOT/kernel/arch/x86_64/kernel_main.c && grep -q 'ASSERT(_bss_end <= 0x400000' \$ROOT/kernel/linker.ld"

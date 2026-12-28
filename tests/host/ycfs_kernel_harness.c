@@ -56,7 +56,10 @@ static int die(const char* m) {
     return 1;
 }
 
+/* NOCACHE=1 runs without the block cache, for comparing */
+static unsigned char bc_mem[512 * 4096];
 int main(int argc, char** argv) {
+    if (!getenv("NOCACHE")) ycfs_cache_enable(bc_mem, 512);
     fd = open(argv[1], O_RDWR); if (fd < 0) { perror("open"); return 1; }
     if (ycfs_init() != 0) return die("ycfs_init failed");
     const char* cmd = argv[2];

@@ -157,6 +157,10 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
         vga_puts_color("  [!!] Framebuffer: the bootloader gave none -- the desktop cannot start (black screen)\n", VGA_YELLOW, VGA_BLACK);
 
     heap_init();
+    {   /* the file system's block cache: 2 MB of kernel heap (without it everything still works, only slower) */
+        extern void ycfs_cache_enable(void* mem, uint32_t blocks);
+        ycfs_cache_enable(kmalloc(512 * 4096), 512);
+    }
 
     /* Isolated vmm_get_phys() self-test — added to diagnose a real
      * bug found this session: a heap allocation right after

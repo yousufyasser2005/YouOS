@@ -65,6 +65,8 @@ static void walk(const char* dir) {
 int main(int argc, char** argv) {
     fd = open(argv[1], O_RDWR); if (fd < 0 || argc < 3) return 2;
     const char* op = argv[2];
+    static unsigned char bc_mem[64 * 4096];
+    ycfs_cache_enable(bc_mem, 64);                  /* small, so that entries are evicted too */
     if (ycfs_init() != 0) { printf("mount failed\n"); return 2; }
     if (!strcmp(op, "snap")) {
         walk("/ycfs");

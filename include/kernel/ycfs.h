@@ -140,6 +140,8 @@ typedef struct {
 } __attribute__((packed)) ycfs_dirent_t;
 
 int      ycfs_init(void);
+/* Give the file system `blocks` * 4 KB of memory to cache the blocks it reads (NULL: no cache). */
+void ycfs_cache_enable(void* mem, uint32_t blocks);
 uint32_t ycfs_root_inode(void);
 int      ycfs_lookup(uint32_t dir_inode, const char* name,
                       uint32_t* out_inode, uint32_t* out_type, uint64_t* out_size);

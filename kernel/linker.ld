@@ -39,3 +39,8 @@ SECTIONS {
 
     _kernel_end = .;
 }
+
+/* A program's address space maps the program from 4 MB up, over the kernel's identity mapping: a kernel variable there
+ * would silently be the program's memory. (The initrd after the variables is only read on the kernel's own tables.)
+ * Large buffers come from the kernel heap. */
+ASSERT(_bss_end <= 0x400000, "kernel variables reach past 4 MB: allocate the large one with kmalloc")
