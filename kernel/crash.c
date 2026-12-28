@@ -146,7 +146,7 @@ void crash_handle(registers_t* regs) {
         crash_save();
         SA2(" [RECOVERED]");
         syslog_write("CRASH",smsg);
-        proc->crashed=1;
+        { process_t* l = process_get(proc->tgid); if (l) l->crashed=1; }   /* a thread's fault ends its program */
         proc->state=PROCESS_DEAD;
         process_exit();
         /* unreachable */

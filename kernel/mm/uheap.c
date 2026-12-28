@@ -32,6 +32,27 @@ static int map_range(address_space_t* as, uint64_t from, uint64_t to) {
     return 0;
 }
 
+int uheap_map(address_space_t* as, uint64_t from, uint64_t to) {
+    kspace_t k = kspace_enter();
+    int r = -1;
+    if (pmm_get_stats().free_pages >= (to - from) / PAGE_SIZE + UHEAP_KEEP_FREE) r = map_range(as, from, to);
+    kspace_leave(k);
+    return r;
+}
+
+void uheap_unmap(address_space_t* as, uint64_t from, uint64_t to) {
+    kspace_t k = kspace_enter();
+    unmap_range(as, from, to);
+    kspace_leave(k);
+}
+
+void uheap_poke(address_space_t* as, uint64_t va, uint64_t value) {
+    kspace_t k = kspace_enter();
+    uint64_t pa = vmm_get_phys(as, va);
+    if (pa) *(uint64_t*)UHEAP_PTR(pa) = value;
+    kspace_leave(k);
+}
+
 uint64_t uheap_sbrk(address_space_t* as, uint64_t* brk, int64_t delta) {
     uint64_t old = *brk ? *brk : USER_HEAP_BASE;
     uint64_t used = old - USER_HEAP_BASE;

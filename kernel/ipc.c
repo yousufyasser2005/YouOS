@@ -58,7 +58,7 @@ int ipc_post(const char* name, const void* data, uint32_t len) {
     if (q->count >= IPC_MAX_MSGS) return -1; /* full */
     if (len > IPC_MAX_MSGLEN) len = IPC_MAX_MSGLEN;
     ipc_msg_t* m = &q->msgs[q->tail];
-    m->from_pid = process_current() ? process_current()->pid : 0;
+    m->from_pid = process_current() ? process_current()->tgid : 0;
     m->len = len;
     const uint8_t* src = (const uint8_t*)data;
     for (uint32_t i = 0; i < len; i++) m->data[i] = src[i];

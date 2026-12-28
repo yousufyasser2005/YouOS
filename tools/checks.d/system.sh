@@ -79,3 +79,7 @@ have user/lib/heap.c
 have user/src/heaptest.c
 chk  'sound stream (SYS_AUDIO)'                          SYS_AUDIO                        include/kernel/syscall.h
 have user/src/audiotest.c
+chk  'threads (SYS_THREAD)'                              SYS_THREAD                       include/kernel/syscall.h
+have kernel/proc/thread.c
+have user/lib/thread.h
+have user/src/threadtest.c

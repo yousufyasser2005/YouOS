@@ -161,7 +161,12 @@
 #define AUDIO_STOP     2   /* drop what is queued and start again from 0 */
 #define AUDIO_PAUSE    3   /* (1 = pause, 0 = carry on) */
 #define AUDIO_VOLUME   4   /* (0..100, or -1 to ask) -> the volume */
-#define SYSCALL_COUNT  70
+/* SYS_THREAD(op, a, b, c): threads of the calling program; user programs use lib/thread.h. */
+#define SYS_THREAD     70
+#define THREAD_CREATE  0   /* (stub, fn, arg) -> thread id, or -1. stub is entered with fn and arg on its stack */
+#define THREAD_EXIT    1   /* (value) ends this thread; in the main thread, the program */
+#define THREAD_JOIN    2   /* (id, uint64 *value or 0) waits for it and frees it -> 0, or -1 */
+#define SYSCALL_COUNT  71
 
 void syscall_init(void);
 #endif

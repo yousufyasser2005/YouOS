@@ -16,4 +16,9 @@
 uint64_t uheap_sbrk(address_space_t* as, uint64_t* brk, int64_t delta);
 /* Free every heap page of a dead process (its page tables go with vmm_destroy_user_as). */
 void uheap_free(address_space_t* as, uint64_t* brk);
+/* For thread stacks: zeroed pages at [from, to) (0, or -1 with nothing mapped), their release, and one value
+ * written into another address space (va 8-byte aligned). */
+int  uheap_map(address_space_t* as, uint64_t from, uint64_t to);
+void uheap_unmap(address_space_t* as, uint64_t from, uint64_t to);
+void uheap_poke(address_space_t* as, uint64_t va, uint64_t value);
 #endif

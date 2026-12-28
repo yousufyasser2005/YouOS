@@ -1,5 +1,14 @@
 # System lane: status (newest first)
 
+## S8: threads
+* `lib/thread.h`: `thread_create(fn, arg)`, `thread_join(id, &result)`, `thread_exit`. Up to 16 per program, 64 KB
+  stack each (overflow crashes the program), shared memory, terminal and sound stream, own FPU registers.
+* The program ends when main returns, any thread calls exit or crashes, or it is killed.
+* **`malloc` / `free` are not thread-safe yet** (S10) and there is no mutex yet (S9): allocate from one thread.
+* Kernel: a thread is a `process_t` with `tgid` = its program's pid (`kernel/thread.h`). `getpid` gives the
+  program's pid. At most 64 processes and threads together (there was no limit before).
+* `run threadtest` checks it on the running system.
+
 ## S7: streaming audio (answers the Apps lane's request)
 * `lib/syscall.h`: `audio_write` / `audio_played` / `audio_stop` / `audio_pause` / `audio_volume` (`SYS_AUDIO` 69).
   Signed 16-bit, 48000 Hz, stereo; counts and positions are int16 values (96000 = one second).

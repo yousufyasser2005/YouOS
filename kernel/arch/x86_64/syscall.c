@@ -21,6 +21,7 @@
 #include <kernel/fsstat.h>
 #include <kernel/unlinkv.h>
 #include <kernel/ac97.h>
+#include <kernel/thread.h>
 uint64_t kernel_stack_top  = 0;
 uint64_t kernel_return_rsp = 0;
 static uint8_t syscall_kernel_stack[262144];
@@ -29,8 +30,6 @@ static int path_is_ycfs(const char* p);
 
 static uint64_t sys_exit(uint64_t code,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5){
     (void)code;(void)a2;(void)a3;(void)a4;(void)a5;
-    process_t* p = process_current();
-    p->state = PROCESS_DEAD;
     /* Every real process is now spawned via process_create() (real_exit
      * is set unconditionally there), including the fallback shell's
      * exec command -- the last holdout. The old kernel_exit_jmp_valid
@@ -81,7 +80,8 @@ static uint64_t sys_write(uint64_t fd,uint64_t buf,uint64_t len,uint64_t a4,uint
     if(!s||len==0) return 0;
     if(fd!=1 && fd!=2) return (uint64_t)-1;
 
-    if (process_current()->windowed) {
+    process_t* me = process_leader(process_current());   /* the terminal belongs to the program */
+    if (me->windowed) {
         /* Phase 2: redirect through this process's own output queue
          * instead of the single shared console, chunked to
          * IPC_MAX_MSGLEN per message since ipc_post() deals in whole
@@ -92,7 +92,7 @@ static uint64_t sys_write(uint64_t fd,uint64_t buf,uint64_t len,uint64_t a4,uint
          * change than this redirection is meant to make. A caller that
          * cares can check the returned count against `len`. */
         char qname[24];
-        term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid), 1, qname);   /* a program run from a terminal prints into the terminal's queue */
+        term_queue_name(tty_owner(me->pid, me->tty_pid), 1, qname);   /* a program run from a terminal prints into the terminal's queue */
         uint64_t sent = 0;
         while (sent < len) {
             uint32_t chunk = (uint32_t)(len - sent);
@@ -114,7 +114,8 @@ static uint64_t sys_read(uint64_t fd,uint64_t buf,uint64_t len,uint64_t a4,uint6
     if(fd!=0) return (uint64_t)-1;
     char* b=(char*)buf; uint64_t i=0;
 
-    if (process_current()->windowed) {
+    process_t* me = process_leader(process_current());   /* the terminal belongs to the program */
+    if (me->windowed) {
         /* Phase 2 originally used a busy-spin here (process_yield() and
          * retry immediately, forever, until something's in the queue)
          * -- harmless-looking on paper, but it means a windowed shell
@@ -130,7 +131,7 @@ static uint64_t sys_read(uint64_t fd,uint64_t buf,uint64_t len,uint64_t a4,uint6
          * actually PROCESS_SLEEPING while waiting -- do_switch() can
          * now correctly skip it and reach idle_process. */
         char qname[24];
-        term_queue_name(tty_owner(process_current()->pid, process_current()->tty_pid), 0, qname);
+        term_queue_name(tty_owner(me->pid, me->tty_pid), 0, qname);
         while (i < len) {
             uint8_t c; uint32_t rlen = 0, from = 0;
             if (ipc_recv(qname, &c, &rlen, &from) != 0) { process_sleep(1); continue; }
@@ -147,7 +148,7 @@ static uint64_t sys_read(uint64_t fd,uint64_t buf,uint64_t len,uint64_t a4,uint6
 }
 static uint64_t sys_getpid(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5){
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
-    return process_current()->pid;
+    return process_current()->tgid;
 }
 static uint64_t sys_yield(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5){
     (void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
@@ -364,7 +365,7 @@ static uint64_t sys_spawn(uint64_t path, uint64_t a2, uint64_t a3, uint64_t a4, 
         /* Mode 2: run in the CALLER's terminal. The child prints into the caller's window and reads what is typed
          * there (the caller -- a shell -- waits meanwhile); see kernel/ttyfg.h. If the caller has no terminal
          * (it is a plain console process), the child gets none either. */
-        process_t* me = process_current();
+        process_t* me = process_leader(process_current());
         if (me->windowed) child->tty_pid = tty_owner(me->pid, me->tty_pid);
         else child->windowed = 0;
     }
@@ -397,8 +398,8 @@ static uint64_t sys_spawn(uint64_t path, uint64_t a2, uint64_t a3, uint64_t a4, 
 static uint64_t sys_wait_nonblock(uint64_t pid, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2;(void)a3;(void)a4;(void)a5;
     process_t* p = process_get((uint32_t)pid);
-    if (!p) return (uint64_t)-1;
-    if (p->state != PROCESS_DEAD) return (uint64_t)-2;
+    if (!p || p->pid != p->tgid) return (uint64_t)-1;
+    if (p->awaited || !group_dead(p->pid)) return (uint64_t)-2;
     int was_crashed = p->crashed;      /* read before process_reap() frees it */
     process_reap(p);
     return was_crashed ? 2 : 0;        /* 2: it crashed and was recovered, like sys_exec() */
@@ -457,7 +458,7 @@ static uint64_t sys_fsstat(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
 
 static uint64_t sys_sbrk(uint64_t delta, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a2; (void)a3; (void)a4; (void)a5;
-    process_t* p = process_current();
+    process_t* p = process_leader(process_current());    /* one heap per program */
     return uheap_sbrk(&p->as, &p->heap_end, (int64_t)delta);
 }
 
@@ -646,7 +647,7 @@ static uint64_t sys_get_exec_arg(uint64_t buf, uint64_t bufsize, uint64_t a3, ui
      * launches directly) -- no argument, not an error, since
      * process_t.exec_arg is zero-initialized by kzalloc() in
      * process_create() and scheduler_init(). */
-    const char* src = process_current()->exec_arg;
+    const char* src = process_leader(process_current())->exec_arg;
     uint64_t n = 0;
     while (src[n] && n < bufsize - 1) {
         out[n] = src[n];
@@ -838,12 +839,27 @@ static uint64_t sys_pcm_can_submit(uint64_t a1, uint64_t a2, uint64_t a3, uint64
 static uint64_t sys_play_stream(uint64_t ptr, uint64_t count, uint64_t rate,
                                  uint64_t channels, uint64_t a5) {
     (void)rate; (void)channels; (void)a5;
-    return (uint64_t)(int64_t)ac97_stream_start(process_current()->pid, (const int16_t*)ptr, (uint32_t)count);
+    return (uint64_t)(int64_t)ac97_stream_start(process_current()->tgid, (const int16_t*)ptr, (uint32_t)count);
+}
+/* SYS_THREAD(op, a, b, c): threads (kernel/thread.h). */
+static uint64_t sys_thread(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t a5) {
+    (void)a5;
+    switch (op) {
+    case THREAD_CREATE: return (uint64_t)(int64_t)thread_create(a, b, c);
+    case THREAD_EXIT:   thread_exit(a); return 0;
+    case THREAD_JOIN: {
+        uint64_t v = 0;
+        int r = thread_join((uint32_t)a, &v);
+        if (r == 0 && b) *(uint64_t*)b = v;
+        return (uint64_t)(int64_t)r;
+    }
+    }
+    return (uint64_t)-1;
 }
 /* SYS_AUDIO(op, a, b): the sound stream (ac97.c). */
 static uint64_t sys_audio(uint64_t op, uint64_t a, uint64_t b, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
-    uint32_t pid = process_current()->pid;
+    uint32_t pid = process_current()->tgid;
     switch (op) {
     case AUDIO_WRITE:  return (uint64_t)(int64_t)ac97_audio_write(pid, (const int16_t*)a, b > 0x100000 ? 0x100000u : (uint32_t)b);
     case AUDIO_PLAYED: return ac97_audio_played(pid);
@@ -1076,6 +1092,7 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     [SYS_MODS            ] = sys_mods,
     [SYS_SBRK            ] = sys_sbrk,
     [SYS_AUDIO           ] = sys_audio,
+    [SYS_THREAD          ] = sys_thread,
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

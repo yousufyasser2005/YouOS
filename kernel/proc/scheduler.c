@@ -1,4 +1,4 @@
-#include <kernel/ac97.h>
+#include <kernel/thread.h>
 #include <kernel/process.h>
 #include <kernel/fpu.h>
 #include <kernel/kspace.h>
@@ -83,6 +83,7 @@ void scheduler_init(void) {
     fpu_cpu_init();                     /* before the first ring-3 program */
     process_t* kp = (process_t*)kzalloc(sizeof(process_t));
     kp->pid   = 1;
+    kp->tgid  = 1;
     kp->state = PROCESS_RUNNING;
     kp->name[0]='k'; kp->name[1]='e'; kp->name[2]='r';
     kp->name[3]='n'; kp->name[4]='e'; kp->name[5]='l';
@@ -146,6 +147,7 @@ void scheduler_init(void) {
 
 process_t* process_create(const char* name, void (*entry)(void),
                           address_space_t as) {
+    if (scheduler_process_count() >= MAX_PROCESSES) return 0;   /* the scheduler's searches are bounded by it */
     process_t* p = (process_t*)kzalloc(sizeof(process_t));
     if (!p) return 0;
 
@@ -166,11 +168,12 @@ process_t* process_create(const char* name, void (*entry)(void),
     if (!p->fpu_state) { kfree_aligned(stack_page); kfree(p); return 0; }
 
     p->pid        = next_pid++;
+    p->tgid       = p->pid;
     /* process_current() is always non-null here in practice --
      * scheduler_init() (which sets it) runs long before the first
      * process_create() call anywhere in this codebase -- but guarded
      * defensively anyway, matching this file's general style. */
-    p->parent_pid = process_current() ? process_current()->pid : 0;
+    p->parent_pid = process_current() ? process_current()->tgid : 0;   /* a thread spawns for its program */
     p->state      = PROCESS_READY;
     p->as         = as;
     p->real_exit  = 1;
@@ -212,7 +215,9 @@ static void switch_to(process_t* old, process_t* next) {
      * when switching between two processes that share kernel_as
      * (true for every process today; will matter once real
      * per-process user address spaces exist). */
-    if (next->as.pml4_phys != old->as.pml4_phys) {
+    uint64_t cr3;                   /* what is loaded, which a system call may have changed (sys_exec) */
+    __asm__ volatile ("mov %%cr3, %0" : "=r"(cr3));
+    if (next->as.pml4_phys != (cr3 & PTE_ADDR_MASK)) {
         vmm_switch(&next->as);
     }
 
@@ -437,7 +442,7 @@ void process_ring3_trampoline(void) {
  * rather than duplicating this search. Only one parent can
  * legitimately be waiting for a given pid, so stop at the first
  * match. */
-static void wake_waiter_for(uint32_t pid) {
+void wake_waiter_for(uint32_t pid) {
     if (!process_list) return;
     process_t* p = process_list;
     do {
@@ -494,9 +499,10 @@ static void reap_orphaned_zombies(void) {
         process_t* found = 0;
         process_t* p = process_list;
         do {
-            if (p != current_process && p->state == PROCESS_DEAD) {
+            /* whole programs only, and never the one running: its kernel stack is in use */
+            if (p->tgid != current_process->tgid && p->pid == p->tgid && p->state == PROCESS_DEAD && group_dead(p->tgid)) {
                 process_t* parent = process_get(p->parent_pid);
-                if (!parent || parent->state == PROCESS_DEAD) { found = p; break; }
+                if (!parent || group_dead(parent->tgid)) { found = p; break; }
             }
             p = p->next;
         } while (p != process_list);
@@ -505,16 +511,27 @@ static void reap_orphaned_zombies(void) {
     }
 }
 
-void process_exit(void) {
-    __asm__ volatile ("cli");
-    uint32_t my_pid = current_process->pid;
-    sync_process_died(my_pid);                 /* a dying process must not keep a kernel lock */
-    ac97_process_died(my_pid);                 /* nor go on playing */
+/* The running thread is over: mark it, tell who waits, and never come back. */
+static void leave_cpu(void) {
     current_process->state = PROCESS_DEAD;
-    wake_waiter_for(my_pid);
+    thread_died(current_process);
     reap_orphaned_zombies();
     do_switch();
     while (1) __asm__ volatile ("hlt");
+}
+
+/* Ends the whole program, from whichever of its threads calls (exit, a crash, a deferred kill). */
+void process_exit(void) {
+    __asm__ volatile ("cli");
+    group_end(current_process->tgid);
+    leave_cpu();
+}
+
+void thread_exit(uint64_t value) {
+    __asm__ volatile ("cli");
+    if (current_process->pid == current_process->tgid) process_exit();
+    current_process->exit_value = value;
+    leave_cpu();
 }
 
 /* Forcibly terminates ANOTHER process -- unlike process_exit(), which
@@ -563,22 +580,12 @@ static void kill_tty_attached(uint32_t owner) {
 int process_kill(uint32_t pid) {
     if (pid == 1) return -3;
     process_t* p = process_get(pid);
-    if (!p) return -1;
-    if (p == current_process) return -4;
-    if (p->state == PROCESS_DEAD) return -2;
-    if (p->nointr > 0) {
-        /* The target is inside a critical section (it holds the storage lock, or is waiting for a
-         * disk transfer). Abandoning its stack now would leave that lock held forever and the
-         * filesystem half-updated. Mark the kill instead: it takes effect the moment the process
-         * leaves the section (sched_nointr_leave) or returns from its system call. */
-        p->kill_pending = 1;
-        kill_tty_attached(pid);
-        return 0;
-    }
-    p->state = PROCESS_DEAD;
-    sync_process_died(pid);
-    ac97_process_died(pid);
-    wake_waiter_for(pid);
+    if (!p || p->pid != p->tgid) return -1;             /* a thread is not killed on its own */
+    if (pid == current_process->tgid) return -4;
+    if (group_dead(pid)) return -2;
+    /* A thread inside a critical section (it holds the storage lock, or waits for a disk transfer) cannot be
+     * abandoned there: group_end() marks it, and it ends when it leaves the section or its system call. */
+    group_end(pid);
     kill_tty_attached(pid);
     reap_orphaned_zombies();
     return 0;
@@ -690,7 +697,8 @@ void sched_nointr_leave(void) {
 void process_wait(process_t* child) {
     if (!child) return;
     process_t* self = process_current();
-    while (child->state != PROCESS_DEAD) {
+    child->awaited = 1;
+    while (!group_dead(child->pid)) {
         self->waiting_for_pid = child->pid;
         self->state           = PROCESS_BLOCKED;
         process_yield();
@@ -752,15 +760,17 @@ int process_snapshot(tty_proc_t* out, int max) {
     if (!process_list) return 0;
     process_t* p = process_list;
     do {
-        if (n < max) {
+        if (n < max && p->pid == p->tgid) {              /* programs, not their threads */
             out[n].pid = p->pid; out[n].parent_pid = p->parent_pid; out[n].tty_pid = p->tty_pid;
-            out[n].alive = (p->state != PROCESS_DEAD);
+            out[n].alive = !group_dead(p->pid);
             n++;
         }
         p = p->next;
     } while (p != process_list);
     return n;
 }
+
+process_t* process_first(void) { return process_list; }
 
 process_t* process_get(uint32_t pid) {
     process_t* p = process_list;
@@ -791,6 +801,13 @@ static void process_unlink(process_t* victim) {
     } while (p != process_list);
 }
 
+void process_release(process_t* p) {
+    process_unlink(p);
+    if (p->stack_base) kfree_aligned((void*)p->stack_base);
+    if (p->fpu_state) kfree_aligned(p->fpu_state);
+    kfree(p);
+}
+
 /* Free a dead process's resources: unlink it from process_list, free
 * its kernel stack (kmalloc_aligned()-backed, per process_create()),
 * destroy its address space (vmm_destroy_user_as() already safely
@@ -809,7 +826,8 @@ static void process_unlink(process_t* victim) {
 * which only the caller can know. */
 void process_reap(process_t* child) {
     if (!child) return;
-    if (child->state != PROCESS_DEAD) return;
+    if (child->state != PROCESS_DEAD || !group_dead(child->pid)) return;
+    group_release(child);                   /* its threads first: they share the address space freed below */
     process_unlink(child);
     if (child->stack_base) kfree_aligned((void*)child->stack_base);
     if (child->fpu_state) kfree_aligned(child->fpu_state);

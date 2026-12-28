@@ -71,3 +71,9 @@ echo "== sound stream (real ac97.c against a mock of QEMU's AC97)"
 gcc -g -O1 -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/ac97_test" tests/host/ac97_test.c || { echo "ac97 test build failed"; exit 1; }
 "$W/ac97_test" > "$W/ac97.out" 2>&1; rc=$?; grep -c '^  ok' "$W/ac97.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "sound stream" || { grep -E "FAIL|ERROR|runtime" "$W/ac97.out" | head; bad "sound stream"; }
+
+echo "== threads (real thread.c against a mock scheduler)"
+gcc -g -O1 -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/thread_test" tests/host/thread_test.c kernel/proc/thread.c || { echo "thread test build failed"; exit 1; }
+"$W/thread_test" > "$W/thread.out" 2>&1; rc=$?; grep -c '^  ok' "$W/thread.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "threads" || { grep -E "FAIL|ERROR|runtime" "$W/thread.out" | head; bad "threads"; }
+check "kernel: a switch compares with the page tables actually loaded" "grep -q 'if (next->as.pml4_phys != (cr3 & PTE_ADDR_MASK)) {' kernel/proc/scheduler.c"

@@ -50,7 +50,7 @@ typedef struct {
 #define PROCESS_NAME_MAX    32
 #define PROCESS_STACK_SIZE  (16 * 1024)   /* 16KB kernel stack */
 #define PROCESS_EXEC_ARG_SIZE 256
-#define MAX_PROCESSES       16
+#define MAX_PROCESSES       64          /* processes and threads together */
 
 typedef struct process {
     uint32_t         pid;
@@ -173,6 +173,14 @@ typedef struct process {
     /* appended at the END so nothing before it moves (the context-switch code uses offsets of the fields above) */
     uint64_t         last_progress;  /* tick of this process's last SYS_TICKS call: the desktop makes one per frame, which
                                       * is how the freeze detective (hangdump.h) knows it is alive; 0 = never called */
+    /* ---- threads (kernel/thread.h) ---- */
+    uint32_t         tgid;           /* pid of the process this belongs to; == pid unless it is a thread */
+    uint32_t         tslots;         /* leader: which thread stacks are in use */
+    uint8_t          tslot;          /* thread: which one is its own */
+    uint8_t          exiting;        /* leader: the program is ending */
+    uint8_t          awaited;        /* somebody is in process_wait() for it and will reap it */
+    uint32_t         joiner;         /* thread: the thread that is joining it, 0 = none */
+    uint64_t         exit_value;     /* thread: what it returned */
 } process_t;
 
 void       scheduler_init(void);
@@ -194,6 +202,9 @@ int        process_kill(uint32_t pid); /* forcibly ends another process;
                                         * scheduler.c for the full
                                         * contract and return codes. */
 void       scheduler_tick(void);
+process_t* process_first(void);               /* the circular process list, 0 before there is one */
+void       process_release(process_t* p);     /* unlink a dead entry; free its kernel stack, FPU state and itself */
+void       wake_waiter_for(uint32_t pid);
 
 /* ---- blocking primitives (kernel/proc/scheduler.c) ---- */
 uint32_t   sched_current_pid(void);                    /* 0 until multitasking has started */
