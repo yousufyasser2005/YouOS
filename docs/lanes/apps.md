@@ -21,3 +21,8 @@
 ## A7: double-click works while a copy runs (the request after S5)
 * `fm_fill(1)` now keeps the first click across a reload, matched by `fm_entry_key`. Covers folders, libraries,
   search results and the picture chooser. Notepad's dialogs do not reload this way. Request can be closed.
+
+## A9: FLAC and MP3 decoders (not connected to sound yet)
+* `media/flac.h` (own, integer) and `media/mp3.h` + `mp3_fp.c` (minimp3, CC0, `docs/licenses/minimp3.txt`),
+  both streamed. Waiting for streaming audio (`apps-requests.md`) to be heard.
+* `mp3_fp.o` is now in the desktop; `mp3_next` needs about 17 KB of stack. Rate conversion to 48 kHz is still to do.
