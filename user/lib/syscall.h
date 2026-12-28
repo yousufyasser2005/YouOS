@@ -175,6 +175,27 @@ static inline unsigned int sys_ac97_debug(unsigned int which){
 static inline unsigned int sys_stream_played_samples(void){
     return sys_ac97_debug(12); }
 
+/* syscall 69 -- the sound stream: signed 16-bit, 48000 Hz, stereo (left, right, ...). `count` and positions are in
+ * int16 values (96000 = one second). One program owns it at a time, and it stops when that program ends.
+ *   audio_write   does not block: takes what fits (about 1.3 s) and returns how many; 0 = full, -1 = no sound card
+ *                 or another program is playing. The first write starts playback; if it runs empty there is
+ *                 silence and the next write carries on.
+ *   audio_played  values heard since the stream started; never goes back
+ *   audio_stop    drops what is queued and resets the position: call it before a new song
+ *   audio_pause   1 = pause, 0 = carry on from the same place
+ *   audio_volume  0..100 sets it (for all sound), -1 only asks */
+#define SYS_AUDIO 69
+static inline int audio_write(const short* samples, unsigned int count){
+    return (int)_sc(SYS_AUDIO,0,(uint64_t)samples,(uint64_t)count,0,0); }
+static inline unsigned int audio_played(void){
+    return (unsigned int)_sc(SYS_AUDIO,1,0,0,0,0); }
+static inline int audio_stop(void){
+    return (int)_sc(SYS_AUDIO,2,0,0,0,0); }
+static inline int audio_pause(int on){
+    return (int)_sc(SYS_AUDIO,3,(uint64_t)on,0,0,0); }
+static inline int audio_volume(int percent){
+    return (int)_sc(SYS_AUDIO,4,(uint64_t)(int64_t)percent,0,0,0); }
+
 /* syscall 42 -- get_exec_arg: fetch the optional argument string this
  * process was sys_exec'd with (e.g. a script path for "mpy"). Empty
  * string if none was given. Returns the string length written. */

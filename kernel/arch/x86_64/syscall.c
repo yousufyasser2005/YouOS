@@ -20,6 +20,7 @@
 #include <kernel/keyev.h>
 #include <kernel/fsstat.h>
 #include <kernel/unlinkv.h>
+#include <kernel/ac97.h>
 uint64_t kernel_stack_top  = 0;
 uint64_t kernel_return_rsp = 0;
 static uint8_t syscall_kernel_stack[262144];
@@ -836,10 +837,21 @@ static uint64_t sys_pcm_can_submit(uint64_t a1, uint64_t a2, uint64_t a3, uint64
 }
 static uint64_t sys_play_stream(uint64_t ptr, uint64_t count, uint64_t rate,
                                  uint64_t channels, uint64_t a5) {
-    (void)a5;
-    extern int ac97_stream_start(const int16_t*, uint32_t, uint32_t, uint8_t);
-    return (uint64_t)(int64_t)ac97_stream_start((const int16_t*)ptr, (uint32_t)count,
-                                                 (uint32_t)rate, (uint8_t)channels);
+    (void)rate; (void)channels; (void)a5;
+    return (uint64_t)(int64_t)ac97_stream_start(process_current()->pid, (const int16_t*)ptr, (uint32_t)count);
+}
+/* SYS_AUDIO(op, a, b): the sound stream (ac97.c). */
+static uint64_t sys_audio(uint64_t op, uint64_t a, uint64_t b, uint64_t a4, uint64_t a5) {
+    (void)a4; (void)a5;
+    uint32_t pid = process_current()->pid;
+    switch (op) {
+    case AUDIO_WRITE:  return (uint64_t)(int64_t)ac97_audio_write(pid, (const int16_t*)a, b > 0x100000 ? 0x100000u : (uint32_t)b);
+    case AUDIO_PLAYED: return ac97_audio_played(pid);
+    case AUDIO_STOP:   return (uint64_t)(int64_t)ac97_audio_stop(pid);
+    case AUDIO_PAUSE:  return (uint64_t)(int64_t)ac97_audio_pause(pid, a != 0);
+    case AUDIO_VOLUME: return (uint64_t)(int64_t)ac97_audio_volume((int)(int64_t)a);
+    }
+    return (uint64_t)-1;
 }
 static uint64_t sys_stream_active(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
@@ -1063,6 +1075,7 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     [SYS_RTCSET          ] = sys_rtcset,
     [SYS_MODS            ] = sys_mods,
     [SYS_SBRK            ] = sys_sbrk,
+    [SYS_AUDIO           ] = sys_audio,
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

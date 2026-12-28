@@ -16,7 +16,7 @@ cd "$ROOT"
 say()  { printf '\n=== %s\n' "$*"; }
 fail() { printf '\n*** FAILED at: %s\n' "$*" >&2; exit 1; }
 
-PROGS="hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest heaptest"
+PROGS="hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest heaptest audiotest"
 
 say "your source tree"
 [ -f VERSION ] && echo "  version file: $(cat VERSION)" || echo "  (no VERSION file: this tree predates v3)"

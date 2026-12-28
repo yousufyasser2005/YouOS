@@ -1,3 +1,4 @@
+#include <kernel/ac97.h>
 #include <kernel/process.h>
 #include <kernel/fpu.h>
 #include <kernel/kspace.h>
@@ -508,6 +509,7 @@ void process_exit(void) {
     __asm__ volatile ("cli");
     uint32_t my_pid = current_process->pid;
     sync_process_died(my_pid);                 /* a dying process must not keep a kernel lock */
+    ac97_process_died(my_pid);                 /* nor go on playing */
     current_process->state = PROCESS_DEAD;
     wake_waiter_for(my_pid);
     reap_orphaned_zombies();
@@ -575,6 +577,7 @@ int process_kill(uint32_t pid) {
     }
     p->state = PROCESS_DEAD;
     sync_process_died(pid);
+    ac97_process_died(pid);
     wake_waiter_for(pid);
     kill_tty_attached(pid);
     reap_orphaned_zombies();

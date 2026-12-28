@@ -66,3 +66,8 @@ for t in uheap heap; do
 done
 check "kernel: page tables are only touched on the kernel's own tables (reaping, kernel heap growth)" "grep -q 'kspace_t k = kspace_enter();' kernel/proc/scheduler.c && grep -q 'kspace_leave(k);' kernel/proc/scheduler.c && grep -q 'heap_expand_in_kernel_space(bytes);' kernel/mm/heap.c"
 check "userspace: heap.c and heaptest.c need no libc" "( cd user && for f in lib/heap.c src/heaptest.c; do gcc \$UF -c \$f -o \$W/h_\$(basename \$f .c).o || exit 1; done && ld -r \$W/h_heap.o \$W/h_heaptest.o -o \$W/h_all.o && [ -z \"\$(nm -u \$W/h_all.o)\" ] )"
+
+echo "== sound stream (real ac97.c against a mock of QEMU's AC97)"
+gcc -g -O1 -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/ac97_test" tests/host/ac97_test.c || { echo "ac97 test build failed"; exit 1; }
+"$W/ac97_test" > "$W/ac97.out" 2>&1; rc=$?; grep -c '^  ok' "$W/ac97.out" | sed 's/^/  checks passed: /'
+[ $rc -eq 0 ] && ok "sound stream" || { grep -E "FAIL|ERROR|runtime" "$W/ac97.out" | head; bad "sound stream"; }

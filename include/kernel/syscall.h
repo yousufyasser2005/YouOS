@@ -153,7 +153,15 @@
 /* SYS_MODS() -> the modifier keys held right now: 1 Shift, 2 Ctrl, 4 Alt. For clicks; key events carry their own. */
 #define SYS_MODS          67
 #define SYS_SBRK       68
-#define SYSCALL_COUNT  69
+/* SYS_AUDIO(op, a, b): one stream of signed 16-bit 48000 Hz stereo, owned by one program; it stops when that program
+ * ends. -1: no sound card, or another program is playing. */
+#define SYS_AUDIO      69
+#define AUDIO_WRITE    0   /* (samples, count of int16 values) -> how many were taken, 0 = full; never blocks */
+#define AUDIO_PLAYED   1   /* -> values heard since the stream started */
+#define AUDIO_STOP     2   /* drop what is queued and start again from 0 */
+#define AUDIO_PAUSE    3   /* (1 = pause, 0 = carry on) */
+#define AUDIO_VOLUME   4   /* (0..100, or -1 to ask) -> the volume */
+#define SYSCALL_COUNT  70
 
 void syscall_init(void);
 #endif

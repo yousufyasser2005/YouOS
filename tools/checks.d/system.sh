@@ -77,3 +77,5 @@ chk  'user heap (SYS_SBRK)'                             SYS_SBRK                
 have kernel/mm/uheap.c
 have user/lib/heap.c
 have user/src/heaptest.c
+chk  'sound stream (SYS_AUDIO)'                          SYS_AUDIO                        include/kernel/syscall.h
+have user/src/audiotest.c

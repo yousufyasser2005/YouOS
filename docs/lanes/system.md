@@ -1,5 +1,16 @@
 # System lane: status (newest first)
 
+## S7: streaming audio (answers the Apps lane's request)
+* `lib/syscall.h`: `audio_write` / `audio_played` / `audio_stop` / `audio_pause` / `audio_volume` (`SYS_AUDIO` 69).
+  Signed 16-bit, 48000 Hz, stereo; counts and positions are int16 values (96000 = one second).
+* `audio_write` never blocks and holds about 1.3 s: call it every frame until it returns 0 or you have no more.
+  Call `audio_stop()` before a new song (it resets the position). -1: no sound card, or another program is playing.
+* The stream stops when its program ends. The volume is for all sound and stays.
+* `sys_play_stream` works as before (one clip of at most 122880 values, rate and channels ignored), on the same
+  engine, and replaces whatever is playing. So the video player's mono audio still plays too fast: converting it to
+  48 kHz stereo is Apps work.
+* `run audiotest` checks it on the running system.
+
 ## S6: small files faster
 * The filesystem keeps the last 512 blocks it read (2 MB of kernel heap, write-through), and the journal clear no
   longer flushes on its own. In host measurements, 200 small files copied and removed: about 1/7 of the disk reads

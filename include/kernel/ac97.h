@@ -42,8 +42,15 @@ int ac97_can_submit(void);
  * ENTIRE PCM buffer into kernel memory and plays it back, refilling
  * the ring from the AC97 completion interrupt itself rather than a
  * userspace poll loop. Returns 0 on success. */
-int ac97_stream_start(const int16_t* samples, uint32_t total_samples,
-                       uint32_t sample_rate, uint8_t channels);
+/* see SYS_AUDIO in syscall.h; pid = the calling program */
+int ac97_audio_write(uint32_t pid, const int16_t* samples, uint32_t count);
+uint32_t ac97_audio_played(uint32_t pid);
+int ac97_audio_stop(uint32_t pid);
+int ac97_audio_pause(uint32_t pid, int on);
+int ac97_audio_volume(int percent);
+void ac97_process_died(uint32_t pid);
+
+int ac97_stream_start(uint32_t pid, const int16_t* samples, uint32_t total_samples);
 /* Non-blocking: 1 while a stream is still playing (including ring
  * drain of the final buffer), 0 once fully finished. */
 int ac97_stream_is_playing(void);
