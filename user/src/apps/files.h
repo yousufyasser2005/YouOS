@@ -195,7 +195,7 @@ static int fm_is_text_name(const char*n){
 }
 static int fm_is_zip_name(const char*n){return fm_name_has_ext(n,"zip");}
 static int fm_is_media_name(const char*n){
-    return fm_name_has_ext(n,"wav")||fm_name_has_ext(n,"png")||fm_name_has_ext(n,"jpg")||fm_name_has_ext(n,"jpeg")||fm_name_has_ext(n,"ymjp")||fm_name_has_ext(n,"gif")||fm_name_has_ext(n,"webp");
+    return fm_name_has_ext(n,"wav")||fm_name_has_ext(n,"mp3")||fm_name_has_ext(n,"flac")||fm_name_has_ext(n,"png")||fm_name_has_ext(n,"jpg")||fm_name_has_ext(n,"jpeg")||fm_name_has_ext(n,"ymjp")||fm_name_has_ext(n,"gif")||fm_name_has_ext(n,"webp");
 }
 static int fm_is_image_name(const char*n){return ch_is_image_name(n);}
 /* The right-click menu for the current selection (a picture also gets "Set as wallpaper"). */

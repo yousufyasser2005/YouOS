@@ -18,8 +18,10 @@
 typedef struct { unsigned long long opaque[1024]; } mp3_state_t;
 typedef struct { int bytes, channels, rate; } mp3_frame_t;
 
-void mp3_reset(mp3_state_t* s);
-int  mp3_frame(mp3_state_t* s, const unsigned char* in, int len, short* pcm, mp3_frame_t* out);
+/* Weak: a build without mp3_fp.c (some desktop tests) still links, and audio_src.h
+ * then says MP3 is not included. The OS build links mp3_fp.o. */
+void mp3_reset(mp3_state_t* s) __attribute__((weak));
+int  mp3_frame(mp3_state_t* s, const unsigned char* in, int len, short* pcm, mp3_frame_t* out) __attribute__((weak));
 
 /* Up to cap bytes into buf: 0 = end of file, < 0 = failed. */
 typedef long (*mp3_read_fn)(void* ctx, unsigned char* buf, unsigned int cap);

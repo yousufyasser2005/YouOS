@@ -128,6 +128,7 @@ static int vid_has_audio=0; /* true only if THIS clip has an embedded
                               * draw_videoplayer_content). */
 
 static void open_videoplayer(const char*path, const char*shortname){
+    ap_close();   /* now, not on the next frame: stopping the music later would cut the video's own sound */
     u64 fd=sys_open(path,0);
     if((s64)fd<0){tprint("VID: open failed");return;}
     u32 got=0;
@@ -260,29 +261,34 @@ static void draw_videoplayer_content(int wi){
     }
 }
 
-/* Audio has no visual content, just a filename and a status line, plus
- * a decorative "now playing" bar animation — NOT audio-reactive (no
- * easy access to sample amplitudes from userspace here), purely a
- * pleasant idle animation confirming the window is alive, same spirit
- * as most "now playing" UI conventions where visualizers are often
- * decorative anyway. */
+/* A sound: its name, where it is, and Play / Pause. The position is what has been heard. */
+static int ap_put_time(char*o,int p,u32 ms){
+    u32 sec=ms/1000;
+    p=fmz_put_u64(o,p,sec/60);o[p++]=':';o[p++]=(char)('0'+sec%60/10);o[p++]=(char)('0'+sec%10);
+    return p;
+}
 static void draw_media_audio_content(int wi){
     Win*w=&wins[wi];
     int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;
     rect(x,y,cw,ch,0x0D1117);
-
     text(x+16,y+16,media_filename,TEXT,0x0D1117);
-    const char*status=wav_playing?"Playing...":"Finished";
+    if(!ap.src)return;
+    const char*status=!wav_playing?"Finished":ap.paused?"Paused":"Playing...";
     text(x+16,y+36,status,wav_playing?cfg_accent:DIM,0x0D1117);
 
-    if(wav_playing){
-        int bars=12,bw2=8,gap=6;
-        int base_x=x+16,base_y=y+ch-24;
-        for(int b=0;b<bars&&base_x+b*(bw2+gap)+bw2<x+cw;b++){
-            int h=6+(int)((sys_ticks()/3+(u64)b*5)%18);
-            rect(base_x+b*(bw2+gap),base_y-h,bw2,h,cfg_accent);
-        }
-    }
+    u32 ms=wav_playing?audio_played()/96:ap.written/96,len=ap.src->length_ms;
+    if(len&&(ms>len||!wav_playing))ms=len;              /* the length of some MP3s is an estimate */
+    int bx=x+16,bw=cw-32,by=y+62;
+    rect(bx,by,bw,6,0x21262D);
+    if(len)rect(bx,by,(int)((u64)ms*(u64)bw/len),6,cfg_accent);
+    char t[40];int p=ap_put_time(t,0,ms);
+    if(len){t[p++]=' ';t[p++]='/';t[p++]=' ';p=ap_put_time(t,p,len);}
+    t[p]=0;text(x+16,y+76,t,DIM,0x0D1117);
+
+    int kx=w->x+AP_BTN_X,ky=w->y+w->h-AP_BTN_UP;
+    int hov=in_box(mouse_x,mouse_y,kx,ky,AP_BTN_W,AP_BTN_H);
+    rect(kx,ky,AP_BTN_W,AP_BTN_H,hov?0x21262D:0x161B22);outline(kx,ky,AP_BTN_W,AP_BTN_H,BORDER);
+    text(kx+12,ky+4,!wav_playing?"Replay":ap.paused?"Play":"Pause",TEXT,hov?0x21262D:0x161B22);
 }
 
 static void draw_mediaplayer_content(int wi){
@@ -299,7 +305,7 @@ static void draw_mediaplayer_content(int wi){
  * the loaders' own messages go to the built-in terminal, which may not even be open, so a failure used to be silent. */
 static void open_media_player(const char*path, const char*shortname){
     char ext[LIB_EXT_MAX+1];lib_extension(shortname,ext);
-    int is_wav=fmv_pstreq(ext,"wav"),is_png=fmv_pstreq(ext,"png"),is_jpeg=fmv_pstreq(ext,"jpg")||fmv_pstreq(ext,"jpeg"),is_ymjp=fmv_pstreq(ext,"ymjp"),is_gif=fmv_pstreq(ext,"gif"),is_webp=fmv_pstreq(ext,"webp");
+    int is_wav=fmv_pstreq(ext,"wav")||fmv_pstreq(ext,"mp3")||fmv_pstreq(ext,"flac"),is_png=fmv_pstreq(ext,"png"),is_jpeg=fmv_pstreq(ext,"jpg")||fmv_pstreq(ext,"jpeg"),is_ymjp=fmv_pstreq(ext,"ymjp"),is_gif=fmv_pstreq(ext,"gif"),is_webp=fmv_pstreq(ext,"webp");
     unsigned tp0=tprint_total;u64 t0=sys_ticks();media_ok=0;
     if(is_wav) play_wav_file(path,shortname);
     else if(is_png||is_jpeg||is_gif||is_webp) open_imgview(path,shortname);

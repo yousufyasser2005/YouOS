@@ -26,6 +26,8 @@ typedef struct { const char* path; const unsigned char* data; int len; int pos; 
 static FakeFile FFILES[4]; static char last_dbglog[300]; static int n_fake_reads;
 static const unsigned char TINY_ZIP[] = {80,75,3,4,20,0,0,0,0,0,0,0,129,93,122,122,111,237,3,0,0,0,3,0,0,0,5,0,0,0,97,46,116,120,116,104,105,10,80,75,1,2,20,3,20,0,0,0,0,0,0,0,129,93,122,122,111,237,3,0,0,0,3,0,0,0,5,0,0,0,0,0,0,0,0,0,0,0,128,1,0,0,0,0,97,46,116,120,116,80,75,5,6,0,0,0,0,1,0,1,0,51,0,0,0,38,0,0,0,0,0};   /* one stored file, a.txt = "hi\n" */
 static char last_chunk_path[240]; static int last_chunk_len;
+/* a stand-in for the sound stream (syscall 69): holds `room` values until "played" */
+static unsigned snd_written, snd_played, snd_room = 124800, snd_stops; static int snd_paused, snd_dead; static short snd_first[4];
 static void build_fake_files(void) {
     memcpy(fake_wav, "RIFF", 4); *(uint32_t*)(fake_wav + 4) = 36 + 4000; memcpy(fake_wav + 8, "WAVEfmt ", 8); *(uint32_t*)(fake_wav + 16) = 16;
     *(uint16_t*)(fake_wav + 20) = 1; *(uint16_t*)(fake_wav + 22) = 2; *(uint32_t*)(fake_wav + 24) = 44100; *(uint32_t*)(fake_wav + 28) = 44100 * 4;
@@ -101,6 +103,15 @@ uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
     if (n == 53 && a >= 40 && a < 44) return (uint64_t)FFILES[a - 40].len;                 /* SYS_FSIZE of a fake file */
     if (n == 52 && a >= 40 && a < 44) { FFILES[a - 40].pos = (int)b; return b; }           /* SYS_FSEEK (from the start) */
     if (n == 54) { snprintf(last_chunk_path, sizeof last_chunk_path, "%s", (const char*)a); last_chunk_len = (int)c; return c; }   /* SYS_SAVECHUNK */
+    if (n == 69) {
+        if (a == 0) { if (snd_dead) return (uint64_t)-1; unsigned can = snd_room - (snd_written - snd_played), k = c < can ? (unsigned)c : can;
+                      if (!snd_written && k >= 4) memcpy(snd_first, (const void*)b, 8);
+                      snd_written += k; return k; }
+        if (a == 1) return snd_played;
+        if (a == 2) { snd_written = snd_played = 0; snd_paused = 0; snd_stops++; return 0; }
+        if (a == 3) { snd_paused = (int)b; return 0; }
+        return 100;
+    }
     if (n == 15) return fake_ticks;                  /* SYS_TICKS */
     if (n == 26) return (uint64_t)-1;                /* SYS_READDIR2: not needed, the extended listing works */
     if (n == 25) { snprintf(last_rename_from, sizeof last_rename_from, "%s", (const char*)a); snprintf(last_rename_to, sizeof last_rename_to, "%s", (const char*)b); n_rename++; return 0; }
@@ -441,6 +452,44 @@ int main(void) {
         FFILES[3].path = 0;
         open_imgview("/ycfs/bad.png", "bad.png");
         expect(imgview.px == kept && !strcmp(wins[media_win].title, "move.GIF"), "a bad file leaves the shown picture alone");
+    }
+
+    printf("== Sound player\n");
+    {
+        static unsigned char SONG[44 + 48000 * 4 * 3];          /* 3 s of 48 kHz stereo WAV */
+        unsigned bytes = sizeof SONG - 44;
+        memcpy(SONG, "RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0\x80\xbb\0\0\0\xee\x02\0\x04\0\x10\0data", 40);
+        memcpy(SONG + 40, &bytes, 4);
+        for (unsigned i = 44; i < sizeof SONG; i += 4) { SONG[i + 1] = 1; SONG[i + 3] = 2; }
+        FFILES[3].path = "/ycfs/Song.WAV"; FFILES[3].data = SONG; FFILES[3].len = sizeof SONG; FFILES[3].pos = 0;
+        #define PRESS() do { Win *pw = &wins[media_win]; focused = media_win; mouse_x = pw->x + AP_BTN_X + 5; mouse_y = pw->y + pw->h - AP_BTN_UP + 5; mouse_btn = 1; wav_poll(); mouse_btn = 0; wav_poll(); } while (0)
+        mouse_btn = 0; snd_written = snd_played = 0;
+        open_media_player("/ycfs/Song.WAV", "Song.WAV");
+        expect(media_ok && media_kind == 3 && wav_playing && wins[media_win].visible && fm_is_media_name("a.mp3") && fm_is_media_name("a.flac"), "a WAV opens the player and starts");
+        expect(snd_written > 0 && snd_written <= 4096 + AP_PER_FRAME + AP_OUT, "the first frame decodes only a little");
+        wav_poll(); wav_poll(); wav_poll();
+        expect(snd_written == snd_room && snd_first[0] == 256 && snd_first[1] == 512, "the stream is filled with the file's samples");
+        expect(ap.src->length_ms == 3000, "its length is known");
+        for (u64 i = 0; i < FB_W * FB_H; i++) buf[i] = 0;
+        snd_played = 96000; wav_poll(); draw_media_audio_content(media_win);
+        {   Win *pw = &wins[media_win]; int by = pw->y + TITLEBAR_H + 62 + 3, bx = pw->x + 16, bw = pw->w - 32;
+            expect(pxl(bx + bw / 4, by) == cfg_accent && pxl(bx + bw / 2, by) != cfg_accent, "the bar shows one second of three"); }
+        PRESS(); expect(snd_paused == 1 && ap.paused, "Pause pauses");
+        PRESS(); expect(snd_paused == 0 && !ap.paused, "Play carries on");
+        focused = -1; mouse_btn = 1; wav_poll(); mouse_btn = 0; wav_poll(); expect(!ap.paused, "a click while another window is in front does nothing");
+        for (int i = 0; i < 40 && wav_playing; i++) { snd_played = snd_written; wav_poll(); }
+        expect(!wav_playing && snd_written == 3 * 96000, "every sample is delivered, then it is finished");
+        unsigned stops = snd_stops; PRESS();
+        expect(wav_playing && snd_stops > stops && snd_written > 0, "Replay starts from the beginning");
+        wins[media_win].visible = 0; stops = snd_stops; wav_poll();
+        expect(!ap.file && !wav_playing && snd_stops > stops, "closing the window stops the sound and frees it");
+        wins[media_win].visible = 1;
+        snd_dead = 1; FFILES[3].pos = 0; open_media_player("/ycfs/Song.WAV", "Song.WAV");
+        expect(!media_ok && !ap.file && !wav_playing, "no sound card: it says so and keeps nothing");
+        snd_dead = 0; FFILES[3].pos = 0; open_media_player("/ycfs/Song.WAV", "Song.WAV");
+        int was_on = ap.file != 0; open_videoplayer("/ycfs/none.ymjp", "none.ymjp");
+        expect(was_on && !ap.file && !wav_playing, "opening a video stops the music before the video's own sound starts");
+        FFILES[3].path = 0;
     }
 
     printf("\n%d checks, %d failed\n", checks, failures);

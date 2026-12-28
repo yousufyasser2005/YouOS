@@ -31,3 +31,8 @@
 * Both open from the File Manager; animated GIFs play (driven by `wav_poll`, so no `desktop.c` change) and
   stop when the window closes. Lossy and animated WebP are reported as unsupported.
 * Wallpaper, the picture chooser and thumbnails still know only BMP / PNG / JPEG.
+
+## A11: the media player plays WAV, FLAC and MP3 (uses S7)
+* Any length up to 64 MiB, converted to 48 kHz stereo, fed to `audio_write` from `wav_poll`; Play / Pause,
+  position bar, Replay. No seeking yet. The video player's sound still goes through `sys_play_stream`.
+* The desktop test builds now link `mp3_fp.c` (`apps-40-desktop.sh`). S7 seen; the request is answered.

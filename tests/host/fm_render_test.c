@@ -387,8 +387,9 @@ int main(void) {
         expect(media_ok && notif_count == n0 && wav_playing, "a good WAV starts playing, with no notification");
         expect(strstr(last_dbglog, "[media] tone.wav: opened in ") != 0 && strstr(last_dbglog, " ms") != 0, "...and the serial log records it with the time it took");
         n0 = notif_count; open_media_player("/ycfs/tone.wav", "tone.wav");
-        expect(!media_ok && notif_count == n0 + 1 && !strncmp(NTITLE(notif_count - 1), "Cannot open tone.wav", 20) && strstr(notif_msg[notif_count - 1], "already playing") != 0, "a second WAV while one plays: a notification says it is already playing (it used to be ignored silently)");
-        expect(strstr(last_dbglog, "FAILED (WAV: already playing, ignored) after ") != 0, "...and the serial log says FAILED with the reason");
+        expect(media_ok && notif_count == n0 && wav_playing, "opening a sound while one plays switches to it");
+        open_media_player("/ycfs/absent.wav", "absent.wav");
+        expect(!media_ok && wav_playing, "a sound that cannot be opened leaves the current one playing");
         wav_playing = 0;
         n0 = notif_count; int wc = win_count; int r0 = n_fake_reads; open_media_player("/ycfs/pic.png", "pic.png");
         expect(media_ok && media_win >= 0 && notif_count == n0 && strstr(last_dbglog, "[media] pic.png: opened in ") != 0, "a good PNG opens a viewer window");
