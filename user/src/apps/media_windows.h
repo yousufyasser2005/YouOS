@@ -7,6 +7,18 @@
 
 #define IMG_MAX_FILE (16*1024*1024)
 static imgload_t imgview;          /* the fitted picture now shown */
+static imganim_t imganim;          /* running while an animated GIF is shown */
+static u64 imganim_due;            /* tick of the next frame */
+
+static void imgview_wait(u32 ms){u64 t=ms/10;if(t<2)t=2;imganim_due=sys_ticks()+t;}
+/* Called every frame by wav_poll(). A closed or re-used window ends the animation. */
+static void imgview_tick(void){
+    if(!img_anim_running(&imganim))return;
+    if(media_kind!=1||media_win<0||media_win>=win_count||!wins[media_win].visible){img_anim_close(&imganim);return;}
+    if(wins[media_win].minimized||sys_ticks()<imganim_due)return;
+    u32 ms=img_anim_step(&imganim,&imgview);
+    if(ms)imgview_wait(ms);
+}
 
 /* open_media_player() turns the last line printed here into the notification. */
 static void img_say(const char*why){
@@ -34,8 +46,8 @@ static void open_imgview(const char*path, const char*shortname){
     int max_w=(int)FB_W-60, max_h=(int)FB_H-TITLEBAR_H-60;
     imgload_t im;
     const char*why=got==(u32)size?img_load(file,got,(u32)max_w,(u32)max_h,&im):"read failed";
-    free(file);
-    if(why){img_say(why);return;}
+    if(why){free(file);img_say(why);return;}
+    img_anim_close(&imganim);
     free(imgview.px);imgview=im;
     media_kind=1;
 
@@ -48,7 +60,7 @@ static void open_imgview(const char*path, const char*shortname){
         focused=media_win;
     } else {
         int i=wm_new(WIN_MEDIAPLAYER,180,90,ww,wh,"Media Player",PURPLE);
-        if(i<0){img_say("too many windows open");return;}
+        if(i<0){free(file);img_say("too many windows open");return;}
         media_win=i;
     }
     /* a large picture would hang off the screen at the usual position */
@@ -56,6 +68,8 @@ static void open_imgview(const char*path, const char*shortname){
     if(wins[media_win].y+wh>(int)FB_H)wins[media_win].y=((int)FB_H-wh)/2;
     u8_copy(wins[media_win].title,31,shortname,30);
     media_ok=1;
+    u32 ms=img_anim_open(&imganim,file,got,&imgview);        /* frees the file unless it animates */
+    if(ms)imgview_wait(ms);
 }
 
 static void draw_imgview_content(int wi){
@@ -285,10 +299,10 @@ static void draw_mediaplayer_content(int wi){
  * the loaders' own messages go to the built-in terminal, which may not even be open, so a failure used to be silent. */
 static void open_media_player(const char*path, const char*shortname){
     char ext[LIB_EXT_MAX+1];lib_extension(shortname,ext);
-    int is_wav=fmv_pstreq(ext,"wav"),is_png=fmv_pstreq(ext,"png"),is_jpeg=fmv_pstreq(ext,"jpg")||fmv_pstreq(ext,"jpeg"),is_ymjp=fmv_pstreq(ext,"ymjp");
+    int is_wav=fmv_pstreq(ext,"wav"),is_png=fmv_pstreq(ext,"png"),is_jpeg=fmv_pstreq(ext,"jpg")||fmv_pstreq(ext,"jpeg"),is_ymjp=fmv_pstreq(ext,"ymjp"),is_gif=fmv_pstreq(ext,"gif"),is_webp=fmv_pstreq(ext,"webp");
     unsigned tp0=tprint_total;u64 t0=sys_ticks();media_ok=0;
     if(is_wav) play_wav_file(path,shortname);
-    else if(is_png||is_jpeg) open_imgview(path,shortname);
+    else if(is_png||is_jpeg||is_gif||is_webp) open_imgview(path,shortname);
     else if(is_ymjp) open_videoplayer(path,shortname);
     else tprint("unrecognized file type");
     u64 ms=(sys_ticks()-t0)*10;                          /* 100 ticks per second */

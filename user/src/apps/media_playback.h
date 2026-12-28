@@ -184,7 +184,9 @@ static void wav_scan_file(const char*path){
     l2[li2]=0;tprint(l2);
 }
 
+static void imgview_tick(void);   /* media_windows.h: animated pictures share this once-a-frame call */
 static void wav_poll(void){
+    imgview_tick();
     if(!wav_playing)return;
     if(sys_stream_active())return; /* kernel is still IRQ-feeding the ring */
     wav_playing=0;

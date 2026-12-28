@@ -57,7 +57,40 @@ int main(int argc, char** argv) {
     img_shrink(src, 4, 4, out, 1, 1);
     ck(out[0] == IMG_BACKGROUND, "transparency shows the background");
 
-    ck(!strcmp(go("anim.gif", 100, 100, &a), "not a JPEG or PNG picture") && !a.px, "another format is named as such");
+    ck(!strcmp(go("m441.mp3", 100, 100, &a), "not a picture this viewer knows") && !a.px, "another format is named as such");
+    ck(!*go("wmix42.webp", 500, 500, &a) && !*go("wmix42_webp.png", 500, 500, &b) && a.w == b.w && a.h == b.h &&
+       !memcmp(a.px, b.px, (size_t)a.w * a.h * 4), "lossless WebP opens like the same pixels as PNG");
+    free(a.px); free(b.px);
+    ck(!strcmp(go("wlossy.webp", 100, 100, &a), "lossy WebP is not supported yet") &&
+       !strcmp(go("wanim.webp", 100, 100, &a), "animated WebP is not supported yet") && !a.px, "other WebP kinds are named");
+    {
+        /* anim.gif: 4x4, NETSCAPE count 7, frame times 200, 50, 100 (given as 0), 50 ms */
+        u32 n; u8* d = load("anim.gif", &n);
+        imganim_t an = {0};
+        u8* owned = malloc(n); memcpy(owned, d, n);
+        int ok = !img_load(d, n, 100, 100, &a) && a.w == 4 && a.h == 4 && a.px[5] == 0xFF0000;
+        u32 ms = img_anim_open(&an, owned, n, &a);
+        ok = ok && ms == 200 && img_anim_running(&an);
+        ok = ok && img_anim_step(&an, &a) == 50 && a.px[5] == 0x00FF00;
+        ck(ok, "an animated GIF starts on frame one and moves to frame two");
+        int steps = 2; u32 got;
+        while ((got = img_anim_step(&an, &a)) && steps < 100) steps++;
+        ck(steps == 32 && !img_anim_running(&an), "it repeats as often as the file says, then stops");
+        img_anim_close(&an);
+        owned = malloc(n); memcpy(owned, d, n);
+        for (u32 i = 0; i + 11 < n; i++) if (!memcmp(owned + i, "NETSCAPE2.0", 11)) owned[i + 13] = 0;   /* for ever */
+        ms = img_anim_open(&an, owned, n, &a);
+        for (steps = 0; steps < 200 && img_anim_step(&an, &a); steps++) {}
+        ck(ms && steps == 200 && img_anim_running(&an), "a count of zero loops for ever");
+        img_anim_close(&an);
+        free(a.px); free(d);
+        d = load("runs.gif", &n);
+        owned = malloc(n); memcpy(owned, d, n);
+        ok = !img_load(d, n, 100, 100, &a) && a.w == 100 && a.h == 50;
+        ms = img_anim_open(&an, owned, n, &a);
+        ck(ok && ms && img_anim_step(&an, &a) == 0 && !img_anim_running(&an), "a one-frame GIF stays still and keeps no memory");
+        free(a.px); free(d);
+    }
     {
         u32 n; u8* d = load("wide.jpg", &n);
         u32 at = 2; while (!(d[at] == 0xFF && d[at + 1] == 0xC0)) at++;
@@ -66,12 +99,18 @@ int main(int argc, char** argv) {
         ck(why && !strcmp(why, "picture is too large") && !a.px, "an oversized picture is refused before decoding");
         free(d);
         u32 s = 1;
-        const char* some[4] = { "j420b.jpg", "j420p.jpg", "wmix42_webp.png", "j444b.jpg" };
-        for (int f = 0; f < 4; f++) {
+        const char* some[6] = { "j420b.jpg", "j420p.jpg", "wmix42_webp.png", "j444b.jpg", "anim.gif", "wmix42.webp" };
+        for (int f = 0; f < 6; f++) {
             u8* orig = load(some[f], &n); u8* t = malloc(n);
             for (u32 cut = 0; cut < n; cut += cut < 300 ? 5 : 211) {
                 u8* c = malloc(cut ? cut : 1); memcpy(c, orig, cut);
-                if (!img_load(c, cut, 64, 64, &a)) free(a.px);
+                if (!img_load(c, cut, 64, 64, &a)) {
+                    imganim_t an = {0};
+                    img_anim_open(&an, c, cut, &a);                      /* takes c */
+                    for (int q = 0; q < 6 && img_anim_step(&an, &a); q++) {}
+                    img_anim_close(&an); free(a.px);
+                    continue;
+                }
                 free(c);
             }
             for (int i = 0; i < 400; i++) {
@@ -83,7 +122,13 @@ int main(int argc, char** argv) {
                 }
                 /* damaged baseline data is jpeg_decoder.h's business; keep to sizes we can afford */
                 u32 w, h; u64 need;
-                if (!img_probe(t, n, &w, &h, &need) && (u64)w * h < 100000 && !img_load(t, n, 64, 64, &a)) free(a.px);
+                if (!img_probe(t, n, &w, &h, &need) && (u64)w * h < 100000 && !img_load(t, n, 64, 64, &a)) {
+                    imganim_t an = {0};
+                    u8* c = malloc(n); memcpy(c, t, n);
+                    img_anim_open(&an, c, n, &a);
+                    for (int q = 0; q < 6 && img_anim_step(&an, &a); q++) {}
+                    img_anim_close(&an); free(a.px);
+                }
             }
             free(orig); free(t);
         }

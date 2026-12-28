@@ -26,3 +26,8 @@
 * `media/flac.h` (own, integer) and `media/mp3.h` + `mp3_fp.c` (minimp3, CC0, `docs/licenses/minimp3.txt`),
   both streamed. Waiting for streaming audio (`apps-requests.md`) to be heard.
 * `mp3_fp.o` is now in the desktop; `mp3_next` needs about 17 KB of stack. Rate conversion to 48 kHz is still to do.
+
+## A10: GIF and lossless WebP in the image viewer
+* Both open from the File Manager; animated GIFs play (driven by `wav_poll`, so no `desktop.c` change) and
+  stop when the window closes. Lossy and animated WebP are reported as unsupported.
+* Wallpaper, the picture chooser and thumbnails still know only BMP / PNG / JPEG.

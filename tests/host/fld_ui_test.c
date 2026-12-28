@@ -428,10 +428,19 @@ int main(void) {
         draw_imgview_content(media_win);
         d1 = pxl(wins[media_win].x + wins[media_win].w / 2 - 2, wins[media_win].y + TITLEBAR_H + (wins[media_win].h - TITLEBAR_H) / 2 - 2);
         expect(d1 == d0 && d0 != IMG_BACKGROUND, "drawn centred");
+        static const unsigned char ANIM_GIF[] = {71,73,70,56,57,97,4,0,4,0,129,0,0,255,0,0,0,255,0,0,0,255,255,255,255,33,255,11,78,69,84,83,67,65,80,69,50,46,48,3,1,7,0,0,33,249,4,4,20,0,0,0,44,0,0,0,0,4,0,4,0,0,2,10,4,8,16,32,64,128,0,1,2,5,0,33,249,4,9,5,0,3,0,44,1,0,1,0,2,0,2,0,0,2,3,204,184,20,0,33,249,4,12,0,0,0,0,44,0,0,0,0,2,0,1,0,0,2,2,148,10,0,33,249,4,4,5,0,0,0,44,3,0,3,0,2,0,2,0,129,9,8,7,9,8,7,9,8,7,9,8,7,2,3,4,8,20,0,59};
+        FFILES[3].path = "/ycfs/move.GIF"; FFILES[3].data = ANIM_GIF; FFILES[3].len = sizeof ANIM_GIF; FFILES[3].pos = 0;
+        open_media_player("/ycfs/move.GIF", "move.GIF");
+        expect(media_ok && img_anim_running(&imganim) && imgview.px[5] == 0xFF0000 && fm_is_media_name("a.gif") && fm_is_media_name("a.webp"), "a GIF opens from the File Manager's path and is animating");
+        wav_poll(); expect(imgview.px[5] == 0xFF0000, "not before its time");
+        tick(25); wav_poll(); expect(imgview.px[5] == 0x00FF00, "the once-a-frame call advances it");
+        wins[media_win].minimized = 1; tick(100); wav_poll(); expect(imgview.px[5] == 0x00FF00, "it waits while minimised");
+        wins[media_win].minimized = 0; wins[media_win].visible = 0; wav_poll(); expect(!img_anim_running(&imganim), "closing the window ends it");
+        wins[media_win].visible = 1;
         u32 *kept = imgview.px;
         FFILES[3].path = 0;
         open_imgview("/ycfs/bad.png", "bad.png");
-        expect(imgview.px == kept && !strcmp(wins[media_win].title, "pic.png"), "a bad file leaves the shown picture alone");
+        expect(imgview.px == kept && !strcmp(wins[media_win].title, "move.GIF"), "a bad file leaves the shown picture alone");
     }
 
     printf("\n%d checks, %d failed\n", checks, failures);
