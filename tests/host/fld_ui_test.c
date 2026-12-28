@@ -416,6 +416,24 @@ int main(void) {
         FFILES[3].path = 0;
     }
 
+    printf("== Image viewer\n");
+    {
+        u32 d0, d1;
+        static const unsigned char SMALL_PNG[] = {137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,8,2,0,0,0,38,147,9,41,0,0,0,16,73,68,65,84,120,156,99,56,145,98,4,71,12,196,113,0,66,114,21,225,33,27,19,107,0,0,0,0,73,69,78,68,174,66,96,130};
+        FFILES[3].path = "/ycfs/pic.png"; FFILES[3].data = SMALL_PNG; FFILES[3].len = sizeof SMALL_PNG;
+        open_imgview("/ycfs/pic.png", "pic.png");
+        expect(imgview.px && imgview.w == 4 && imgview.h == 4 && media_win >= 0 && wins[media_win].visible && !strcmp(wins[media_win].title, "pic.png"), "a picture opens in a window");
+        d0 = imgview.px[0];
+        for (u64 i = 0; i < FB_W * FB_H; i++) buf[i] = 0;
+        draw_imgview_content(media_win);
+        d1 = pxl(wins[media_win].x + wins[media_win].w / 2 - 2, wins[media_win].y + TITLEBAR_H + (wins[media_win].h - TITLEBAR_H) / 2 - 2);
+        expect(d1 == d0 && d0 != IMG_BACKGROUND, "drawn centred");
+        u32 *kept = imgview.px;
+        FFILES[3].path = 0;
+        open_imgview("/ycfs/bad.png", "bad.png");
+        expect(imgview.px == kept && !strcmp(wins[media_win].title, "pic.png"), "a bad file leaves the shown picture alone");
+    }
+
     printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

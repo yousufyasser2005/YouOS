@@ -89,6 +89,7 @@ uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
         for (int i = 0; i < NROW; i++) { char full[260]; snprintf(full, sizeof full, "%s/%s", ROW[i].dir, ROW[i].e.name); if (!strcmp(full, p)) return 3; }
         return (uint64_t)-1;
     }
+    if (n == 53 && a >= 40 && a < 44) return (uint64_t)FFILES[a - 40].len;   /* SYS_FSIZE of a fake file */
     if (n == 15) return fake_ticks;                  /* SYS_TICKS */
     if (n == 26) return (uint64_t)-1;                /* SYS_READDIR2: not needed, the extended listing works */
     if (n == 25) { snprintf(last_rename_from, sizeof last_rename_from, "%s", (const char*)a); snprintf(last_rename_to, sizeof last_rename_to, "%s", (const char*)b); n_rename++; return 0; }
@@ -440,6 +441,26 @@ int main(void) {
       expect(fm_count == FM_MAX && V->trunc, "1100 files in one folder: the first 1024 are listed and the window knows it is not everything");
       tick(1); paint("10_truncated");
       fm_goto(FMV_FOLDER, 0, "docs", 1); expect(!V->trunc, "a normal folder is not flagged"); }
+    printf("== double-click while files are changing (a copy running)\n");
+    { fm_goto(FMV_FOLDER, 0, "", 1); int li = -1; for (int i = 0; i < fm_count; i++) if (name_is(i, "lib")) li = i;
+      char was[220]; snprintf(was, sizeof was, "%s", fm_path);
+      tick(400); click_item(li);
+      add("/ycfs", "000 arriving", 1, 0, D(13, 11), D(13, 11)); fake_seq++; tick(40); fm_index_frame();   /* sorts first: every row moves */
+      int now_at = -1; for (int i = 0; i < fm_count; i++) if (name_is(i, "lib")) now_at = i;
+      expect(li >= 0 && now_at == li + 1 && !strcmp(fm_path, was), "a reload between the two clicks moves the folder down a row");
+      click_item(now_at);
+      expect(strcmp(fm_path, was) && strstr(fm_path, "lib"), "the second click still opens it");
+      fm_goto(FMV_FOLDER, 0, "", 1); for (int i = 0; i < fm_count; i++) if (name_is(i, "lib")) li = i;
+      tick(400); click_item(li);
+      add("/ycfs", "001 arriving", 1, 0, D(13, 12), D(13, 12)); fake_seq++; tick(40); fm_index_frame();
+      snprintf(was, sizeof was, "%s", fm_path);
+      click_item(li);                                  /* the same spot now holds another entry */
+      expect(!strcmp(fm_path, was), "a click on whatever moved under the pointer does not count as the second one");
+      tick(400); for (int i = 0; i < fm_count; i++) if (name_is(i, "lib")) li = i;
+      click_item(li); fake_seq++; tick(FM_DBLCLICK_TICKS); fm_index_frame(); click_item(li);
+      expect(!strcmp(fm_path, was), "two clicks too far apart are still two single clicks");
+      fm_goto(FMV_FOLDER, 0, "lib", 1); }
+
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

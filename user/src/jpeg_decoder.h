@@ -431,6 +431,7 @@ static int jpeg__decode_scan(jpeg__ctx_t* c, jpeg__planes_t* pl) {
 
                         int t = jpeg__decode_huff(c, &c->huff_dc[comp->td]);
                         if (t < 0) return JPEG_ERR_BAD_HUFFMAN;
+                        if (t > 15) return JPEG_ERR_BAD_HUFFMAN;     /* a bit count; a damaged table can say 255 */
                         int diff = 0;
                         if (t > 0) {
                             int v = jpeg__get_bits(c, t);

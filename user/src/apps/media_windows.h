@@ -1,68 +1,46 @@
 /* ═══ IMAGE VIEWER (PNG/JPEG) ═══════════════════════════════════════
- * Single active image buffer, like WAV's single active playback —
- * a full RGBA buffer is large (~3MB at the max supported size), so
- * per-window copies for all 12 possible windows would be prohibitive.
- * Opening a new image reuses the existing viewer window if one's
- * already open, rather than creating a second one. Format (PNG vs
- * JPEG) is picked by file extension in open_imgview(); both decoders
- * write into the same img_rgba/img_scratch buffers and share this
- * one draw routine, since draw_imgview_content() only cares about
- * RGBA pixels + dimensions, not where they came from. */
-static u8  img_file_buf[2*1024*1024]; /* raw file bytes, read whole */
-static u8  img_rgba[PNG_MAX_W*PNG_MAX_H*4];
-/* Sized for whichever decoder needs more: JPEG's chroma-upsampling
- * scratch (JPEG_SCRATCH_BYTES, ~3.75MB worst case) exceeds PNG's
- * inflate scratch (~3.00MB) at these same PNG_MAX_W/H==JPEG_MAX_W/H
- * dimensions, so this sizes to the larger of the two. */
-static u8  img_scratch[JPEG_SCRATCH_BYTES > (PNG_MAX_W*PNG_MAX_H*4+PNG_MAX_H) ? JPEG_SCRATCH_BYTES : (PNG_MAX_W*PNG_MAX_H*4+PNG_MAX_H)];
-static u32 imgview_w=0, imgview_h=0;
+ * One picture at a time; opening another reuses the viewer window. Loading
+ * (media/imgload.h) sizes its memory to the picture, up to 4096x3072, and
+ * keeps only a copy shrunk to fit the screen. The window shows it fitted and
+ * centred. */
+#include "../media/imgload.h"
+
+#define IMG_MAX_FILE (16*1024*1024)
+static imgload_t imgview;          /* the fitted picture now shown */
+
+/* open_media_player() turns the last line printed here into the notification. */
+static void img_say(const char*why){
+    char m[80];int p=0;
+    const char*q="IMG: ";while(*q)m[p++]=*q++;
+    while(*why&&p<79)m[p++]=*why++;
+    m[p]=0;tprint(m);
+}
 
 static void open_imgview(const char*path, const char*shortname){
-    u64 fd=sys_open(path,0);
-    if((s64)fd<0){tprint("IMG: open failed");return;}
+    s64 fd=(s64)sys_open(path,0);
+    if(fd<0){img_say("open failed");return;}
+    s64 size=(s64)sys_fsize(fd);
+    if(size<=0||size>IMG_MAX_FILE){sys_close(fd);img_say(size>0?"file is larger than 16 MiB":"read failed, no data");return;}
+    u8*file=(u8*)malloc((size_t)size+1);
+    if(!file){sys_close(fd);img_say("not enough memory");return;}
     u32 got=0;
-    for(;;){
-        if(got>=sizeof(img_file_buf))break;
-        u64 want=sizeof(img_file_buf)-got;
-        s64 r=sys_fread(fd,img_file_buf+got,want);
+    while(got<=(u32)size){                          /* to the end: a file still growing shows up */
+        s64 r=sys_fread(fd,file+got,(u64)(size+1-got));
         if(r<=0)break;
         got+=(u32)r;
     }
     sys_close(fd);
-    if(got==0){tprint("IMG: read failed, no data");return;}
 
-    int nl=slen(shortname);
-    int is_jpeg=(nl>4&&shortname[nl-4]=='.'&&shortname[nl-3]=='j'&&shortname[nl-2]=='p'&&shortname[nl-1]=='g')
-              ||(nl>5&&shortname[nl-5]=='.'&&shortname[nl-4]=='j'&&shortname[nl-3]=='p'&&shortname[nl-2]=='e'&&shortname[nl-1]=='g');
-
-    u32 iw=0,ih=0; u8 ierr=0; const char* errmsg=0;
-    if(is_jpeg){
-        jpeg_info_t info=jpeg_decode(img_file_buf,got,img_rgba,img_scratch,sizeof(img_scratch));
-        iw=info.width; ih=info.height; ierr=info.error;
-        if(ierr!=JPEG_OK) errmsg=jpeg_error_str(ierr);
-    } else {
-        png_info_t info=png_decode(img_file_buf,got,img_rgba,img_scratch,sizeof(img_scratch));
-        iw=info.width; ih=info.height; ierr=info.error;
-        if(ierr!=PNG_OK) errmsg=png_error_str(ierr);
-    }
-    if(errmsg){
-        char eb[80];int ei=0;
-        const char*p1="IMG: ";int j=0;while(p1[j])eb[ei++]=p1[j++];
-        j=0;while(errmsg[j]&&ei<78)eb[ei++]=errmsg[j++];
-        eb[ei]=0;tprint(eb);
-        return;
-    }
-
-    imgview_w=iw; imgview_h=ih;
+    int max_w=(int)FB_W-60, max_h=(int)FB_H-TITLEBAR_H-60;
+    imgload_t im;
+    const char*why=got==(u32)size?img_load(file,got,(u32)max_w,(u32)max_h,&im):"read failed";
+    free(file);
+    if(why){img_say(why);return;}
+    free(imgview.px);imgview=im;
     media_kind=1;
 
-    /* Window size = image size, clamped to fit the screen with room
-     * for the titlebar/margins. Larger images display cropped
-     * top-left for now — real scrolling not implemented in this
-     * first version, matching "get it working, iterate later". */
-    int max_w=(int)FB_W-60, max_h=(int)FB_H-TITLEBAR_H-60;
-    int ww=(int)imgview_w<max_w?(int)imgview_w:max_w;
-    int wh=(int)imgview_h+TITLEBAR_H<max_h?(int)imgview_h+TITLEBAR_H:max_h;
+    int ww=(int)im.w<240?240:(int)im.w;
+    int wh=((int)im.h<160?160:(int)im.h)+TITLEBAR_H;
 
     if(media_win>=0 && media_win<win_count && wins[media_win].visible){
         wins[media_win].w=ww; wins[media_win].h=wh;
@@ -70,27 +48,26 @@ static void open_imgview(const char*path, const char*shortname){
         focused=media_win;
     } else {
         int i=wm_new(WIN_MEDIAPLAYER,180,90,ww,wh,"Media Player",PURPLE);
-        if(i<0){tprint("PNG: too many windows open");return;}
+        if(i<0){img_say("too many windows open");return;}
         media_win=i;
     }
-    int j=0;while(shortname[j]&&j<39){wins[media_win].title[j]=shortname[j];j++;}
-    wins[media_win].title[j]=0;
+    /* a large picture would hang off the screen at the usual position */
+    if(wins[media_win].x+ww>(int)FB_W)wins[media_win].x=((int)FB_W-ww)/2;
+    if(wins[media_win].y+wh>(int)FB_H)wins[media_win].y=((int)FB_H-wh)/2;
+    u8_copy(wins[media_win].title,31,shortname,30);
     media_ok=1;
 }
 
 static void draw_imgview_content(int wi){
     Win*w=&wins[wi];
     int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;
-    rect(x,y,cw,ch,0x0D1117);
-    u32 drawn_w=(u32)cw<imgview_w?(u32)cw:imgview_w;
-    u32 drawn_h=(u32)ch<imgview_h?(u32)ch:imgview_h;
-    for(u32 iy=0;iy<drawn_h;iy++){
-        const u8* row=img_rgba+(u64)iy*imgview_w*4;
-        for(u32 ix=0;ix<drawn_w;ix++){
-            const u8* p=row+ix*4;
-            u32 color=((u32)p[0]<<16)|((u32)p[1]<<8)|(u32)p[2]; /* alpha ignored, no blending yet */
-            px(x+(int)ix,y+(int)iy,color);
-        }
+    rect(x,y,cw,ch,IMG_BACKGROUND);
+    if(!imgview.px||cw<=0||ch<=0)return;
+    u32 dw,dh;img_fit(imgview.w,imgview.h,(u32)cw,(u32)ch,&dw,&dh);
+    int ox=x+(cw-(int)dw)/2,oy=y+(ch-(int)dh)/2;
+    for(u32 iy=0;iy<dh;iy++){
+        const u32*row=imgview.px+(u64)(iy*(u64)imgview.h/dh)*imgview.w;
+        for(u32 ix=0;ix<dw;ix++)px(ox+(int)ix,oy+(int)iy,row[(u64)ix*imgview.w/dw]);
     }
 }
 

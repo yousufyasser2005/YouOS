@@ -87,6 +87,15 @@ int main(int argc, char** argv) {
         e2 = jpeg_decode_ex(u, bn, big, scr, sizeof scr, 75, 53).error;
         ck(e1 == JPEG_ERR_BAD_COMPONENTS && e2 == JPEG_ERR_BAD_COMPONENTS,
            "jpeg_decoder.h refuses bad table numbers itself");
+        memcpy(u, b, bn);                  /* every DC table value becomes "read 200 bits" */
+        for (u32 at = find(u, bn, 0xC4); at + 21 < bsos; ) {
+            u32 seg = ((u32)u[at + 2] << 8) | u[at + 3];
+            if (u[at + 1] != 0xC4) break;
+            if (!(u[at + 4] >> 4)) for (u32 q = at + 21; q < at + 2 + seg; q++) u[q] = 200;
+            at += 2 + seg;
+        }
+        ck(jpeg_decode_ex(u, bn, big, scr, sizeof scr, 75, 53).error == JPEG_ERR_BAD_HUFFMAN,
+           "jpeg_decoder.h refuses an impossible bit count from a damaged table");
         free(u); free(b);
     }
     free(d);

@@ -106,12 +106,18 @@ static void fm_fill(int keep_view){
     if(keep_view&&fm_selected>=0&&fm_selected<fm_count){fm_entry_key(fm_selected,key);had=1;}
     else if(FV.has_sel_key){fmv_pcopy(key,FV.sel_key,200);had=1;}
     FV.has_sel_key=0;
+    /* A reload nobody asked for (files changing during a copy) must not forget the first half of a double-click.
+     * The entry is found again by its key, as its row may change. */
+    char clicked[200];int had_click=0;
+    if(keep_view&&fm_last_fi>=0&&fm_last_fi<fm_count){fm_entry_key(fm_last_fi,clicked);had_click=1;}
     int old_scroll=fm_scroll;
     if(fm_result_mode())fm_load_results();else fm_load_folder();
     fm_sort_current();
     fm_selected=-1;
     if(had)for(int i=0;i<fm_count;i++){char k2[200];fm_entry_key(i,k2);if(fmv_pstreq(k2,key)){fm_selected=i;break;}}
-    fm_last_fi=-1;fm_last_tick=0;
+    fm_last_fi=-1;
+    if(had_click)for(int i=0;i<fm_count;i++){char k2[200];fm_entry_key(i,k2);if(fmv_pstreq(k2,clicked)){fm_last_fi=i;break;}}
+    if(fm_last_fi<0)fm_last_tick=0;
     FmLayout L;fm_layout(fm_current,&L);
     fm_scroll=keep_view?fmv_scroll_clamp(&L,fm_count,old_scroll):0;
     if(fm_selected>=0){fm_layout(fm_current,&L);fm_scroll=fmv_reveal(&L,fm_count,fm_scroll,fm_selected);}
