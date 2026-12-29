@@ -1,5 +1,13 @@
 # What the Apps lane needs from the System lane (newest first)
 
+## `tools/mkmjpeg.py`: drop the sound length cap (not blocking)
+Since A13 the player streams a clip's sound, so `AC97_MAX_SAMPLES` (about 7 s at 16 kHz) is no longer needed. The
+file is still read whole into 16 MB.
+
+## ATA note in his boot log (for information)
+Seen after A12 on 29 Dec: `[ata] note: live address lookup now gives data=0 prd=0 but the boot self-test verified
+data=2162688 prd=2359296; using the verified ones. walk(pml4,pdp,pd,pt)=0,0,0,0`. Reads carried on normally.
+
 ## Keys for the media player (not blocking)
 `desktop.c` routes the keyboard and gives the player window nothing. Wanted: while `WIN_MEDIAPLAYER` is focused
 (and no menu or dialog takes the keys), call an Apps function `media_key(int ch, int shift, int ctrl)` so Space

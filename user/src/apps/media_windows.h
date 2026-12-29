@@ -120,14 +120,80 @@ static u64 vid_start_tick=0;
 static u32 vid_last_decoded_frame=0xFFFFFFFFu; /* sentinel: nothing decoded yet */
 static int vid_paused=0;
 static u64 vid_pause_tick=0; /* tick value when paused; only meaningful while vid_paused */
-static int vid_has_audio=0; /* true only if THIS clip has an embedded
-                              * audio track AND sys_play_stream()
-                              * succeeded — audio-sync mode: frame
-                              * timing derives from actual audio
-                              * position, no pause (see comments in
-                              * draw_videoplayer_content). */
+static int vid_has_audio=0;   /* this clip has sound and the stream took it: the pictures follow the sound */
+
+/*
+ * The clip's mono sound, converted to the stream's 48 kHz stereo and written a
+ * piece per frame. Counts are output frames (48000 = one second).
+ */
+static struct {
+    u32 total;                 /* frames in the whole clip */
+    u32 base;                  /* where the stream's position 0 is */
+    u32 next;                  /* the next frame to write */
+    u32 heard;                 /* audio_played() when last asked */
+} va;
+
+static u32 vid_pos(void){ return va.base+audio_played()/2; }
+static int vid_finished(void){ return va.next>=va.total&&vid_pos()>=va.total; }
+
+/* Returns 0 if the stream will not take sound. */
+static int vid_feed(void){
+    static short out[4096];
+    u32 heard=audio_played()/2;
+    if(heard<va.heard){                            /* something else stopped the stream: go on from where we were */
+        va.base+=va.heard;va.next=va.base;heard=0;
+    }
+    va.heard=heard;
+    const u8*p=vid_info.audio_data;u32 rate=vid_info.audio_sample_rate,n=vid_info.audio_sample_count;
+    while(va.next<va.total){
+        u32 frames=va.total-va.next;if(frames>2048)frames=2048;
+        for(u32 i=0;i<frames;i++){
+            u64 t=(u64)(va.next+i)*rate;
+            u32 k=(u32)(t/48000u),frac=(u32)(t%48000u);
+            u32 k2=k+1<n?k+1:k;
+            int a=(short)(p[2*k]|(p[2*k+1]<<8)),b=(short)(p[2*k2]|(p[2*k2+1]<<8));
+            out[2*i]=out[2*i+1]=(short)(a+(int)((s64)(b-a)*frac/48000));
+        }
+        int took=audio_write(out,frames*2);
+        if(took<0)return 0;
+        va.next+=(u32)took/2;
+        if((u32)took<frames*2)break;               /* full: the rest next frame */
+    }
+    return 1;
+}
+
+static int vid_start_sound(u32 from){
+    audio_stop();
+    va.base=va.next=from;va.heard=0;
+    return vid_feed();
+}
+
+static void vid_stop_sound(void){
+    if(vid_has_audio)audio_stop();
+    vid_has_audio=0;
+}
+
+/* The Play / Pause button of a clip with sound. */
+static void vid_toggle(void){
+    if(vid_finished()){vid_paused=0;vid_start_sound(0);return;}
+    vid_paused=!vid_paused;
+    audio_pause(vid_paused);
+}
+
+/* Once a frame, from wav_poll(). */
+static void vid_tick(int click){
+    if(!vid_has_audio)return;
+    if(media_kind!=2||media_win<0||media_win>=win_count||!wins[media_win].visible){
+        if(!ap.file)audio_stop();                  /* a song that took over keeps the stream */
+        vid_has_audio=0;return;
+    }
+    Win*w=&wins[media_win];
+    if(click&&focused==media_win&&!w->minimized&&in_box(mouse_x,mouse_y,w->x+6,w->y+w->h-26,52,20))vid_toggle();
+    if(!vid_paused)vid_feed();
+}
 
 static void open_videoplayer(const char*path, const char*shortname){
+    vid_stop_sound();                       /* the old clip's buffer is about to be overwritten */
     ap_close();   /* now, not on the next frame: stopping the music later would cut the video's own sound */
     u64 fd=sys_open(path,0);
     if((s64)fd<0){tprint("VID: open failed");return;}
@@ -179,21 +245,14 @@ static void open_videoplayer(const char*path, const char*shortname){
     vid_last_decoded_frame=0xFFFFFFFFu; /* force first-frame decode below */
     vid_paused=0;
 
-    /* Audio-sync mode: start playback via the same sys_play_stream()
-     * play_wav_file() already relies on (proven reliable), then drive
-     * video frame timing off the actual played-sample position
-     * instead of sys_ticks(). No pause for these clips — see the
-     * comment on vid_has_audio. If audio fails to start (e.g. clip
-     * somehow exceeds the AC97 cap despite mkmjpeg.py's pack-time
-     * check, or no AC97 hardware), falls back to silent tick-based
-     * playback rather than failing to open the clip at all. */
+    /* With sound the pictures follow what has been heard. Without a card, or with another program playing,
+     * the clip plays silently, timed by the clock. */
     vid_has_audio=0;
-    if(vid_info.audio_sample_rate>0 && vid_info.audio_sample_count>0){
-        int prc=sys_play_stream((const short*)vid_info.audio_data,
-                                 vid_info.audio_sample_count,
-                                 vid_info.audio_sample_rate,1);
-        if(prc==0) vid_has_audio=1;
-        else tprint("VID: audio start failed, playing silently");
+    u32 rate=vid_info.audio_sample_rate;
+    if(rate>=4000&&rate<=192000&&vid_info.audio_sample_count>0){
+        va.total=(u32)((u64)vid_info.audio_sample_count*48000u/rate);
+        if(vid_start_sound(0))vid_has_audio=1;
+        else tprint("VID: no sound card, or another program is playing");
     }
 }
 
@@ -202,22 +261,11 @@ static void draw_videoplayer_content(int wi){
     int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;
     rect(x,y,cw,ch,0x0D1117);
 
-    /* Two pacing modes. Clips with an embedded audio track derive the
-     * target frame directly from actual audio playback position
-     * (sys_stream_played_samples() — a read-only AC97 register query,
-     * see mjpeg_frame_for_played_samples()), so video can't drift
-     * relative to audio the way two independent clocks could. These
-     * play start-to-finish with no pause: pausing would mean pausing
-     * AC97 mid-stream, which caused a real hang and then real audio
-     * data loss in two separate attempts, and was deliberately
-     * dropped from scope rather than kept fragile. Silent clips keep
-     * the original tick-based pacing, with looping (elapsed_ms modulo
-     * total duration) and pause freezing elapsed-time accounting
-     * (vid_start_tick shifts forward by the paused duration on
-     * resume, so resuming doesn't jump ahead) exactly as before. */
+    /* A clip with sound shows the picture that belongs to what has been heard. A silent one is timed by the
+     * clock, loops, and pauses by moving its start time (the click for that is handled in desktop.c). */
     u32 frame_idx;
     if(vid_has_audio){
-        frame_idx=mjpeg_frame_for_played_samples(&vid_info,sys_stream_played_samples());
+        frame_idx=mjpeg_frame_for_elapsed(&vid_info,vid_pos()/48);
     } else if(!vid_paused){
         u64 now=sys_ticks();
         u32 elapsed_ms=(u32)((now-vid_start_tick)*10); /* 100Hz PIT -> 10ms/tick */
@@ -248,17 +296,11 @@ static void draw_videoplayer_content(int wi){
         }
     }
 
-    /* play/pause button: only for clips without audio-sync (see
-     * comment above). Rect must match the click-handling check near
-     * the rbtn_down FM context-menu block exactly — same manual
-     * draw/click coordinate duplication the File Manager's Reload/Up
-     * buttons already use. */
-    if(!vid_has_audio){
-        int bx=x+6,by=y+ch-26,bw=52,bh=20;
-        int bhov=in_box(mouse_x,mouse_y,bx,by,bw,bh);
-        rect(bx,by,bw,bh,bhov?0x21262D:0x161B22);outline(bx,by,bw,bh,BORDER);
-        text(bx+4,by+2,vid_paused?"Play":"Pause",bhov?TEXT:DIM,bhov?0x21262D:0x161B22);
-    }
+    /* Same rectangle in vid_tick() (with sound) and in desktop.c (silent). */
+    int bx=x+6,by=y+ch-26,bw=52,bh=20;
+    int bhov=in_box(mouse_x,mouse_y,bx,by,bw,bh);
+    rect(bx,by,bw,bh,bhov?0x21262D:0x161B22);outline(bx,by,bw,bh,BORDER);
+    text(bx+4,by+2,vid_has_audio&&vid_finished()?"Replay":vid_paused?"Play":"Pause",bhov?TEXT:DIM,bhov?0x21262D:0x161B22);
 }
 
 /* A sound: its name, where it is, and Play / Pause. The position is what has been heard. */

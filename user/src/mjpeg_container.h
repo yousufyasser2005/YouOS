@@ -93,8 +93,8 @@ static u8 mjpeg_open(const u8* data, u32 len, mjpeg_info_t* out) {
     u8  ach = data[28];
     u32 asc = (u32)data[32] | ((u32)data[33] << 8) | ((u32)data[34] << 16) | ((u32)data[35] << 24);
 
+    if (asc > (len - 36u) / 2u) return MJPEG_ERR_TRUNCATED;   /* asc * 2 could wrap */
     u32 audio_bytes = asc * 2u; /* s16le mono */
-    if (36u + audio_bytes > len) return MJPEG_ERR_TRUNCATED;
 
     out->width = w; out->height = h; out->frame_count = fc; out->frame_duration_ms = fd;
     out->audio_sample_rate = ar; out->audio_channels = ach; out->audio_sample_count = asc;

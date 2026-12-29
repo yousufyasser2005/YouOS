@@ -1,5 +1,9 @@
 # Apps lane: status (newest first)
 
+## A13: video sound at the right speed
+* `.ymjp` sound is converted to 48 kHz stereo and streamed with `audio_write`. Pause / Replay now work for clips
+  with sound. Next for video: MP4 (M4A with AAC, then H.264).
+
 ## A12: seeking and volume in the media player
 * Click or drag the position bar (WAV and FLAC land on the exact time; MP3 is estimated, so a variable bit rate
   can be some seconds off). A far jump loads the file a piece per frame. A paused song stays paused.

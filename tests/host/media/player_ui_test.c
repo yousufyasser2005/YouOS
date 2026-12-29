@@ -102,5 +102,28 @@ int main(void) {
 
     frame(bx + bw / 2, by, 1); w->visible = 0; frame(bx, by, 1);
     expect(!ap.file && !ap.drag && !wav_playing, "closing the window mid-drag stops everything");
+    /* a video clip with sound: 20 s of 16 kHz mono, 200 pictures (their content is not decoded here) */
+    unsigned ns = 320000; flen = 36 + (long)ns * 2 + 200 * 4; free(file); file = calloc((size_t)flen, 1);
+    memcpy(file, "YMJP", 4); file[4] = 2; le(file + 8, 16, 4); le(file + 12, 16, 4); le(file + 16, 200, 4); le(file + 20, 100, 4);
+    le(file + 24, 16000, 4); file[28] = 1; le(file + 32, ns, 4);
+    for (unsigned i = 0; i < ns; i++) le(file + 36 + i * 2, i % 3000 * 3, 2);
+    open_videoplayer("/ycfs/v.ymjp", "v.ymjp");
+    w = &wins[media_win]; focused = media_win;
+    int px_ = w->x + 20, py_ = w->y + w->h - 16;
+    expect(vid_has_audio && va.total == 960000 && queued == 124000, "a clip's sound starts, 48 kHz stereo, a piece at a time");
+    expect(first[0] == 0 && first[1] == 0 && first[2] == 1 && first[3] == 1, "mono on both sides, interpolated");
+    for (int i = 0; i < 5; i++) { played = queued; frame(0, 0, 0); }
+    expect(queued == 124000u * 6 && vid_pos() == 124000u * 5 / 2, "it is topped up, and the pictures follow what is heard");
+    click(px_, py_); expect(vid_paused && paused, "Pause works on a clip with sound");
+    click(px_, py_); expect(!vid_paused && !paused, "and Play");
+    u32 at_ = vid_pos(); queued = played = 0; frame(0, 0, 0);
+    expect(vid_pos() == at_ && queued > 0, "if the stream is reset it carries on from the same place");
+    for (int i = 0; i < 40 && !vid_finished(); i++) { played = queued; frame(0, 0, 0); }
+    expect(vid_finished() && vid_pos() == 960000, "it ends after 20 s, not sooner");
+    click(px_, py_); expect(vid_pos() == 0 && queued > 0, "Replay starts again");
+    int s0 = stops; w->visible = 0; frame(0, 0, 0);
+    expect(!vid_has_audio && stops == s0 + 1, "closing the window stops the sound");
+    le(file + 32, 0x80000004u, 4); mjpeg_info_t mi;
+    expect(mjpeg_open(file, (u32)flen, &mi) == MJPEG_ERR_TRUNCATED, "an impossible sound length is refused");
     return failures != 0;
 }

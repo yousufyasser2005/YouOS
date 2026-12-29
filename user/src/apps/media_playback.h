@@ -110,11 +110,13 @@ static void wav_scan_file(const char*path){
 }
 
 static void imgview_tick(void);   /* media_windows.h: animated pictures share this once-a-frame call */
+static void vid_tick(int click); /* media_windows.h: a video's sound and its button */
 static void wav_poll(void){
     static int btn_was=0;
     int click=(mouse_btn&1)&&!btn_was;
     btn_was=mouse_btn&1;
     imgview_tick();
+    vid_tick(click);
     if(!ap.file)return;
     /* closing the window, or opening a picture or video in it, ends the sound */
     if(media_kind!=3||media_win<0||media_win>=win_count||!wins[media_win].visible){ap_close();return;}
