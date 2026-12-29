@@ -42,3 +42,4 @@ check "kernel: the USB keyboard reports scancodes and held modifiers" "grep -q '
 echo "== atomic operations: power cuts, lost cache writes, write errors, damaged journal (real ycfs.c)"
 gcc -g -w -fsanitize=address,undefined -I "$ROOT/include" -o "$W/atom" "$ROOT/tests/host/atomic_test.c" "$ROOT/kernel/fs/ycfs.c" && timeout 250 python3 "$ROOT/tests/host/atomic_test.py" "$W/atom" "$W/atomd" > "$W/atom.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "atomic create / rename / delete / permissions / save / write ($(grep -c '^  ok' "$W/atom.out") checks)" || { grep -E 'FAIL|rror' "$W/atom.out" | head | cut -c1-300; bad "atomic operations"; }
+check "desktop: the focused media player gets plain and Ctrl keys" "[ \$(grep -c 'media_key((int)ch,key_shift,[01]);' $ROOT/user/src/desktop.c) -eq 2 ]"

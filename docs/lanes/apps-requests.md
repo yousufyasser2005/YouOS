@@ -1,5 +1,31 @@
 # What the Apps lane needs from the System lane (newest first)
 
+## C library and build rules for FFmpeg (A14; blocks the new video player)
+Goal: the Apps lane links FFmpeg's decoders (`libavformat`, `libavcodec`, `libavutil`) for MP4, MKV, WebM, AVI.
+
+**Trial** (host gcc, glibc, FFmpeg n7.1): `--disable-everything --disable-asm --disable-pthreads --disable-autodetect`
+plus decoders h264, hevc, vp8, vp9, mpeg4, aac, mp3, opus, vorbis; demuxers mov, matroska, avi. About 4.5 MB of
+code and 17 MB of bss. **Not yet compiled against YouOS**, so the list can change.
+
+**Needed**
+* The functions below, with headers (not all may be reached at run time). Also `errno`.
+* A way to build and link these libraries: floating point and SSE2 allowed, not just `*_fp.c`; a large stack may
+  be needed (today 64 KB).
+* File reading with 64-bit seek: one of his videos is 3 GB. Please check the YCFS file size limit.
+
+```
+abort access acos asin atan atan2 atan2f atanf cbrt cbrtf clock clock_gettime close closedir cos cosh
+exp exp2 fabs fclose fcntl64 fdopen floor fputs fread free frexp fstat64 getauxval getenv gettimeofday
+gmtime_r hypot iconv iconv_close iconv_open isatty ldexpf localtime_r log log10 log2f lseek64 lstat64
+memchr memcmp memcpy memmove memset mkdir mkstemp64 mktime nanosleep open64 opendir posix_memalign pow
+powf printf qsort read readdir64 realloc rename rmdir round scalbn sched_getaffinity setvbuf sin sincos
+sincosf sinf sinh snprintf stderr strchr strcmp strcspn strftime strlen strncmp strrchr strspn strstr
+strtod strtol strtoll strtoul strtoull tan tanh unlink write
+```
+
+**Later, not needed for a first version:** threads for decoding on several cores; SIMD assembly (nasm) for speed;
+running the player as its own process, so a decoder crash cannot take the desktop down.
+
 ## `tools/mkmjpeg.py`: drop the sound length cap (not blocking)
 Since A13 the player streams a clip's sound, so `AC97_MAX_SAMPLES` (about 7 s at 16 kHz) is no longer needed. The
 file is still read whole into 16 MB.

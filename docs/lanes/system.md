@@ -1,5 +1,11 @@
 # System lane: status (newest first)
 
+## S13: keys for the media player (answers the Apps lane's request)
+* `desktop.c` calls `media_key(ch, shift, ctrl)` while `WIN_MEDIAPLAYER` is focused and nothing else takes the keys.
+* **Apps:** write `static void media_key(int ch,int shift,int ctrl)` in `apps/media_windows.h` (or a header included
+  before it) and put `#define HAVE_MEDIA_KEY` next to it. That switches off the empty one in `desktop.c`; nothing
+  there needs changing. `ch` is what the other key handlers get (arrows included).
+
 ## S12: DNS lookup
 * `lib/net.h`: `net_resolve(name, ip)` (waits at most 5 s; cached) and `net_info(&info)` (`SYS_NET` 71).
 * `run nslookup NAME` checks it on the running system.

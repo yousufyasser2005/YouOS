@@ -3065,6 +3065,11 @@ static void wm_close(int i){
 }
 #include "apps/transfer_window.h"
 #include "apps/media_windows.h"
+/* Keys for the media player, sent while its window is focused and nothing else (menu, prompt, clipboard panel) is
+ * taking the keyboard. The Apps lane writes media_key() in a header included above and defines HAVE_MEDIA_KEY. */
+#ifndef HAVE_MEDIA_KEY
+static void media_key(int ch,int shift,int ctrl){(void)ch;(void)shift;(void)ctrl;}
+#endif
 /* ═══ MAIN ══════════════════════════════════════════════════════ */
 /* Default desktop icon grid, scaled with the UI. */
 static void icons_apply_default_layout(void){
@@ -4627,6 +4632,8 @@ int main(void){
                 term_ctrl_key(focused,(int)ch,key_shift);
             else if(!youdo_open&&!menu_open&&focused>=0&&wins[focused].id==WIN_SETTINGS&&wins[focused].visible&&!wins[focused].minimized)
                 settings_key(focused,(int)ch,key_shift,1);
+            else if(!youdo_open&&!menu_open&&focused>=0&&wins[focused].id==WIN_MEDIAPLAYER&&wins[focused].visible&&!wins[focused].minimized)
+                media_key((int)ch,key_shift,1);
             ch=0;
         }
         if(ch!=0&&menu_open){
@@ -4659,6 +4666,8 @@ int main(void){
             }
             if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog>=2&&fm_dialog<=4))for(int k=0;k<ntyped;k++)fm_dlg_key(focused,typed[k],key_shift,0);
             if(wins[focused].id==WIN_FILES&&wins[focused].visible&&!wins[focused].minimized&&(fm_current=focused,fm_dialog==0))for(int k=0;k<ntyped;k++)fm_key(focused,typed[k],key_shift,0);
+            if(wins[focused].id==WIN_MEDIAPLAYER&&!youdo_open&&wins[focused].visible&&!wins[focused].minimized)
+                media_key((int)ch,key_shift,0);
             if(wins[focused].id==WIN_CALC&&wins[focused].visible&&!wins[focused].minimized){
                 calc_current=focused;
                 calc_handle_key(ch);

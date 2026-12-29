@@ -90,3 +90,4 @@ have kernel/net/dhcp.c
 chk  'DNS lookup (SYS_NET)'                              SYS_NET                          include/kernel/syscall.h
 have kernel/net/dns.c
 have user/src/nslookup.c
+chk  'media player keys'                                 'media_key((int)ch'              user/src/desktop.c

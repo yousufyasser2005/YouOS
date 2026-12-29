@@ -9,3 +9,7 @@ A wave ends when both lanes have pushed their part. Do not start the next one ea
 | 3 | Package format, install / remove backend, signing | Web browser (TLS, HTML, CSS, limited JavaScript); package installer GUI |
 | 4 | **Real hardware, one lane only:** AHCI, NVMe, xHCI, UEFI, installer, VMware, e1000; then Wi-Fi, Bluetooth, GPS | (paused) |
 | 5 | System updates: download, verify, apply, roll back | System updates page in Settings |
+
+## Notes for the next roadmap
+* **Widget panel: to be revisited** (his words, after S12). Include the CPU meter: he sees about 21-40% on an idle
+  desktop and 70-100% briefly while something runs. Not investigated. Measure what keeps an idle desktop busy.

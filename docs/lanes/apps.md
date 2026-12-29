@@ -1,5 +1,9 @@
 # Apps lane: status (newest first)
 
+## A14: video plan (docs only)
+FFmpeg for decoding, all formats enabled (non-commercial; see `docs/licenses/before-commercial.md`). Waiting on
+the C library request. Then: sound first, then pictures synced to it.
+
 ## A13: video sound at the right speed
 * `.ymjp` sound is converted to 48 kHz stereo and streamed with `audio_write`. Pause / Replay now work for clips
   with sound. Next for video: MP4 (M4A with AAC, then H.264).
