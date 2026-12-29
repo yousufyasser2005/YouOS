@@ -14,6 +14,7 @@
 int rtl8139_init(void);
 
 /* Copies the NIC's 6-byte MAC address into mac_out. */
+int  rtl8139_present(void);
 void rtl8139_get_mac(uint8_t mac_out[6]);
 
 /* Sends one raw Ethernet frame (caller includes the 14-byte Ethernet

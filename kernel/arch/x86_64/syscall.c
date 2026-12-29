@@ -22,6 +22,12 @@
 #include <kernel/unlinkv.h>
 #include <kernel/ac97.h>
 #include <kernel/thread.h>
+#include <kernel/netapi.h>
+#include <kernel/dns.h>
+#include <kernel/dhcp.h>
+#include <kernel/arp.h>
+#include <kernel/rtl8139.h>
+#include <kernel/irq.h>
 uint64_t kernel_stack_top  = 0;
 uint64_t kernel_return_rsp = 0;
 static uint8_t syscall_kernel_stack[262144];
@@ -858,6 +864,42 @@ static uint64_t sys_thread(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint
     }
     return (uint64_t)-1;
 }
+/* SYS_NET(op, a, b): the network, for programs (kernel/netapi.h). */
+static uint64_t sys_net(uint64_t op, uint64_t a, uint64_t b, uint64_t a4, uint64_t a5) {
+    (void)a4; (void)a5;
+    extern int rtl8139_present(void);
+    if (!rtl8139_present()) return (uint64_t)(int64_t)NET_NO_NETWORK;
+    if (op == NET_INFO && a) {
+        net_info_t* out = (net_info_t*)a;
+        const net_config_t* c = net_config();
+        for (int i = 0; i < 4; i++) { out->ip[i] = c->ip[i]; out->netmask[i] = c->netmask[i]; out->gateway[i] = c->gateway[i]; out->dns[i] = c->dns[i]; }
+        rtl8139_get_mac(out->mac);
+        out->dhcp = (uint8_t)dhcp_bound();
+        return 0;
+    }
+    if (op == NET_RESOLVE && a && b) {
+        char name[256];
+        const char* in = (const char*)a;
+        int n = 0;
+        while (n < 255 && in[n]) { name[n] = in[n]; n++; }
+        name[n] = 0;
+        uint8_t ip[4];
+        uint32_t seed = process_current()->pid;
+        for (;;) {
+            __asm__ volatile ("cli");           /* the timer polls the network too; a sleep leaves interrupts on */
+            net_poll();
+            uint32_t lo, hi;
+            __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+            int r = dns_query(name, ip, irq_get_ticks(), seed ^ lo);
+            if (r != DNS_PENDING) {
+                if (r == NET_OK) for (int i = 0; i < 4; i++) ((uint8_t*)b)[i] = ip[i];
+                return (uint64_t)(int64_t)r;
+            }
+            process_sleep(1);                   /* others run; a kill lands here */
+        }
+    }
+    return (uint64_t)-1;
+}
 /* SYS_AUDIO(op, a, b): the sound stream (ac97.c). */
 static uint64_t sys_audio(uint64_t op, uint64_t a, uint64_t b, uint64_t a4, uint64_t a5) {
     (void)a4; (void)a5;
@@ -1095,6 +1137,7 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     [SYS_SBRK            ] = sys_sbrk,
     [SYS_AUDIO           ] = sys_audio,
     [SYS_THREAD          ] = sys_thread,
+    [SYS_NET             ] = sys_net,
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){

@@ -83,10 +83,11 @@ gcc -O2 -Wall -pthread -o "$W/mutex_test" tests/host/mutex_test.c || { echo "mut
 timeout 60 "$W/mutex_test" > "$W/mutex.out" 2>&1; rc=$?; grep -c '^  ok' "$W/mutex.out" | sed 's/^/  checks passed: /'
 [ $rc -eq 0 ] && ok "user mutex" || { grep FAIL "$W/mutex.out" | head; bad "user mutex"; }
 
-echo "== network (real rtl8139.c against a mock card, real dhcp.c against a mock server)"
+echo "== network (real rtl8139.c against a mock card, real dhcp.c and dns.c against mock servers)"
 gcc -g -w -I include -o "$W/rtl_test" tests/host/rtl8139_test.c || { echo "rtl8139 test build failed"; exit 1; }
 gcc -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/dhcp_test" tests/host/dhcp_test.c kernel/net/dhcp.c || { echo "dhcp test build failed"; exit 1; }
-for t in rtl dhcp; do
+gcc -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/dns_test" tests/host/dns_test.c kernel/net/dns.c || { echo "dns test build failed"; exit 1; }
+for t in rtl dhcp dns; do
     "$W/${t}_test" > "$W/$t.out" 2>&1; rc=$?; grep -c '^  ok' "$W/$t.out" | sed 's/^/  checks passed: /'
     [ $rc -eq 0 ] && ok "network: $t" || { grep -v '^  ok' "$W/$t.out" | head; bad "network: $t"; }
 done

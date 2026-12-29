@@ -1,5 +1,10 @@
 # System lane: status (newest first)
 
+## S12: DNS lookup
+* `lib/net.h`: `net_resolve(name, ip)` (waits at most 5 s; cached) and `net_info(&info)` (`SYS_NET` 71).
+* `run nslookup NAME` checks it on the running system.
+* Still no sockets: programs cannot exchange data yet.
+
 ## S11: DHCP (wave 2 networking begins)
 * The address, netmask, gateway and DNS server come from the network (`kernel/net/dhcp.c`), and the lease is
   renewed. With no answer in 3 s, QEMU's usual 10.0.2.x addresses are used and the client keeps asking.

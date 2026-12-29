@@ -21,7 +21,7 @@ APP_C     = $(wildcard $(LANE_DIRS:%=%/*.c))
 APP_O     = $(APP_C:.c=.o)
 # The desktop is rebuilt when any header it can include has changed.
 DESK_H    = $(wildcard src/*.h $(LANE_DIRS:%=%/*.h) lib/*.h ../include/kernel/*.h)
-PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest heaptest audiotest threadtest
+PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest heaptest audiotest threadtest nslookup
 
 all: $(PROGS:%=bin/%)
 
@@ -105,6 +105,12 @@ bin/threadtest: src/threadtest.o lib/heap.o $(CRT0) | bin/
 	$(LD) $(LDFLAGS) $(CRT0) src/threadtest.o lib/heap.o -o $@
 
 src/threadtest.o: src/threadtest.c lib/syscall.h lib/thread.h lib/mutex.h lib/heap.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+bin/nslookup: src/nslookup.o $(CRT0) | bin/
+	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
+
+src/nslookup.o: src/nslookup.c lib/syscall.h lib/net.h ../include/kernel/netapi.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/copyd: src/copyd.o $(CRT0) | bin/

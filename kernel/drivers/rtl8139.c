@@ -135,6 +135,8 @@ int rtl8139_init(void) {
     return 1;
 }
 
+int rtl8139_present(void) { return io_base != 0; }
+
 void rtl8139_get_mac(uint8_t mac_out[6]) {
     for (int i = 0; i < 6; i++) mac_out[i] = mac[i];
 }

@@ -87,3 +87,6 @@ chk  'user mutex (THREAD_WAIT)'                          THREAD_WAIT            
 have user/lib/mutex.h
 chk  'DHCP client'                                       dhcp_start                       kernel/arch/x86_64/kernel_main.c
 have kernel/net/dhcp.c
+chk  'DNS lookup (SYS_NET)'                              SYS_NET                          include/kernel/syscall.h
+have kernel/net/dns.c
+have user/src/nslookup.c

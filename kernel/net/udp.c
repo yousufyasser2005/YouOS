@@ -1,6 +1,7 @@
 #include <kernel/udp.h>
 #include <kernel/ip.h>
 #include <kernel/dhcp.h>
+#include <kernel/dns.h>
 #include <kernel/syslog.h>
 
 typedef struct __attribute__((packed)) {
@@ -73,7 +74,6 @@ int udp_send(const uint8_t dest_ip[4], uint16_t dest_port, uint16_t src_port,
 }
 
 void udp_handle_packet(const uint8_t src_ip[4], const uint8_t* data, uint16_t len) {
-    (void)src_ip;
     if (len < sizeof(udp_hdr_t)) return;
     const udp_hdr_t* udp = (const udp_hdr_t*)data;
     udp_packet_seen = 1;
@@ -82,5 +82,7 @@ void udp_handle_packet(const uint8_t src_ip[4], const uint8_t* data, uint16_t le
     if (length < sizeof(udp_hdr_t) || length > len) return;
     if (swap16(udp->dst_port) == 68 && udp_last_src_port == 67)
         dhcp_input(data + sizeof(udp_hdr_t), (uint16_t)(length - sizeof(udp_hdr_t)));
+    else if (udp_last_src_port == 53)
+        dns_input(src_ip, swap16(udp->dst_port), data + sizeof(udp_hdr_t), (uint16_t)(length - sizeof(udp_hdr_t)));
     syslog_write("UDP", "datagram received");
 }

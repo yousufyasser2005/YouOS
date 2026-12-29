@@ -168,7 +168,9 @@
 #define THREAD_JOIN    2   /* (id, uint64 *value or 0) waits for it and frees it -> 0, or -1 */
 #define THREAD_WAIT    3   /* (int *addr, value) sleep while *addr == value (lib/mutex.h) */
 #define THREAD_WAKE    4   /* (int *addr, count) wake sleepers of this program on addr -> how many */
-#define SYSCALL_COUNT  71
+/* SYS_NET(op, a, b): operations and results in kernel/netapi.h; user programs use lib/net.h. */
+#define SYS_NET        71
+#define SYSCALL_COUNT  72
 
 void syscall_init(void);
 #endif
