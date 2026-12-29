@@ -92,7 +92,7 @@ bin/heaptest: src/heaptest.o lib/heap.o $(CRT0) | bin/
 src/heaptest.o: src/heaptest.c lib/heap.h lib/syscall.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-lib/heap.o: lib/heap.c lib/heap.h lib/syscall.h
+lib/heap.o: lib/heap.c lib/heap.h lib/syscall.h lib/mutex.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/audiotest: src/audiotest.o $(CRT0) | bin/
@@ -101,10 +101,10 @@ bin/audiotest: src/audiotest.o $(CRT0) | bin/
 src/audiotest.o: src/audiotest.c lib/syscall.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
-bin/threadtest: src/threadtest.o $(CRT0) | bin/
-	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
+bin/threadtest: src/threadtest.o lib/heap.o $(CRT0) | bin/
+	$(LD) $(LDFLAGS) $(CRT0) src/threadtest.o lib/heap.o -o $@
 
-src/threadtest.o: src/threadtest.c lib/syscall.h lib/thread.h lib/mutex.h
+src/threadtest.o: src/threadtest.c lib/syscall.h lib/thread.h lib/mutex.h lib/heap.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/copyd: src/copyd.o $(CRT0) | bin/

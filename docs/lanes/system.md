@@ -1,5 +1,10 @@
 # System lane: status (newest first)
 
+## S10: thread-safe malloc, test split
+* `malloc` / `free` / `calloc` / `realloc` may be called from any thread. `sys_sbrk` used directly is not covered.
+* Threads are complete: create / join (S8), mutex (S9), heap (S10).
+* The `system` test group was split: desktop core tests are now `run_host_tests.sh desktop`.
+
 ## S9: user mutex
 * `lib/mutex.h`: `mutex_t m = MUTEX_INIT; mutex_lock / mutex_trylock / mutex_unlock`. A free lock costs no system
   call, a taken one puts the thread to sleep. Not recursive. `run threadtest` checks it.

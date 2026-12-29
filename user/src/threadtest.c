@@ -4,6 +4,7 @@
 #include "../lib/syscall.h"
 #include "../lib/thread.h"
 #include "../lib/mutex.h"
+#include "../lib/heap.h"
 
 static uint64_t ulen(const char* s) { uint64_t n = 0; while (s[n]) n++; return n; }
 static void say(const char* s) { sys_write(1, s, ulen(s)); sys_dbglog(s, ulen(s)); }
@@ -63,6 +64,27 @@ static long counts(void* arg) {
 }
 static long hammers(void* arg) { while (!stop) { mutex_lock(&lock); took[(long)arg]++; mutex_unlock(&lock); } return 0; }
 static long blocks(void* arg) { (void)arg; mutex_lock(&never); return 0; }   /* asleep for good: main holds it */
+
+/* every block must keep what its owner wrote while the others allocate, grow and free around it */
+static long allocates(void* arg) {
+    unsigned char* p[16]; size_t len[16];
+    unsigned char tag = (unsigned char)(long)arg;
+    unsigned int seed = 12345u * tag;
+    for (int i = 0; i < 16; i++) p[i] = 0;
+    for (int step = 0; step < 3000; step++) {
+        seed = seed * 1103515245u + 12345u;
+        int i = (int)((seed >> 8) % 16);
+        size_t n = 1 + (seed >> 12) % 3000;
+        if (p[i]) for (size_t k = 0; k < len[i]; k++) if (p[i][k] != tag) return 0;
+        if (p[i] && (seed & 1)) { free(p[i]); p[i] = 0; continue; }
+        unsigned char* q = p[i] ? realloc(p[i], n) : malloc(n);
+        if (!q) return 0;
+        for (size_t k = 0; k < n; k++) q[k] = tag;
+        p[i] = q; len[i] = n;
+    }
+    for (int i = 0; i < 16; i++) free(p[i]);
+    return 1;
+}
 
 static int child(char what) {
     if (what == 'q') return 0;
@@ -160,6 +182,9 @@ int main(void) {
     stop = 1;
     for (int i = 0; i < 2; i++) thread_join(t[i], 0);
     if (!took[0] || !took[1]) return failed("one thread never got a busy mutex");
+
+    for (int i = 0; i < 4; i++) t[i] = thread_create(allocates, (void*)(long)(i + 1));
+    for (int i = 0; i < 4; i++) if (thread_join(t[i], &r) != 0 || r != 1) return failed("threads using malloc damaged each other's memory");
 
     if (all_children()) return 1;                          /* the first round also makes the one-time allocations */
     uint64_t free_before = sys_meminfo();

@@ -2,6 +2,7 @@
  * block at the very top is given back to the system. */
 #include <stdint.h>
 #include "heap.h"
+#include "mutex.h"                       /* one lock around the block list: any thread may call */
 #ifndef HEAP_SBRK                       /* the host test replaces it */
 #include "syscall.h"
 #define HEAP_SBRK(d) sys_sbrk(d)
@@ -16,6 +17,7 @@ _Static_assert(sizeof(Block) == HDR, "block header");
 
 static Block* first;
 static Block* last;
+static mutex_t lock = MUTEX_INIT;
 
 static int adjacent(const Block* a, const Block* b) { return (const uint8_t*)a + HDR + a->size == (const uint8_t*)b; }
 
@@ -52,7 +54,7 @@ static Block* grow(size_t n) {
     return b;
 }
 
-void* malloc(size_t n) {
+static void* take(size_t n) {
     if (n > ((size_t)1 << 30)) return 0;
     n = n ? (n + 15) & ~(size_t)15 : 16;
     Block* b = first;
@@ -64,8 +66,7 @@ void* malloc(size_t n) {
     return (uint8_t*)b + HDR;
 }
 
-void free(void* p) {
-    if (!p) return;
+static void give_back(void* p) {
     Block* b = (Block*)((uint8_t*)p - HDR);
     b->used = 0;
     join_next(b);
@@ -77,6 +78,20 @@ void free(void* p) {
             if (prev) prev->next = 0; else first = 0;
         }
     }
+}
+
+void* malloc(size_t n) {
+    mutex_lock(&lock);
+    void* p = take(n);
+    mutex_unlock(&lock);
+    return p;
+}
+
+void free(void* p) {
+    if (!p) return;
+    mutex_lock(&lock);
+    give_back(p);
+    mutex_unlock(&lock);
 }
 
 void* calloc(size_t count, size_t size) {
@@ -93,8 +108,12 @@ void* realloc(void* p, size_t n) {
     Block* b = (Block*)((uint8_t*)p - HDR);
     size_t want = (n + 15) & ~(size_t)15;
     if (want < n) return 0;
+    mutex_lock(&lock);
     if (want > b->size) join_next(b);                  /* grow in place when the next block is free */
-    if (want <= b->size) { split(b, want); return p; }
+    int fits = want <= b->size;
+    if (fits) split(b, want);
+    mutex_unlock(&lock);
+    if (fits) return p;
     uint8_t* q = malloc(n);
     if (!q) return 0;
     for (size_t i = 0; i < b->size; i++) q[i] = ((uint8_t*)p)[i];
