@@ -2,6 +2,8 @@
 #include <kernel/rtl8139.h>
 #include <kernel/syslog.h>
 #include <kernel/ip.h>
+#include <kernel/dhcp.h>
+#include <kernel/irq.h>
 
 /* ── Ethernet header (14 bytes) ─────────────────────────────────── */
 typedef struct __attribute__((packed)) {
@@ -116,6 +118,11 @@ static void send_arp_reply(const uint8_t dest_mac[6], const uint8_t dest_ip[4]) 
     rtl8139_send(frame, sizeof(frame));
 }
 
+void arp_set_ip(const uint8_t ip[4]) {
+    for (int i = 0; i < 4; i++) our_ip[i] = ip[i];
+    for (int i = 0; i < ARP_CACHE_SIZE; i++) cache[i].valid = 0;   /* possibly another network now */
+}
+
 void arp_request(const uint8_t ip[4]) {
     uint8_t frame[sizeof(eth_hdr_t) + sizeof(arp_hdr_t)];
     eth_hdr_t* eth = (eth_hdr_t*)frame;
@@ -131,12 +138,7 @@ void arp_request(const uint8_t ip[4]) {
     arp->plen = 4;
     arp->oper = swap16(ARP_OP_REQUEST);
     for (int i = 0; i < 6; i++) arp->sender_mac[i] = our_mac[i];
-    /* Sender IP left as 0.0.0.0 by the caller unless they've set one up
-     * via a future IP-config step — stage 2 has no IP configuration
-     * yet, so this mirrors the stage-1 self-test's hardcoded sender IP
-     * only where a caller supplies one; a bare probe with 0.0.0.0 is
-     * still valid ARP and commonly used for duplicate-address checks. */
-    for (int i = 0; i < 4; i++) arp->sender_ip[i] = 0;
+    for (int i = 0; i < 4; i++) arp->sender_ip[i] = our_ip[i];   /* 0.0.0.0 until configured */
     for (int i = 0; i < 6; i++) arp->target_mac[i] = 0;
     for (int i = 0; i < 4; i++) arp->target_ip[i] = ip[i];
 
@@ -176,7 +178,7 @@ static void handle_arp(const arp_hdr_t* arp) {
     syslog_write("ARP", msg);
 }
 
-void net_poll(void) {
+static void drain(void) {
     static uint8_t frame[1600];
     uint16_t len;
     while ((len = rtl8139_recv(frame, sizeof(frame))) > 0) {
@@ -189,4 +191,15 @@ void net_poll(void) {
             ip_handle_frame(frame + sizeof(eth_hdr_t), (uint16_t)(len - sizeof(eth_hdr_t)));
         }
     }
+}
+
+/* Called by the timer interrupt and by boot code with interrupts on: one at a time, or the two would read the same
+ * frame buffer. */
+void net_poll(void) {
+    static volatile int busy;
+    if (busy) return;                 /* the timer came while the boot code is in here: it will look next time */
+    busy = 1;
+    drain();
+    dhcp_tick(irq_get_ticks());
+    busy = 0;
 }

@@ -94,8 +94,9 @@ int ip_send(const uint8_t dest_ip[4], uint8_t protocol, const void* payload, uin
      * itself always carries the true dest_ip regardless, only the
      * Ethernet-layer destination MAC changes. */
     const uint8_t* arp_target = is_on_link(dest_ip) ? dest_ip : gateway_ip;
-    uint8_t dest_mac[6];
-    if (!arp_resolve(arp_target, dest_mac)) {
+    uint8_t dest_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    int broadcast = (dest_ip[0] & dest_ip[1] & dest_ip[2] & dest_ip[3]) == 255;   /* needs no ARP */
+    if (!broadcast && !arp_resolve(arp_target, dest_mac)) {
         arp_request(arp_target); /* kick off resolution; caller must poll + retry */
         return -1;
     }

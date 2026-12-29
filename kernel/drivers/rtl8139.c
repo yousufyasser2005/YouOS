@@ -6,13 +6,20 @@
 #include <kernel/pic.h>
 #include <kernel/idt.h>
 #include <kernel/vga.h>
+#include <kernel/kspace.h>
 
+#ifdef RTL_HOST_TEST
+/* the host test supplies the port functions: it is the mock card */
+void outb(uint16_t p, uint8_t v);   void outw(uint16_t p, uint16_t v);   void outl_(uint16_t p, uint32_t v);
+uint8_t inb(uint16_t p);            uint16_t inw(uint16_t p);            uint32_t inl_(uint16_t p);
+#else
 static inline void outb(uint16_t p, uint8_t v) { __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
 static inline void outw(uint16_t p, uint16_t v){ __asm__ volatile("outw %0,%1"::"a"(v),"Nd"(p)); }
 static inline void outl_(uint16_t p, uint32_t v){ __asm__ volatile("outl %0,%1"::"a"(v),"Nd"(p)); }
 static inline uint8_t  inb(uint16_t p){ uint8_t  v; __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline uint16_t inw(uint16_t p){ uint16_t v; __asm__ volatile("inw %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline uint32_t inl_(uint16_t p){ uint32_t v; __asm__ volatile("inl %1,%0":"=a"(v):"Nd"(p)); return v; }
+#endif
 static void udelay(int n){ for(volatile int i=0;i<n*50;i++); }
 
 /* ── RTL8139 register offsets (I/O space, BAR0) ─────────────────── */
@@ -39,12 +46,12 @@ static void udelay(int n){ for(volatile int i=0;i<n*50;i++); }
 #define RTL8139_VENDOR 0x10EC
 #define RTL8139_DEVICE 0x8139
 
-/* RX buffer: 8K ring + 16 bytes header slack + 1500 bytes so a frame
- * that wraps past the physical end still has room; rounded up to
- * whole 4K pages for pmm_alloc_pages. Total = 8192+16+1500 = 9708,
- * allocate 3 pages (12288) to be safely oversized. */
+/* The card's receive ring is 8 KB (RCR's length field 0). With the WRAP bit a frame that starts near the end runs on
+ * past it instead of being split, so the buffer has room for one more; the next frame's offset still wraps at 8 KB.
+ * The buffers are pages from pmm, whose physical addresses lie where programs are mapped (from 4 MB): they are only
+ * touched between kspace_enter() and kspace_leave(). */
 #define RX_BUF_PAGES 3
-#define RX_BUF_SIZE  (RX_BUF_PAGES * 4096)
+#define RX_RING      8192
 
 /* 4 TX descriptors, one page each — far more than a max 1514-byte
  * Ethernet frame needs, but page-granularity is what pmm gives us. */
@@ -65,6 +72,24 @@ static void rtl8139_irq(registers_t* regs) {
     outw(io_base + R_ISR, status); /* ack by writing back what we read */
 }
 
+static int reset_chip(void) {
+    outb(io_base + R_CONFIG1, 0x00);                   /* power on */
+    outb(io_base + R_CR, CR_RST);                      /* the chip clears the bit when it is done */
+    int spins = 0;
+    while ((inb(io_base + R_CR) & CR_RST) && spins < 1000) { udelay(100); spins++; }
+    return spins < 1000;
+}
+
+static void start_chip(void) {
+    outl_(io_base + R_RBSTART, (uint32_t)rx_buf_phys);
+    rx_offset = 0;
+    tx_next = 0;
+    outw(io_base + R_IMR, ISR_ROK | ISR_TOK);
+    /* accept broadcast, multicast, our address and all others; WRAP */
+    outl_(io_base + R_RCR, 0x0000000Fu | (1u << 7));
+    outb(io_base + R_CR, CR_RE | CR_TE);
+}
+
 int rtl8139_init(void) {
     pci_device_t dev;
     if (!pci_find_by_id(RTL8139_VENDOR, RTL8139_DEVICE, &dev)) return 0;
@@ -73,14 +98,7 @@ int rtl8139_init(void) {
     io_base = (uint16_t)pci_bar_addr(&dev, 0); /* BAR0 is I/O space on RTL8139 */
     if (!io_base) return 0;
 
-    /* Power on (clear CONFIG1's sleep/power-down bits) */
-    outb(io_base + R_CONFIG1, 0x00);
-
-    /* Software reset, wait for the chip to clear CR_RST itself */
-    outb(io_base + R_CR, CR_RST);
-    int spins = 0;
-    while ((inb(io_base + R_CR) & CR_RST) && spins < 1000) { udelay(100); spins++; }
-    if (spins >= 1000) return 0; /* reset never completed — no real chip present */
+    if (!reset_chip()) return 0;
 
     /* Read the burned-in MAC address */
     for (int i = 0; i < 6; i++) mac[i] = inb(io_base + R_MAC0 + i);
@@ -88,27 +106,12 @@ int rtl8139_init(void) {
     /* Receive buffer: physically contiguous, DMA target for the NIC */
     rx_buf_phys = pmm_alloc_pages(RX_BUF_PAGES);
     if (!rx_buf_phys) return 0;
-    outl_(io_base + R_RBSTART, (uint32_t)rx_buf_phys);
-    rx_offset = 0;
-
     /* Transmit buffers: one page per descriptor */
     for (int i = 0; i < TX_DESC_COUNT; i++) {
         tx_buf_phys[i] = pmm_alloc_pages(1);
         if (!tx_buf_phys[i]) return 0;
     }
-    tx_next = 0;
-
-    /* IMR: enable RX-OK and TX-OK interrupts */
-    outw(io_base + R_IMR, ISR_ROK | ISR_TOK);
-
-    /* RCR: accept broadcast + multicast + physical-match + all-physical,
-     * wrap bit set (simplifies ring handling — a frame near the buffer's
-     * physical end can safely overrun into the following pages, which
-     * is why RX_BUF_SIZE has 1500 bytes of slack past the nominal 8K). */
-    outl_(io_base + R_RCR, 0x0000000Fu | (1u << 7));
-
-    /* Enable receiver + transmitter */
-    outb(io_base + R_CR, CR_RE | CR_TE);
+    start_chip();
 
     /* IRQ line comes from PCI config space (offset 0x3C, low byte) —
      * NOT hardcoded, since it's assigned by firmware and varies by
@@ -145,8 +148,12 @@ int rtl8139_send(const void* data, uint16_t len) {
      * this descriptor from a prior send that hasn't completed yet. */
     if (!(status & (1u << 13)) && status != 0) return -1; /* still busy */
 
+    kspace_t k = kspace_enter();
     uint8_t* txbuf = (uint8_t*)tx_buf_phys[slot];
     for (uint16_t i = 0; i < len; i++) txbuf[i] = ((const uint8_t*)data)[i];
+    for (uint16_t i = len; i < 60; i++) txbuf[i] = 0;  /* the shortest frame Ethernet allows */
+    kspace_leave(k);
+    if (len < 60) len = 60;
 
     outl_(io_base + R_TSAD0 + slot * 4, (uint32_t)tx_buf_phys[slot]);
     outl_(io_base + R_TSD0 + slot * 4, (uint32_t)len); /* writing length starts transmission */
@@ -155,29 +162,30 @@ int rtl8139_send(const void* data, uint16_t len) {
     return 0;
 }
 
+/* One frame without its checksum, or 0 when there is none. */
 uint16_t rtl8139_recv(void* buf, uint16_t max_len) {
     if (!io_base) return 0;
     if (inb(io_base + R_CR) & CR_BUFE) return 0; /* buffer empty, nothing to read */
 
-    uint8_t* rx = (uint8_t*)rx_buf_phys;
-    uint16_t frame_status = *(uint16_t*)(rx + rx_offset);
-    uint16_t frame_len    = *(uint16_t*)(rx + rx_offset + 2);
-    (void)frame_status;
+    kspace_t k = kspace_enter();
+    const uint8_t* rx = (const uint8_t*)rx_buf_phys;
+    uint16_t status = *(const uint16_t*)(rx + rx_offset);
+    uint16_t length = *(const uint16_t*)(rx + rx_offset + 2);    /* with the 4 checksum bytes */
+    int good = (status & 1) && length >= 8 && length <= 1522;
+    uint16_t n = 0;
+    if (good) {
+        n = (uint16_t)(length - 4);
+        if (n > max_len) n = max_len;
+        for (uint16_t i = 0; i < n; i++) ((uint8_t*)buf)[i] = rx[rx_offset + 4 + i];
+    }
+    kspace_leave(k);
 
-    uint16_t copy_len = frame_len;
-    if (copy_len > max_len) copy_len = max_len;
-    for (uint16_t i = 0; i < copy_len; i++)
-        ((uint8_t*)buf)[i] = rx[(rx_offset + 4 + i) % RX_BUF_SIZE];
-
-    /* Advance past this frame's header+data, rounded up to a 4-byte
-     * boundary (RTL8139 pads each RX entry to a dword boundary). */
-    rx_offset = (uint16_t)((rx_offset + frame_len + 4 + 3) & ~3);
-    if (rx_offset >= RX_BUF_SIZE) rx_offset -= RX_BUF_SIZE;
-
-    /* CAPR must be set to (read offset - 16), per the chip's documented
-     * quirk of expecting a 16-byte-before offset to avoid overwriting
-     * its own in-flight write pointer. */
+    if (!good) {                       /* lost our place in the ring: start the card again */
+        if (reset_chip()) start_chip();
+        return 0;
+    }
+    rx_offset = (uint16_t)(((rx_offset + length + 4 + 3) & ~3) % RX_RING);
+    /* CAPR is kept 16 bytes behind the read position (a quirk of the chip) */
     outw(io_base + R_CAPR, (uint16_t)(rx_offset - 16));
-
-    return frame_len;
+    return n;
 }

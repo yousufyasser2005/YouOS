@@ -16,6 +16,7 @@
 
 /* Call once at boot, after rtl8139_init() succeeds. */
 void arp_init(const uint8_t our_ip[4]);
+void arp_set_ip(const uint8_t our_ip[4]);       /* the address changed (DHCP); forgets the cache */
 
 /* Drain any pending received frames (via rtl8139_recv()) and process
  * them — call periodically, same pattern as uhci_poll(). Currently

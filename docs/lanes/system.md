@@ -1,5 +1,12 @@
 # System lane: status (newest first)
 
+## S11: DHCP (wave 2 networking begins)
+* The address, netmask, gateway and DNS server come from the network (`kernel/net/dhcp.c`), and the lease is
+  renewed. With no answer in 3 s, QEMU's usual 10.0.2.x addresses are used and the client keeps asking.
+* Two NIC driver faults fixed on the way: the receive ring wrapped at 12 KB instead of 8 KB (reception broke after
+  a few KB), and the DMA buffers were touched on whatever page tables the running program had.
+* Programs cannot use the network yet: DNS lookup and sockets come next.
+
 ## S10: thread-safe malloc, test split
 * `malloc` / `free` / `calloc` / `realloc` may be called from any thread. `sys_sbrk` used directly is not covered.
 * Threads are complete: create / join (S8), mutex (S9), heap (S10).

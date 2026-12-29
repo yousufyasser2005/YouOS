@@ -85,3 +85,5 @@ have user/lib/thread.h
 have user/src/threadtest.c
 chk  'user mutex (THREAD_WAIT)'                          THREAD_WAIT                      include/kernel/syscall.h
 have user/lib/mutex.h
+chk  'DHCP client'                                       dhcp_start                       kernel/arch/x86_64/kernel_main.c
+have kernel/net/dhcp.c

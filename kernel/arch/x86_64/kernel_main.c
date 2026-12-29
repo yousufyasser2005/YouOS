@@ -21,6 +21,7 @@
 #include <kernel/fb.h>
 #include <kernel/pci.h>
 #include <kernel/rtl8139.h>
+#include <kernel/dhcp.h>
 #include <kernel/ac97.h>
 #include <kernel/arp.h>
 #include <kernel/ip.h>
@@ -44,6 +45,40 @@ static void print_uint64(uint64_t val) {
     if (!val) { vga_puts("0"); return; }
     while (val) { buf[--i] = '0' + (val % 10); val /= 10; }
     vga_puts(&buf[i]);
+}
+
+static void boot_put_ip(const char* what, const uint8_t ip[4]) {
+    vga_puts(what);
+    for (int i = 0; i < 4; i++) {
+        char d[4]; int n = 0, v = ip[i];
+        if (v >= 100) d[n++] = (char)('0' + v / 100);
+        if (v >= 10)  d[n++] = (char)('0' + v / 10 % 10);
+        d[n++] = (char)('0' + v % 10); d[n] = 0;
+        vga_puts(d);
+        if (i < 3) vga_puts(".");
+    }
+}
+
+/* Ask the network for an address, for at most three seconds. With no answer, QEMU's usual addresses are used and
+ * the client goes on asking from the timer. */
+static void net_configure_at_boot(void) {
+    extern uint64_t irq_get_ticks(void);
+    static const uint8_t none[4];
+    arp_init(none);
+    net_set_static(none, none, none, none);
+    uint64_t start = irq_get_ticks();
+    dhcp_start(start);
+    while (!dhcp_bound() && irq_get_ticks() - start < 300) net_poll();
+    if (dhcp_bound()) vga_puts_color("  [OK] DHCP:", VGA_LIGHT_GREEN, VGA_BLACK);
+    else {
+        static const uint8_t ip[4] = {10, 0, 2, 15}, mask[4] = {255, 255, 255, 0}, gw[4] = {10, 0, 2, 2}, dns[4] = {10, 0, 2, 3};
+        net_set_static(ip, mask, gw, dns);
+        vga_puts_color("  [!!] DHCP: no answer, using", VGA_YELLOW, VGA_BLACK);
+    }
+    boot_put_ip(" address ", net_config()->ip);
+    boot_put_ip(", gateway ", net_config()->gateway);
+    boot_put_ip(", DNS ", net_config()->dns);
+    vga_puts("\n");
 }
 
 void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
@@ -200,19 +235,12 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
     uhci_init();
     ac97_init();
     if (rtl8139_init()) {
-        /* Static placeholder — QEMU user-net's default guest address.
-         * Real DHCP is a future stage; nothing here negotiates this.
-         * Single shared source of truth, passed to both arp_init() and
-         * ip_init() rather than each module guessing its own copy. */
-        static const uint8_t our_static_ip[4] = {10, 0, 2, 15};
-        static const uint8_t our_netmask[4]   = {255, 255, 255, 0};
-        static const uint8_t our_gateway[4]   = {10, 0, 2, 2};
-        arp_init(our_static_ip);
-        /* Self-test: ARP-probe the QEMU user-mode gateway (10.0.2.2)
+        net_configure_at_boot();
+        const uint8_t* gateway_ip = net_config()->gateway;
+        /* Self-test: ARP-probe the gateway
          * and confirm the reply actually gets parsed into the ARP
          * cache — a real test of stage 2's parsing, not just "an
          * interrupt fired" (stage 1's weaker self-test). */
-        static const uint8_t gateway_ip[4] = {10,0,2,2};
         arp_request(gateway_ip);
         extern uint64_t irq_get_ticks(void);
         uint64_t start_tick = irq_get_ticks();
@@ -230,7 +258,6 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
              * echo request and waits for the actual reply to come back
              * through ip_handle_frame(), same "prove it end-to-end"
              * standard stage 2 used for ARP. */
-            ip_init(our_static_ip, our_netmask, our_gateway);
             uint8_t icmp_pkt[12];
             icmp_pkt[0] = 8;  /* type: echo request */
             icmp_pkt[1] = 0;  /* code */
@@ -250,8 +277,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
                 icmp_pkt[2] = (uint8_t)(csum >> 8);
                 icmp_pkt[3] = (uint8_t)(csum & 0xFF);
             }
-            static const uint8_t gw2[4] = {10,0,2,2};
-            ip_send(gw2, IP_PROTO_ICMP, icmp_pkt, sizeof(icmp_pkt));
+            ip_send(gateway_ip, IP_PROTO_ICMP, icmp_pkt, sizeof(icmp_pkt));
 
             extern volatile int icmp_echo_reply_seen;
             uint64_t ping_start = irq_get_ticks();
@@ -275,7 +301,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
                  * all, just proves the round trip: our checksum was
                  * accepted, the reply's source/dest ports line up,
                  * and udp_handle_packet() correctly dispatches it. */
-                static const uint8_t dns_proxy_ip[4] = {10, 0, 2, 3};
+                const uint8_t* dns_proxy_ip = net_config()->dns;
                 uint8_t dns_query[29] = {
                     0x12, 0x34,             /* transaction id */
                     0x01, 0x00,             /* flags: standard query, recursion desired */
@@ -287,7 +313,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
                     0x00, 0x01,             /* qtype: A */
                     0x00, 0x01              /* qclass: IN */
                 };
-                extern volatile int udp_packet_seen;
+                udp_packet_seen = 0;         /* DHCP's answers were datagrams too */
                 uint64_t udp_start = irq_get_ticks();
                 int udp_ok = 0;
                 int udp_sent = (udp_send(dns_proxy_ip, 53, 5353, dns_query, sizeof(dns_query)) == 0);
