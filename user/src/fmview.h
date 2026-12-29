@@ -201,6 +201,17 @@ static inline int fmv_item_rect(const FmLayout* L, int count, int scroll, int id
     if (r->y + r->h > L->body.y + L->body.h) return 0;
     return 1;
 }
+/* The + / - button on an item's corner: adds it to the selection or takes it out, like Ctrl+click. */
+#define FMV_PICK 18
+static inline int fmv_pick_rect(const FmLayout* L, int count, int scroll, int idx, FmRect* r) {
+    FmRect it;
+    if (!fmv_item_rect(L, count, scroll, idx, &it)) return 0;
+    r->x = it.x + 6;
+    r->y = it.y + (L->list_mode ? 4 : 6);
+    r->w = r->h = FMV_PICK;
+    return 1;
+}
+
 /* The item under (x, y) in the body, or -1 (empty space, the scrollbar, outside). */
 static inline int fmv_item_at(const FmLayout* L, int count, int scroll, int x, int y) {
     if (!fmv_in(&L->body, x, y) || x >= L->body.x + L->body.w - FMV_SCROLL_W) return -1;

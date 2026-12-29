@@ -936,6 +936,15 @@ static void draw_files_content(int wi){
             rect(sx+2,by+ty+1,FMV_SCROLL_W-4,th-2,hot?0x6E7681:0x484F58);
         }
     }
+    /* the + / - button of the item under the pointer */
+    {FmRect pr;
+     if(fm_chooser==CH_F_NONE&&!fm_ctx_open&&!fm_dialog&&fmv_pick_rect(&L,cnt,scroll,hov,&pr)){
+        int bx0=x+pr.x,by0=y+pr.y,on=fm_is_sel(hov),over=in_box(mouse_x,mouse_y,bx0,by0,pr.w,pr.h);
+        rect(bx0,by0,pr.w,pr.h,over?cfg_accent:0x21262D);outline(bx0,by0,pr.w,pr.h,cfg_accent);
+        u32 ink=over?0x0D1117:TEXT;
+        rect(bx0+4,by0+8,10,2,ink);if(!on)rect(bx0+8,by0+4,2,10,ink);
+     }
+    }
     fm_draw_details(wi,&L,x,y);
 
     /* ---- status bar ---- */
@@ -949,12 +958,28 @@ static void draw_files_content(int wi){
         fmv_status(stat,(int)sizeof stat,cnt,nsel,ssz,result&&g_li.state==LI_SCANNING,g_li.nfiles);
         text(x+10,sb+3,stat,DIM,0x161B22);
         int sl=slen(stat)*8;
-        if(v->trunc)text(x+10+sl+16,sb+3,"(more items than can be shown)",YELLOW,0x161B22);
-        else if(result&&(g_li.lost_files||g_li.lost_dirs)&&g_li.state==LI_DONE)text(x+10+sl+16,sb+3,"(disk has more files than the index holds)",YELLOW,0x161B22);
+        const char*warn=v->trunc?"(more items than can be shown)"
+            :result&&(g_li.lost_files||g_li.lost_dirs)&&g_li.state==LI_DONE?"(disk has more files than the index holds)":0;
+        if(warn){text(x+10+sl+16,sb+3,warn,YELLOW,0x161B22);sl+=16+slen(warn)*8;}
+        int right=x+cw-10,left=x+10+sl+24;                /* what is still free on this line */
+        {FsStat fs;zero_bytes(&fs,sizeof fs);            /* how full the disk is (no disk access: safe every frame) */
+         if(sys_fsstat(&fs)==0&&fss_valid(&fs)){
+            char d[64],a[24];int p;
+            fmz_size(fss_free_bytes(&fs),a);p=fmz_put_str(d,0,a);p=fmz_put_str(d,p," free of ");
+            fmz_size(fss_total_bytes(&fs),a);p=fmz_put_str(d,p,a);d[p]=0;
+            int pm=fss_used_permille(&fs),tx=right-p*8,bw=80;
+            u32 col=fss_level(pm)==2?RED:(fss_level(pm)==1?0xD29922:cfg_accent);
+            if(tx-bw-8>=left){                            /* a narrow window drops it rather than overlap */
+                text(tx,sb+3,d,fss_level(pm)?col:DIM,0x161B22);
+                rect(tx-bw-8,sb+8,bw,6,0x30363D);rect(tx-bw-8,sb+8,fss_bar_px(pm,bw),6,col);
+                right=tx-bw-8-24;
+            }
+         }
+        }
         if(fm_has_clip){
             char cb[60];int p=0;const char*cs=fm_clip_cut?"cut: ":"copied: ";while(*cs)cb[p++]=*cs++;
             p+=u8_copy(cb+p,59-p,fm_clip,58);
-            text(x+cw-10-bd_cells(cb)*8,sb+3,cb,DIM,0x161B22);
+            if(right-bd_cells(cb)*8>=left)text(right-bd_cells(cb)*8,sb+3,cb,DIM,0x161B22);
         }
     }
     if(fm_dialog==1&&fm_selected>=0){
@@ -1257,6 +1282,8 @@ static void fm_click(int hit){
         int it=fmv_item_at(&L,fm_count,fm_scroll,rx,ry);
         int mods=fm_chooser==CH_F_NONE?sys_mods()&(MOD_SHIFT|MOD_CTRL):0;
         if(it<0){if(!mods)fm_select_one(-1);fm_last_fi=-1;fm_dialog=0;fm_ctx_open=0;return;}
+        {FmRect pr;                                          /* the + / - button: the same as Ctrl+click */
+         if(fm_chooser==CH_F_NONE&&fmv_pick_rect(&L,fm_count,fm_scroll,it,&pr)&&fmv_in(&pr,rx,ry))mods=MOD_CTRL;}
         if(mods){                                            /* Ctrl toggles, Shift takes a range; neither is half a double-click */
             if(mods&MOD_SHIFT)fm_range(it,(mods&MOD_CTRL)!=0);else fm_toggle(it);
             fm_last_fi=-1;fm_dialog=0;fm_ctx_open=0;FV.search_focus=0;

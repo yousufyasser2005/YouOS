@@ -1,5 +1,9 @@
 # Apps lane: status (newest first)
 
+## A15: selection button and disk space in the File Manager
+* **+ / -** on the corner of the item under the pointer (list and grid): the same as Ctrl+click. Not in choosers.
+* The status bar shows free and total disk space with a bar (yellow at 90% full, red at 97%). Next: Trash (A16).
+
 ## A14: video plan (docs only)
 FFmpeg for decoding, all formats enabled (non-commercial; see `docs/licenses/before-commercial.md`). Waiting on
 the C library request. Then: sound first, then pictures synced to it.

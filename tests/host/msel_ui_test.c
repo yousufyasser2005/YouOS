@@ -66,6 +66,7 @@ static void build_disk(void) {
 }
 static int fail_ops; static char fake_clip[512]; static int fake_clip_len; static unsigned last_chmod = 9999; static int n_chmod;
 static int fake_mods, n_removed, n_batches; static char removed[64][100]; static const char* refuse;
+static unsigned long long fake_free;
 uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uint64_t e) {
     (void)e;
     if (n == 58) { int l = (int)b < 511 ? (int)b : 511; memcpy(fake_clip, (const char*)a, (size_t)l); fake_clip_len = l; return 0; }          /* SYS_CLIPSET */
@@ -74,6 +75,9 @@ uint64_t host_sc(uint64_t n, uint64_t a, uint64_t b, uint64_t c, uint64_t d, uin
     if (n == 35) { *(unsigned*)b = 0; *(unsigned*)c = 0; *(unsigned short*)d = 0644; return 0; }                                                    /* SYS_FILEINFO: owner 0, mode 644 */
     if (n == 33) { last_chmod = (unsigned)b; n_chmod++; return 0; }                                                                                  /* SYS_CHMOD */
     if ((n == 25 || n == 20) && fail_ops) return (uint64_t)-1;
+    if (n == 64) {                                   /* SYS_FSSTAT: 4 GB, fake_free blocks free */
+        unsigned long long* s = (unsigned long long*)a; memset(s, 0, 64); if (!fake_free) return (uint64_t)-1;
+        s[0] = 4096; s[1] = 1048576; s[2] = fake_free; s[3] = 1000; s[4] = 500; s[5] = 100; return 0; }
     if (n == 62) {                                   /* SYS_READDIR3(path, buf, max, skip) */
         const char* path = (const char*)a; FsEnt* out = (FsEnt*)b; int max = (int)c, skip = (int)d, k = 0, seen = 0;
         int found = 0; for (int i = 0; i < NROW; i++) if (!strcmp(ROW[i].dir, path)) found = 1;
@@ -192,6 +196,26 @@ int main(void) {
     mclick("wall.bmp", MOD_CTRL); mclick("Zebra.txt", MOD_CTRL | MOD_SHIFT); expect(sel("big.bin") && sel("ding.wav") && sel("wall.bmp") && sel("Zebra.txt"), "Ctrl+Shift+click adds a range");
     mclick("hello.py", 0); expect(fm_sel_count() == 1, "a plain click goes back to one");
     { int c = fm_count; mclick("test", MOD_CTRL); fake_mods = 0; click_item(idx("test")); expect(fm_count == c && !strcmp(fm_path, ""), "Ctrl+clicks are not half of a double-click: the folder is not opened"); mclick("hello.py", 0); }
+    printf("== the + / - button and the disk bar\n");
+    for (int view = 0; view < 2; view++) {
+        fmv_states[W].view = view ? FMV_GRID : FMV_LIST; paint(0); mclick("big.bin", 0); paint(0);
+        FmLayout L = lay(); FmRect r; int ok = fmv_pick_rect(&L, fm_count, fm_scroll, idx("ding.wav"), &r);
+        int ax = wins[W].x + r.x, ay = wins[W].y + TITLEBAR_H + r.y;
+        mouse_x = ax + 9; mouse_y = ay + 9; fm_frame_input(); paint(view ? "pick_grid" : "pick_list");
+        ok = ok && buf[(ay + 8) * (int)FB_W + ax + 9] == 0x0D1117 && buf[(ay + 2) * (int)FB_W + ax + 2] == cfg_accent;
+        expect(ok, view ? "grid: the button shows on the item under the pointer" : "list: the button shows on the item under the pointer");
+        g_now_ticks += 1000; click(r.x + 9, r.y + 9);
+        expect(sel("big.bin") && sel("ding.wav") && fm_sel_count() == 2, "+ adds it and keeps what was selected");
+        click(r.x + 9, r.y + 9);
+        expect(sel("big.bin") && !sel("ding.wav") && fm_sel_count() == 1, "- takes it out again; a second quick click is not a double-click");
+    }
+    fmv_states[W].view = FMV_LIST; paint(0);
+    mouse_x = 0; mouse_y = 0; fm_frame_input();
+    fake_free = 0; paint(0); expect(find_text("free of", DIM) == 0, "no disk numbers, no bar");
+    fake_free = 524288; paint("disk_half"); expect(find_text("free of", DIM) == 1, "the status bar says how much is free");
+    fake_free = 10000; paint("disk_full"); expect(find_text("free of", RED) == 1, "a nearly full disk is red");
+    { int keep = wins[W].w; wins[W].w = 300; paint(0); expect(find_text("free of", RED) == 0, "a narrow window leaves it out"); wins[W].w = keep; }
+    fake_free = 0; fmv_states[W].view = FMV_LIST; paint(0); mclick("big.bin", 0);
     printf("== keyboard, drawing, menu\n");
     fm_key(W, FMK_DOWN, 1, 0); fm_key(W, FMK_DOWN, 1, 0); expect(fm_sel_count() == 3, "Shift+Down extends");
     fm_key(W, FMK_UP, 1, 0); expect(fm_sel_count() == 2, "Shift+Up shrinks");
