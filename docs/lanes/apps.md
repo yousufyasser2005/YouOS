@@ -1,5 +1,10 @@
 # Apps lane: status (newest first)
 
+## A12: seeking and volume in the media player
+* Click or drag the position bar (WAV and FLAC land on the exact time; MP3 is estimated, so a variable bit rate
+  can be some seconds off). A far jump loads the file a piece per frame. A paused song stays paused.
+* A volume bar (`audio_volume`, for all sound, not saved over a restart). Mouse only: see `apps-requests.md`.
+
 ## A4: wave 0 done on the apps side
 * In `user/src/media/`: ZIP, GIF (animated), all PNG formats, progressive JPEG, lossless WebP. Not yet used
   by the desktop. Lossy and animated WebP are not supported.

@@ -8,7 +8,8 @@
  *   const char* why = audio_src_open(a, read, ctx, file_size);
  *   while ((n = audio_src_read(a, out, values)) > 0) ...    n is even
  *   n == 0: end.  n < 0: the file is damaged from here on.
- * To start again, rewind the source and open once more.
+ * To start again, rewind the source and open once more. To jump elsewhere:
+ * audio_src_seek(), below.
  */
 #ifndef YOUOS_AUDIO_SRC_H
 #define YOUOS_AUDIO_SRC_H
@@ -40,6 +41,8 @@ typedef struct {
     short prev[2], cur[2];
     u32 frac;
     int primed;
+    u32 got;                       /* bytes taken from the source */
+    u32 data_at, data_len;         /* where the sound starts; its length (WAV) */
     flac_t flac;
     mp3_t mp3;
 } audio_src_t;
@@ -53,7 +56,9 @@ static long audio__read(void* ctx, u8* buf, u32 cap) {
         a->head_at += n;
         return (long)n;
     }
-    return a->read(a->ctx, buf, cap);
+    long n = a->read(a->ctx, buf, cap);
+    if (n > 0) a->got += (u32)n;
+    return n;
 }
 static long audio__mp3_read(void* ctx, u8* buf, unsigned int cap) {
     long n = audio__read(ctx, buf, cap);
@@ -204,11 +209,15 @@ static const char* audio_src_open(audio_src_t* a, audio_read_fn read, void* ctx,
     }
     const u8* h = a->head;
     u32 n = a->head_len;
+    a->got = n;
+    a->data_at = a->data_len = 0;
     int flac = n >= 4 && h[0] == 'f' && h[1] == 'L' && h[2] == 'a' && h[3] == 'C';
     if (n >= 12 && h[0] == 'R' && h[1] == 'I' && h[2] == 'F' && h[3] == 'F' && h[8] == 'W' && h[9] == 'A') {
         a->kind = AUDIO_WAV;
         const char* why = audio__wav(a);
         if (why) return why;
+        a->data_at = a->got - (a->head_len - a->head_at);
+        a->data_len = a->wav_left;
     } else if (flac) {
         a->kind = AUDIO_FLAC;
         int e = flac_open(&a->flac, audio__read, a);
@@ -216,6 +225,7 @@ static const char* audio_src_open(audio_src_t* a, audio_read_fn read, void* ctx,
         a->rate = a->flac.rate;
         a->channels = a->flac.channels;
         a->length_ms = (u32)(a->flac.total * 1000 / a->rate);
+        a->data_at = a->got - (a->head_len - a->head_at) - (a->flac.len - a->flac.pos);
     } else {
         a->kind = AUDIO_MP3;
         if (!mp3_frame || !mp3_reset) return "MP3 support is not built in";
@@ -229,6 +239,7 @@ static const char* audio_src_open(audio_src_t* a, audio_read_fn read, void* ctx,
         a->have = (u32)got;
         u32 start = a->mp3.at - (u32)f.bytes, held = a->mp3.len - start;
         u32 offset = a->taken - held;                        /* where buf[start] sits in the file */
+        a->data_at = offset;
         a->length_ms = audio__mp3_ms(a->mp3.buf + start, held, file_size > offset ? file_size - offset : 0);
     }
     if (a->channels < 1 || a->channels > 2) return "only mono and stereo are supported";
@@ -257,6 +268,111 @@ static long audio_src_read(audio_src_t* a, short* out, u32 values) {
         a->frac += a->rate;
     }
     return (long)n;
+}
+
+/* ---- seeking ---- */
+
+/* Move the source so that the next read starts at this byte of the file. */
+typedef void (*audio_pos_fn)(void* ctx, u32 offset);
+
+/* About which byte of the file holds this time: a caller that loads the file as
+ * it goes can fetch that far before it seeks. */
+static u32 audio_src_seek_offset(const audio_src_t* a, u32 ms, u32 file_size) {
+    if (!a->length_ms || file_size <= a->data_at) return a->data_at;
+    if (ms > a->length_ms) ms = a->length_ms;
+    u32 bytes = a->kind == AUDIO_WAV ? a->data_len : file_size - a->data_at;
+    return a->data_at + (u32)((u64)bytes * ms / a->length_ms);
+}
+
+/* The first whole frame at or after `from`; a frame's two checksums tell a real
+ * one from bytes that only look like its start. 1 = decoded, *at = its byte. */
+static int audio__flac_find(audio_src_t* a, audio_pos_fn pos, u32 from, u32 end, u32* at) {
+    u32 stop = end - from > 512u * 1024 ? from + 512u * 1024 : end;
+    while (from + 1 < stop) {
+        pos(a->ctx, from);
+        long n = a->read(a->ctx, a->head, (u32)sizeof a->head);
+        if (n < 2) return 0;
+        long i = 0;
+        while (i + 1 < n && !(a->head[i] == 0xFF && (a->head[i + 1] & 0xFE) == 0xF8)) i++;
+        if (i + 1 >= n) { from += (u32)n - 1; continue; }     /* the last byte may begin one */
+        u32 c = from + (u32)i;
+        pos(a->ctx, c);
+        flac_restart(&a->flac);
+        if (flac_frame(&a->flac) == 1) { *at = c; return 1; }
+        from = c + 1;
+    }
+    return 0;
+}
+
+/* FLAC has no index we can rely on: guess a byte, see what time the frame there
+ * says it is, and narrow down. Then drop the samples before the target. */
+static u32 audio__flac_seek(audio_src_t* a, audio_pos_fn pos, u32 ms, u32 file_size) {
+    flac_t* f = &a->flac;
+    u64 total = f->total, want = (u64)ms * a->rate / 1000;
+    if (want >= total) want = total - 1;
+    u32 lo = a->data_at, hi = file_size, best = a->data_at, at;
+    u64 lo_s = 0, hi_s = total;
+    u32 margin = (u32)((u64)(file_size - a->data_at) * f->max_block / total) + 64;
+    for (int i = 0; i < 24 && hi > lo && hi_s > lo_s && want >= lo_s; i++) {
+        u32 guess = lo + (u32)((u64)(hi - lo) * (want - lo_s) / (hi_s - lo_s));
+        guess = guess > lo + margin ? guess - margin : lo;
+        if (i >= 12) guess = lo + (hi - lo) / 2;              /* very uneven file: just halve */
+        if (!audio__flac_find(a, pos, guess, file_size, &at) || f->at > want) {
+            if (guess == lo) break;
+            hi = guess;
+            if (f->have && f->at > want) hi_s = f->at;
+            f->have = 0;
+            continue;
+        }
+        best = at;
+        if (want - f->at < a->rate) break;                    /* within a second */
+        lo = at + 1;
+        lo_s = f->at + f->have;
+    }
+    pos(a->ctx, best);
+    flac_restart(f);
+    u64 s = 0;
+    for (;;) {
+        if (flac_frame(f) != 1) { a->ended = 1; f->have = f->used = 0; return (u32)(want * 1000 / a->rate); }
+        s = f->at;
+        if (s + f->have > want) break;
+    }
+    f->used = want > s ? (u32)(want - s) : 0;
+    return (u32)((s + f->used) * 1000 / a->rate);
+}
+
+/* Carry on from about `ms`. Returns the time it really is at: exact for WAV and
+ * FLAC, an estimate for MP3 (a variable bit rate can be some seconds off).
+ * Does nothing and returns 0 if the length is unknown. */
+static u32 audio_src_seek(audio_src_t* a, audio_pos_fn pos, u32 ms, u32 file_size) {
+    if (!a->length_ms) return 0;
+    if (ms > a->length_ms) ms = a->length_ms;
+    a->head_len = a->head_at = 0;                 /* from here on reads come from the source */
+    a->have = a->used = a->frac = 0;
+    a->ended = a->failed = a->primed = 0;
+    if (a->kind == AUDIO_WAV) {
+        u32 frame = a->wav_bytes * a->channels;
+        u64 n = (u64)ms * a->rate / 1000;
+        if (n > a->data_len / frame) n = a->data_len / frame;
+        pos(a->ctx, a->data_at + (u32)n * frame);
+        a->wav_left = a->data_len - (u32)n * frame;
+        return (u32)(n * 1000 / a->rate);
+    }
+    if (a->kind == AUDIO_FLAC) return audio__flac_seek(a, pos, ms, file_size);
+    pos(a->ctx, audio_src_seek_offset(a, ms, file_size));
+    mp3_open(&a->mp3, audio__mp3_read, a);
+    a->ended = 1;
+    for (int i = 0; i < 64; i++) {                /* skip what only looked like a frame */
+        mp3_frame_t f;
+        int n = mp3_next(&a->mp3, a->pcm, &f);
+        if (n <= 0) break;
+        if ((u32)f.channels == a->channels && (u32)f.rate == a->rate) {
+            a->have = (u32)n;
+            a->ended = 0;
+            break;
+        }
+    }
+    return ms;
 }
 
 #endif /* YOUOS_AUDIO_SRC_H */

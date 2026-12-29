@@ -71,3 +71,7 @@ check "SYS_MODS: kernel and user library agree on 67, and the driver exports key
 check "main loop: fm_queue_pump() runs right after xfer_pump()" "grep -v '^ *//' \"$DSK\" | awk '/ xfer_pump[(][)];/{a=NR} / fm_queue_pump[(][)];/{b=NR;n++} END{exit !(a&&n==1&&b==a+1)}'"
 check "Shift+click reaches Notepad: npx_shift is set right before npx_mouse_down()" "grep -v '^ *//' \"$DSK\" | awk '/npx_shift=click_shift[(][)];/{a=NR} /npx_mouse_down[(]hit/{b=NR} END{exit !(a&&b==a+1)}'"
 check "Shift+click: the Settings search box extends the selection" "grep -q 'le_click(&sv_st.q,le_col_at(&sv_st.q,rx-(L.search.x+32),15),click_shift())' \"$DSK\""
+echo "== media player in the real desktop.c: position bar, dragging, seeking, volume"
+cp "$ROOT/tests/host/media/player_ui_test.c" "$DW/"
+gcc -g -w -O0 -fsanitize=address,undefined -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/plt" "$DW/player_ui_test.c" "$DW/mp3.o" -lm && ASAN_OPTIONS=detect_leaks=0 timeout 120 "$DW/plt" > "$DW/plt.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "media player in the real desktop.c: seek by click and drag, paused and finished songs, volume, focus ($(grep -c '^  ok' "$DW/plt.out") checks)" || { grep -E "FAIL|ERROR|runtime" "$DW/plt.out" | head; bad "media player in the real desktop.c"; }

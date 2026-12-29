@@ -33,6 +33,7 @@ typedef struct {
     int err, eof;
     u32 rate, channels, bps, max_block;
     u64 total;                     /* frames in the file, 0 = not stated */
+    u64 at;                        /* where the decoded block starts, from its header */
     u32 have, used;                /* decoded block being handed out */
     int32_t ch[2][FLAC_MAX_BLOCK];
 } flac_t;
@@ -179,7 +180,7 @@ static int flac_frame(flac_t* f) {
     f->crc16 = 0; f->crc8 = 0; f->nbits = 0;
 
     if (flac_bits(f, 15) != 0x7FFC) return -FLAC_ERR_CORRUPT;
-    flac_bits(f, 1);                              /* fixed or variable block size */
+    u32 variable = flac_bits(f, 1);               /* numbered by sample, not by block */
     u32 bs_code = flac_bits(f, 4), rate_code = flac_bits(f, 4);
     u32 assign = flac_bits(f, 4), size_code = flac_bits(f, 3);
     if (flac_bits(f, 1) || !bs_code || rate_code == 15 || assign > 10) return -FLAC_ERR_CORRUPT;
@@ -187,7 +188,12 @@ static int flac_frame(flac_t* f) {
     u32 lead = flac_bits(f, 8), more = 0;         /* frame or sample number */
     while (more < 7 && (lead & (0x80u >> more))) more++;
     if (more == 1 || lead == 0xFF) return -FLAC_ERR_CORRUPT;
-    for (u32 i = 1; i < more; i++) if ((flac_bits(f, 8) & 0xC0) != 0x80) return -FLAC_ERR_CORRUPT;
+    u64 number = lead & (0xFFu >> (more ? more + 1 : 1));
+    for (u32 i = 1; i < more; i++) {
+        u32 b = flac_bits(f, 8);
+        if ((b & 0xC0) != 0x80) return -FLAC_ERR_CORRUPT;
+        number = (number << 6) | (b & 63);
+    }
 
     u32 n = bs_code == 1 ? 192 : bs_code <= 5 ? 576u << (bs_code - 2) : bs_code >= 8 ? 256u << (bs_code - 8) : 0;
     if (bs_code == 6) n = flac_bits(f, 8) + 1;
@@ -227,9 +233,16 @@ static int flac_frame(flac_t* f) {
             f->ch[1][i] = (int32_t)b;
         }
     }
+    f->at = variable ? number : number * f->max_block;   /* fixed: every block but the last is this long */
     f->have = n;
     f->used = 0;
     return 1;
+}
+
+/* Forget buffered input: the source was moved to where a frame may start. */
+static void flac_restart(flac_t* f) {
+    f->pos = f->len = f->nbits = f->have = f->used = 0;
+    f->err = f->eof = 0;
 }
 
 static int flac_skip(flac_t* f, u32 n) {

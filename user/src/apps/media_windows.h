@@ -276,14 +276,29 @@ static void draw_media_audio_content(int wi){
     const char*status=!wav_playing?"Finished":ap.paused?"Paused":"Playing...";
     text(x+16,y+36,status,wav_playing?cfg_accent:DIM,0x0D1117);
 
-    u32 ms=wav_playing?audio_played()/96:ap.written/96,len=ap.src->length_ms;
-    if(len&&(ms>len||!wav_playing))ms=len;              /* the length of some MP3s is an estimate */
-    int bx=x+16,bw=cw-32,by=y+62;
-    rect(bx,by,bw,6,0x21262D);
-    if(len)rect(bx,by,(int)((u64)ms*(u64)bw/len),6,cfg_accent);
+    u32 len=ap.src->length_ms,ms=ap.drag==1?ap.drag_ms:ap_time();
+    int bx=w->x+AP_BAR_X,bw=cw-2*AP_BAR_X,by=y+AP_BAR_Y;
+    rect(bx,by,bw,AP_BAR_H,0x21262D);
+    if(len){
+        int at=(int)((u64)ms*(u64)bw/len);
+        rect(bx,by,at,AP_BAR_H,cfg_accent);
+        rect(bx+at-2,by-3,5,AP_BAR_H+6,TEXT);          /* the handle: it can be dragged */
+    }
     char t[40];int p=ap_put_time(t,0,ms);
     if(len){t[p++]=' ';t[p++]='/';t[p++]=' ';p=ap_put_time(t,p,len);}
     t[p]=0;text(x+16,y+76,t,DIM,0x0D1117);
+
+    int vol=audio_volume(-1);
+    int vx=w->x+AP_VOL_X,vw=cw-AP_VOL_X-AP_VOL_RIGHT,vy=w->y+w->h-AP_BTN_UP;
+    if(vol>=0&&vw>0){
+        text(vx-60,vy+4,"Volume",DIM,0x0D1117);
+        rect(vx,vy+9,vw,AP_BAR_H,0x21262D);
+        int at=vol*vw/100;
+        rect(vx,vy+9,at,AP_BAR_H,cfg_accent);
+        rect(vx+at-2,vy+6,5,AP_BAR_H+6,TEXT);
+        char n[8];int q=(int)fmz_put_u64(n,0,(u64)vol);n[q++]='%';n[q]=0;
+        text(vx+vw+10,vy+4,n,DIM,0x0D1117);
+    }
 
     int kx=w->x+AP_BTN_X,ky=w->y+w->h-AP_BTN_UP;
     int hov=in_box(mouse_x,mouse_y,kx,ky,AP_BTN_W,AP_BTN_H);

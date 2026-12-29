@@ -14,7 +14,8 @@ static long mem_read(void* c, u8* b, u32 cap) {
     memcpy(b, m->p + m->at, n); m->at += n; return n;
 }
 static audio_src_t a;
-#define CAP 400000
+static void mem_pos(void* c, u32 off) { mem_t* m = c; m->at = (long)off < m->n ? (long)off : m->n; }
+#define CAP 700000
 static short out[CAP];
 static const char* open_mem(mem_t* m, const u8* p, long n) { m->p = p; m->n = n; m->at = 0; return audio_src_open(&a, mem_read, m, (u32)n); }
 static long drain(u32 piece) {
@@ -106,6 +107,46 @@ int main(int argc, char** argv) {
           if (!open_mem(&m, t, n)) drain(4096);
       }
       free(t); free(w); ck(1, "damaged headers stay in bounds"); }
+    /* seeking */
+    w = wav(8000, 2, 16, 8000 * 4, ramp, &n);
+    ok = !open_mem(&m, w, n) && audio_src_seek(&a, mem_pos, 2500, (u32)n) == 2500;
+    got = drain(4096);
+    ok = ok && got > 144000 - 16 && got <= 144000 && out[0] == ramp(20000, 0) && out[1] == ramp(20000, 1) && out[12] == ramp(20001, 0);
+    if (!ok) printf("        wav got %ld out %d\n", got, out[0]);
+    ck(ok, "WAV: a jump lands on the exact sample");
+    ok = audio_src_seek(&a, mem_pos, 999999, (u32)n) == 4000 && drain(4096) == 0
+         && audio_src_seek(&a, mem_pos, 0, (u32)n) == 0 && (got = drain(4096)) > 384000 - 16 && got <= 384000;
+    ck(ok, "WAV: past the end is the end, and back to the start works");
+    free(w);
+    for (int k = 0; k < 2; k++) {
+        snprintf(path, sizeof path, "%s/%s", argv[1], k ? "seek.mp3" : "seek.flac");
+        FILE* f = fopen(path, "rb"); if (!f) return 1;
+        static u8 buf[200000]; long len = (long)fread(buf, 1, sizeof buf, f); fclose(f);
+        static short ref[CAP * 2]; long all = 0;
+        ok = !open_mem(&m, buf, len);
+        while ((got = audio_src_read(&a, ref + all, 4096)) > 0) all += got;
+        static const u32 to[7] = { 3000, 250, 4750, 0, 5900, 2999, 1 };
+        for (int i = 0; i < 7; i++) {
+            u32 at = audio_src_seek(&a, mem_pos, to[i], (u32)len);
+            got = drain(4096);
+            long from = (long)at * 96;
+            int good = at == to[i] && (k ? got <= all - from + 9000 && got >= all - from - 24000 : got == all - from);
+            if (!k && good) good = !memcmp(out, ref + from, (size_t)got * 2);
+            if (!good) printf("        to %u at %u got %ld want %ld\n", to[i], at, got, all - from);
+            ok = ok && good;
+        }
+        ck(ok, k ? "MP3: jumps back and forth leave the right amount to play"
+                 : "FLAC: jumps back and forth give exactly the samples of that time");
+        u32 seed = 11;
+        static u8 t[200000];
+        for (int i = 0; i < 400; i++) {
+            memcpy(t, buf, len);
+            for (int b = 0; b < 40; b++) { seed = seed * 1103515245u + 12345u; t[(seed >> 4) % len] ^= (u8)(seed >> 24); }
+            long cut = i % 3 ? len : (long)(seed % len);
+            if (!open_mem(&m, t, cut)) { audio_src_seek(&a, mem_pos, seed % 7000, (u32)len); drain(4096); }
+        }
+        ck(1, k ? "MP3: jumps in damaged files stay in bounds" : "FLAC: jumps in damaged files stay in bounds");
+    }
     printf(fails ? "audiosrc_test: %d FAILED\n" : "audiosrc_test: all passed\n", fails);
     return fails != 0;
 }

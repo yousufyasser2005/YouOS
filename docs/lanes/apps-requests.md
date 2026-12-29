@@ -1,5 +1,11 @@
 # What the Apps lane needs from the System lane (newest first)
 
+## Keys for the media player (not blocking)
+`desktop.c` routes the keyboard and gives the player window nothing. Wanted: while `WIN_MEDIAPLAYER` is focused
+(and no menu or dialog takes the keys), call an Apps function `media_key(int ch, int shift, int ctrl)` so Space
+can pause, Left / Right seek and Up / Down change the volume. Declare it as the other app key handlers are; the
+Apps lane writes it.
+
 ## Streaming audio (blocks MP3, FLAC and any sound longer than about a second)
 Found by reading `kernel/drivers/ac97.c`; not yet tried on the running system.
 * `ac97_stream_start()` refuses more than `MAX_WAV_SAMPLES` = 122880 samples (1.3 s of 48 kHz stereo) and copies

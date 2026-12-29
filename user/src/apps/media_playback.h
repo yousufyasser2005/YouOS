@@ -119,8 +119,20 @@ static void wav_poll(void){
     /* closing the window, or opening a picture or video in it, ends the sound */
     if(media_kind!=3||media_win<0||media_win>=win_count||!wins[media_win].visible){ap_close();return;}
     Win*w=&wins[media_win];
-    if(click&&focused==media_win&&!w->minimized&&
-       in_box(mouse_x,mouse_y,w->x+AP_BTN_X,w->y+w->h-AP_BTN_UP,AP_BTN_W,AP_BTN_H))ap_toggle();
+    int bx=w->x+AP_BAR_X,bw=w->w-2*AP_BAR_X,by=w->y+TITLEBAR_H+AP_BAR_Y;
+    int vx=w->x+AP_VOL_X,vw=w->w-AP_VOL_X-AP_VOL_RIGHT,vy=w->y+w->h-AP_BTN_UP;
+    if(click&&focused==media_win&&!w->minimized){
+        if(in_box(mouse_x,mouse_y,w->x+AP_BTN_X,vy,AP_BTN_W,AP_BTN_H))ap_toggle();
+        else if(ap.src->length_ms&&in_box(mouse_x,mouse_y,bx,by-AP_BAR_GRAB,bw,AP_BAR_H+2*AP_BAR_GRAB))ap.drag=1;
+        else if(vw>0&&in_box(mouse_x,mouse_y,vx,vy,vw+1,AP_BTN_H))ap.drag=2;
+    }
+    if(ap.drag==1){                        /* the jump happens when the button is let go */
+        if(mouse_btn&1)ap.drag_ms=ap_along(mouse_x,bx,bw,ap.src->length_ms);
+        else{ap.drag=0;ap_seek(ap.drag_ms);}
+    }else if(ap.drag==2){                  /* the volume follows the mouse */
+        if(mouse_btn&1)audio_volume((int)ap_along(mouse_x,vx,vw,100));
+        else ap.drag=0;
+    }
     ap_pump();
 }
 
