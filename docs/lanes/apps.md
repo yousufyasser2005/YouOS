@@ -4,7 +4,9 @@
 * **Delete** moves to `/ycfs/.trash` (a rename; hidden from the File Manager, libraries and Notepad's dialog).
   **Shift+Delete** and Delete inside Trash are permanent. Restore, Empty Trash (right-click).
 * At most 15% of the disk; an item or selection that does not fit is refused with a dialog.
-* Auto-delete is off by default; days are set from the Trash view (1 to 3650).
+* Auto-delete is off by default; days (1 to 3650) are in **Trash settings**.
+* A17: the sidebar row shows the item count and a fill bar (orange from 75%, red from 90%); right-click it for Empty
+  Trash / Trash settings. Items in Trash offer only Restore / Delete. The view has an Empty Trash button.
 * One Trash for all accounts. The terminal's `rm` does not use it.
 * During a transfer an open folder is re-read every 2 s, not 0.3 s: his log had many `[slow] syscall 62` (readdir3)
   lines in a long copy. Likely cause of the stutter, not measured.

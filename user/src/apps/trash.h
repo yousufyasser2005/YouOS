@@ -92,6 +92,32 @@ static void tr_scan(void){
     }
 }
 
+/* What the sidebar shows. It has its own copy of the numbers, so looking never moves the list an open Trash view
+ * is drawn from. The listing alone says whether anything changed; only then are the notes read. */
+static int g_tr_side_n;
+static unsigned long long g_tr_side_used,g_tr_side_sig=~0ULL;
+static void tr_summary(void){
+    static FsEnt page[32];static unsigned ids[TR_MAX];
+    int nid=0;unsigned long long sig=0;
+    for(long skip=0;;){
+        long n=sys_readdir3(TR_ROOT,page,32,skip);if(n<=0)break;
+        for(long i=0;i<n;i++){
+            const char*nm=page[i].name;unsigned v=0;int k=0;
+            while(nm[k]>='0'&&nm[k]<='9')v=v*10+(unsigned)(nm[k++]-'0');
+            if(!v)continue;
+            if(nm[k]=='.'&&nm[k+1]=='i'&&!nm[k+2]){if(nid<TR_MAX)ids[nid++]=v;sig+=(unsigned long long)v*31+1;}
+            else if(!nm[k])sig+=(unsigned long long)v*1009+7;
+        }
+        skip+=n;if(n<32)break;
+    }
+    if(sig==g_tr_side_sig)return;
+    g_tr_side_sig=sig;g_tr_side_n=0;g_tr_side_used=0;
+    for(int i=0;i<nid;i++){
+        static TrItem it;char d[64];tr_path(d,ids[i],"");
+        if(ft_exists(d)&&tr_load_info(ids[i],&it)){g_tr_side_n++;g_tr_side_used+=it.size;}
+    }
+}
+
 /* Bytes in a file or folder, added to *sum; stops counting once it is past `stop`. 0 = could not look. */
 static int tr_walk(char*path,int len,int depth,unsigned long long*sum,unsigned long long stop){
     if(depth>=24)return 0;

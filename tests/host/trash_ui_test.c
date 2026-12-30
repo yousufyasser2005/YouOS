@@ -111,7 +111,15 @@ int main(void) {
     pick("a.txt"); fm_do_action(FMX_DELETE); paint(); expect(fm_dialog == 1 && g_fm_forever[W], "Delete inside the Trash is for good");
     confirm(); settle(); expect(idx("a.txt") < 0 && find("/ycfs/a.txt") >= 0, "it goes, and the new file of that name stays");
 
-    { FmLayout L; fm_layout(W, &L); paint(); click_abs(wins[W].x + L.search.x + 10, wins[W].y + TITLEBAR_H + L.search.y + 8); }
+    FmLayout SL; fm_layout(W, &SL); FmRect tr; fmv_side_rect(&SL, FMV_SIDE_TRASH, &tr);
+    int sx = wins[W].x + tr.x, sy = wins[W].y + TITLEBAR_H + tr.y, by = sy + tr.h + 1;
+    FmMenuItem mi[FMV_MENU_MAX];
+    { int k = idx("a.txt") >= 0 ? idx("a.txt") : 0; FmRect r; paint(); fmv_item_rect(&SL, fml_states[W].count, fm_scroll, k, &r);
+      mouse_x = wins[W].x + r.x + 60; mouse_y = wins[W].y + TITLEBAR_H + r.y + 8; fm_rclick(W);
+      int n = fm_menu_build(mi, 1, fm_selected); expect(n == 2 && mi[0].id == FMX_RESTORE && mi[1].id == FMX_DELETE, "right-click on an item in Trash: only Restore and Delete"); fm_ctx_open = 0; }
+    disk(); mouse_x = sx + 30; mouse_y = sy + 10; fm_rclick(W); paint();
+    { int n = fm_menu_build(mi, 0, fm_selected); expect(fm_ctx_open && n == 2 && mi[0].id == FMX_EMPTY && mi[1].id == FMX_AUTODEL, "right-click on the sidebar's Trash: Empty Trash and Trash settings"); }
+    fm_ctx_open = 0; fm_do_action(FMX_AUTODEL);
     int on, days; tr_auto_get(&on, &days); expect(fm_dialog == 6 && !on && days == 30, "auto-delete starts off, at 30 days");
     paint(); dlg(0); dlg(1); dlg(1); dlg(3); tr_auto_get(&on, &days); expect(on && days == 11, "it can be switched on and the days changed");
     dlg(1); dlg(1); tr_auto_get(&on, &days); expect(days == 1, "never below one day"); dlg(5); expect(!fm_dialog, "Close");
@@ -119,7 +127,16 @@ int main(void) {
     now_s += 2 * 86400; tr_auto_set(0, 1); g_tr_next = 0; fm_queue_pump(); settle(); expect(in_trash_count() == had, "old ones too while it is off");
     tr_auto_set(1, 1); g_tr_next = 0; fm_queue_pump(); settle(); expect(in_trash_count() == 0, "switched on, items past the limit are removed");
 
-    disk(); del("b.txt"); trash(); fm_do_action(FMX_EMPTY); paint(); expect(fm_dialog == 7, "Empty Trash asks first");
+    disk(); g_now_ticks += 100; fm_index_frame(); paint();
+    expect(g_tr_side_n == 0 && buf[by * (int)FB_W + sx + 2] == 0x30363D, "an empty Trash: count 0 and an empty bar");
+    { unsigned long long cap = tr_cap(); static const int pc[3] = { 50, 80, 95 }; static const u32 col[3] = { 0x3FB950, 0xD29922, 0 };
+      for (int k = 0; k < 3; k++) { char nm[32]; snprintf(nm, 32, "/ycfs/fill%d", k); add(nm, 0, cap * pc[k] / 100);
+        expect(!tr_put(nm, cap * pc[k] / 100), "put"); seq++; g_now_ticks += 100; fm_index_frame(); paint();
+        expect(g_tr_side_n == 1 && buf[by * (int)FB_W + sx + 2] == (k == 2 ? RED : col[k]) && buf[by * (int)FB_W + sx + tr.w - 2] == 0x30363D,
+               k == 0 ? "half full: green bar, count 1" : k == 1 ? "80%: orange" : "95%: red");
+        fm_do_action(FMX_EMPTY); dlg(0); settle(); g_now_ticks += 100; fm_index_frame(); } }
+    disk(); del("b.txt"); trash(); { FmLayout L; fm_layout(W, &L); click_abs(wins[W].x + L.search.x + 10, wins[W].y + TITLEBAR_H + L.search.y + 8); }
+    paint(); expect(fm_dialog == 7, "the Empty Trash button asks first");
     dlg(1); expect(!fm_dialog && in_trash_count() == 1, "Cancel keeps everything");
     fm_do_action(FMX_EMPTY); dlg(0); settle(); expect(in_trash_count() == 0 && fml_states[W].count == 0 && find("/ycfs/.trash/auto") >= 0, "Empty removes it all, not the setting");
     return failures != 0;
