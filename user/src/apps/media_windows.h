@@ -309,6 +309,24 @@ static int ap_put_time(char*o,int p,u32 ms){
     p=fmz_put_u64(o,p,sec/60);o[p++]=':';o[p++]=(char)('0'+sec%60/10);o[p++]=(char)('0'+sec%10);
     return p;
 }
+/* Keys for the media window (desktop.c sends them while it has the focus): Space plays and pauses; for a song,
+ * Left / Right jump 5 seconds and Up / Down change the volume. */
+#define HAVE_MEDIA_KEY
+static void media_key(int ch,int shift,int ctrl){
+    (void)shift;
+    if(ctrl||!media_ok)return;
+    if(media_kind==2){if(ch==' '&&vid_has_audio)vid_toggle();return;}
+    if(media_kind!=3||!ap.file)return;
+    if(ch==' ')ap_toggle();
+    else if((ch==1003||ch==1004)&&ap.src->length_ms){
+        u32 t=ap_time();
+        ap_seek(ch==1004?t+5000:t>5000?t-5000:0);
+    }else if(ch==1001||ch==1002){
+        int v=audio_volume(-1);
+        if(v>=0){v+=ch==1001?5:-5;audio_volume(v<0?0:v>100?100:v);}
+    }
+}
+
 static void draw_media_audio_content(int wi){
     Win*w=&wins[wi];
     int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;

@@ -96,6 +96,13 @@ int main(void) {
     frame(vx + vw / 2, vy, 0); frame(vx + vw / 4, vy, 0);
     expect(vol == 100, "and after letting go the pointer changes nothing");
 
+    media_key(' ', 0, 0); expect(ap.paused && paused, "Space pauses a song");
+    media_key(' ', 0, 0); expect(!ap.paused, "and Space plays it");
+    played = 0; media_key(1004, 0, 0); settle(); expect(ap.base_ms == 30000, "Right jumps 5 seconds on");
+    played = 0; media_key(1003, 0, 0); media_key(1003, 0, 0); settle(); expect(ap.base_ms == 20000, "Left twice jumps 10 back");
+    media_key(1001, 0, 0); expect(vol == 100, "Up stops at full"); media_key(1002, 0, 0); expect(vol == 95, "Down lowers the volume");
+    media_key(' ', 0, 1); expect(!ap.paused, "Ctrl combinations are left alone");
+
     u32 was = ap.base_ms; int v0 = vol;
     focused = -1; click(bx + bw / 2, by); click(vx + 5, vy); focused = media_win;
     expect(ap.base_ms == was && !ap.seeking && vol == v0, "a window without focus is not clicked");
@@ -114,6 +121,7 @@ int main(void) {
     expect(first[0] == 0 && first[1] == 0 && first[2] == 1 && first[3] == 1, "mono on both sides, interpolated");
     for (int i = 0; i < 5; i++) { played = queued; frame(0, 0, 0); }
     expect(queued == 124000u * 6 && vid_pos() == 124000u * 5 / 2, "it is topped up, and the pictures follow what is heard");
+    media_key(' ', 0, 0); expect(vid_paused && paused, "Space pauses a clip with sound"); media_key(' ', 0, 0);
     click(px_, py_); expect(vid_paused && paused, "Pause works on a clip with sound");
     click(px_, py_); expect(!vid_paused && !paused, "and Play");
     u32 at_ = vid_pos(); queued = played = 0; frame(0, 0, 0);

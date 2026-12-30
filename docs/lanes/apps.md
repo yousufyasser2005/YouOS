@@ -1,5 +1,10 @@
 # Apps lane: status (newest first)
 
+## A18: Notepad find / replace / go to line; media player keys
+* Ctrl+F, Ctrl+H, Ctrl+G (`npfind.h`). Enter / Shift+Enter next / previous, `Aa` match case (A-Z only), Replace
+  All is one Undo step. No toolbar button or menu entry yet (the right-click menu is in `desktop.c`).
+* `media_key()` written (S13): Space; Left / Right 5 s; Up / Down volume.
+
 ## A16: Trash
 * **Delete** moves to `/ycfs/.trash` (a rename; hidden from the File Manager, libraries and Notepad's dialog).
   **Shift+Delete** and Delete inside Trash are permanent. Restore, Empty Trash (right-click).

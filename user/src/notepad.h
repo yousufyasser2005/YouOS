@@ -58,6 +58,9 @@ typedef struct {
     int   confirm_kind, pending_tab, close_after_save;
     char  msg[112];
     char  replace_path[NP_PATH_MAX];
+    /* find / replace / go to line (npfind.h) */
+    int   fbar, ffocus, fcase;         /* which bar; which field has the keyboard (-1: the text) */
+    char  fqbuf[80], rpbuf[80]; LineEdit fq, rp;
 } NpWin;
 static NpWin npx[MAX_WINDOWS];
 
@@ -89,7 +92,7 @@ static void npx_geom(const Win* w, NpGeom* g) {
     g->ta_x = g->x + NPX_PAD;
     g->sbx  = g->x + g->w - NPX_SCRW - 2;
     g->ta_w = g->sbx - g->ta_x - 4;
-    g->ta_h = g->sb_y - g->ta_y - 2;
+    g->ta_h = g->sb_y - g->ta_y - 2 - (npx[w - wins].fbar ? (npx[w - wins].fbar == 2 ? 56 : 30) : 0);
     g->cols = g->ta_w / NPX_CW; if (g->cols < 1) g->cols = 1;
     g->rows = g->ta_h / NPX_CH; if (g->rows < 1) g->rows = 1;
 }
@@ -364,6 +367,7 @@ static void npx_cmd_paste(int wi) {
 }
 static void npx_cmd_undo(int wi) { if (tx_undo(&npx_tab(wi)->doc)) npx_after_edit(wi); }
 static void npx_cmd_redo(int wi) { if (tx_redo(&npx_tab(wi)->doc)) npx_after_edit(wi); }
+#include "npfind.h"
 
 /* ------------------------------------------------------------------ window lifecycle */
 static int npx_new_window(void) {
@@ -644,6 +648,15 @@ static void npx_draw(int wi) {
       char r2[64]; int q = 0;
       q = npx_cat(r2, q, "Chars: ", sizeof r2); q += npx_num(r2 + q, d->len); q = npx_cat(r2, q, "   Lines: ", sizeof r2); q += npx_num(r2 + q, d->nlines);
       text(g.x + g.w - 8 - q * NPX_CW, g.sb_y + 2, r2, DIM, NPX_BAR); }
+    if (n->fbar) {
+        int top = g.sb_y - npf_height(n->fbar);
+        rect(g.x, top, g.w, g.sb_y - top, NPX_BAR); hline(g.x, top, g.w, BORDER);
+        NpfField f[2]; NpfBtn b[8]; int nbt = npf_layout(n, &g, f, b);
+        text(g.x + 8, f[0].y + 3, n->fbar == NPF_GOTO ? "Line:" : "Find:", DIM, NPX_BAR);
+        npx_draw_field(f[0].x, f[0].y, f[0].w, &n->fq, n->ffocus == 0);
+        if (n->fbar == NPF_REPLACE) { text(g.x + 8, f[1].y + 3, "Replace:", DIM, NPX_BAR); npx_draw_field(f[1].x, f[1].y, f[1].w, &n->rp, n->ffocus == 1); }
+        for (int i = 0; i < nbt; i++) npx_draw_button(b[i].x, b[i].y, b[i].w, 22, b[i].label, 1, b[i].id == NPF_CASE && n->fcase);
+    }
     if (n->mode == NPM_FILE) npx_draw_dialog(wi, &g);
     else if (n->mode == NPM_CONFIRM || n->mode == NPM_MSG) npx_draw_box(wi, &g);
 }
@@ -663,6 +676,7 @@ static int npx_mouse_down(int wi, int mx, int my, int button) {
     NpWin* n = &npx[wi]; Win* w = &wins[wi]; if (!n->used) return 0;
     NpGeom g; npx_geom(w, &g); NpTab* t = npx_tab(wi); TxDoc* d = &t->doc;
     if (button != 1) return 1;
+    if (n->mode == NPM_EDIT && npf_click(wi, &g, mx, my)) return 1;
     if (n->mode == NPM_FILE) {
         NpDlg dl; npx_dlg_geom(&g, &dl);
         NPX_TR("dlg-down", n->dir, mx, my, (long long)g_now_ticks, n->dclick_idx, n->nents);
@@ -827,10 +841,14 @@ static int npx_key(int wi, int ch, int shift, int ctrl) {
     }
     /* ---- editing ---- */
     tx_layout(d, g.cols);
+    if (n->fbar && n->ffocus >= 0 && npf_key(wi, ch, shift, ctrl)) return 1;
     if (ctrl) {
         int l = (ch >= 'A' && ch <= 'Z') ? ch + 32 : ch;
         switch (l) {
             case 'a': tx_select_all(d); return 1;
+            case 'f': npf_open(wi, NPF_FIND); return 1;
+            case 'h': npf_open(wi, NPF_REPLACE); return 1;
+            case 'g': npf_open(wi, NPF_GOTO); return 1;
             case 'c': npx_cmd_copy(wi, 0); return 1;
             case 'x': npx_cmd_copy(wi, 1); return 1;
             case 'v': npx_cmd_paste(wi); return 1;
@@ -861,7 +879,8 @@ static int npx_key(int wi, int ch, int shift, int ctrl) {
         case 8: case 127: d->flags = 0; tx_backspace(d); npx_after_edit(wi); return 1;
         case '\n': case '\r': d->flags = 0; tx_type_char(d, '\n'); npx_after_edit(wi); return 1;
         case '\t': d->flags = 0; tx_type_char(d, '\t'); npx_after_edit(wi); return 1;
-        case 27: if (tx_has_sel(d)) { tx_set_cursor(d, d->cursor, 0); } return 1;
+        case 27: if (n->fbar) { n->fbar = NPF_OFF; return 1; }
+            if (tx_has_sel(d)) { tx_set_cursor(d, d->cursor, 0); } return 1;
     }
     if (le_is_text(ch)) {
         d->flags = 0; tx_type_cp(d, ch);

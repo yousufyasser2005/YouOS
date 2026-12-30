@@ -79,3 +79,7 @@ echo "== the Trash in the real desktop.c, over a fake disk that moves things"
 cp "$ROOT/tests/host/trash_ui_test.c" "$DW/"
 gcc -g -w -O0 -fsanitize=address,undefined -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/trt" "$DW/trash_ui_test.c" "$DW/mp3.o" -lm && ASAN_OPTIONS=detect_leaks=0 timeout 120 "$DW/trt" > "$DW/trt.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "Trash: move, restore, delete for good, 15% limit, auto-delete, empty ($(grep -c '^  ok' "$DW/trt.out") checks)" || { grep -E "FAIL|ERROR|runtime" "$DW/trt.out" | head; bad "Trash in the real desktop.c"; }
+echo "== Notepad find / replace / go to line in the real desktop.c"
+cp "$ROOT/tests/host/npfind_ui_test.c" "$DW/"
+gcc -g -w -O0 -fsanitize=address,undefined -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/npf" "$DW/npfind_ui_test.c" "$DW/mp3.o" -lm && ASAN_OPTIONS=detect_leaks=0 timeout 120 "$DW/npf" > "$DW/npf.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "Notepad find, replace, go to line ($(grep -c '^  ok' "$DW/npf.out") checks)" || { grep -E "FAIL|ERROR|runtime" "$DW/npf.out" | head; bad "Notepad find / replace"; }
