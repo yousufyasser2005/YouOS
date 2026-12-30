@@ -1,5 +1,12 @@
 # System lane: status (newest first)
 
+## S14: room for large programs (first part of the FFmpeg request)
+* Programs load at 1 GB (`include/kernel/umem.h`). Before, they sat at 4 MB over the kernel's view of memory (the
+  desktop, with 90 MB of bss, covered 4..94 MB; that was the `[ata] note` in the boot log). `mpy` is still linked at 4 MB.
+* Main stack: 1 MB (was 64 KB). Thread stacks: 256 KB (was 64 KB). Code and data size are limited by free memory.
+* `run bigtest` checks it (20 MB of data, deep stacks, disk, network, child programs).
+* **Still to come for FFmpeg:** headers and C library functions, `errno`, building libraries with SSE2, 64-bit seek.
+
 ## S13: keys for the media player (answers the Apps lane's request)
 * `desktop.c` calls `media_key(ch, shift, ctrl)` while `WIN_MEDIAPLAYER` is focused and nothing else takes the keys.
 * **Apps:** write `static void media_key(int ch,int shift,int ctrl)` in `apps/media_windows.h` (or a header included

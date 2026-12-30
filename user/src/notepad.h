@@ -237,6 +237,11 @@ static void npx_dlg_reload(int wi) {
     if (c < 0) { c = 0; np_cpy(n->derr, "Cannot read this folder.", sizeof n->derr); } else n->derr[0] = 0;
     if (c > NPX_ENTS) c = NPX_ENTS;
     n->nents = (int)c;
+    if (np_eq(n->dir, "/ycfs")) {                      /* the Trash is not a place to open or save */
+        int k = 0;
+        for (int i = 0; i < n->nents; i++) if (!np_eq(n->ents[i].name, ".trash")) { if (k != i) n->ents[k] = n->ents[i]; k++; }
+        n->nents = k;
+    }
     np_sort_entries(n->ents, n->nents);
     n->dsel = -1; n->dscroll = 0; n->dclick_n = 0; n->dclick_idx = -1;
 }

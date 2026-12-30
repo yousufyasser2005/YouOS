@@ -10,7 +10,7 @@
 #define THREADS_MAX        16                      /* per process besides the main one, unjoined ones included */
 #define THREAD_STACK_BASE  0x300000000ULL          /* 12 GB, above the user heap */
 #define THREAD_STACK_SPAN  0x100000ULL             /* one per MB: everything below the stack is an unmapped guard */
-#define THREAD_STACK_SIZE  0x10000ULL              /* 64 KB */
+#define THREAD_STACK_SIZE  0x40000ULL              /* 256 KB */
 
 process_t* process_leader(const process_t* p);
 int        group_dead(uint32_t tgid);              /* no thread of it can run any more */

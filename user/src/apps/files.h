@@ -1,6 +1,10 @@
 /* forward declarations for things defined further down */
 static int xfer_begin(const char*src,const char*dst,int is_dir,const char*name);
 static int xfer_begin_delete(const char*path,int is_dir,const char*name);
+#include "trash.h"
+static unsigned char g_fm_forever[MAX_WINDOWS];   /* the open Delete dialog skips the Trash */
+static char g_tr_msg1[96],g_tr_msg2[96];          /* dialog 5: why something was not done */
+static unsigned long long g_tr_sizes[MS_MAX];
 static FsEnt fm_perm[FM_MAX];
 static unsigned short fm_org_tmp[FM_MAX],fm_ord[FM_MAX],fm_ord_tmp[FM_MAX],fm_hit[LI_MAX_FILES];
 static unsigned fm_lib_count[LIB_COUNT];
@@ -16,7 +20,8 @@ static void fm_key_fsent(const void*base,int idx,FmKey*o){
     o->name=e[idx].name;o->size=e[idx].size;o->mtime=e[idx].mtime;o->ctime=e[idx].ctime;o->is_dir=e[idx].is_dir;
 }
 static int fm_search_active(void){return fm_query_active(FV.sbuf);}
-static int fm_result_mode(void){return FV.mode==FMV_LIBRARY||fm_search_active();}
+static int fm_in_trash(void){return FV.mode==FMV_TRASH;}
+static int fm_result_mode(void){return FV.mode==FMV_LIBRARY||FV.mode==FMV_TRASH||fm_search_active();}
 static unsigned long long fm_index_stamp(void){return ((unsigned long long)g_li.walks<<40)^((unsigned long long)g_li.nfiles<<8)^(unsigned long long)g_li.state;}
 
 /* The window's layout for its current size and view. The details panel opens when you first select something and then
@@ -31,9 +36,19 @@ static void fm_layout(int wi,FmLayout*L){
 /* The folder (relative to /ycfs, "" = the disk) that entry i lives in. */
 static void fm_entry_rel_dir(int i,char*out,int cap){
     if(!fm_result_mode()){fmv_pcopy(out,fm_path,cap);return;}
+    if(fm_in_trash()){                                  /* where the item really is: .trash/<id> */
+        int k=(i>=0&&i<fm_count)?(int)fm_origin[i]:-1;
+        if(k<0||k>=g_tr_n){out[0]=0;return;}
+        int p=fmz_put_str(out,0,".trash/");p=fmz_put_u64(out,p,g_tr[k].id);out[p]=0;return;
+    }
     int f=(i>=0&&i<fm_count)?(int)fm_origin[i]:-1;
     if(f<0||f>=g_li.nfiles){out[0]=0;return;}
     char p[220];li_path(&g_li,g_li.files[f].parent,p,(int)sizeof p);fmv_rel(p,out,cap);
+}
+/* The folder to SHOW for entry i: for something in the Trash, where it came from. */
+static void fm_entry_shown_dir(int i,char*out,int cap){
+    if(fm_in_trash()&&i>=0&&i<fm_count&&(int)fm_origin[i]<g_tr_n){fmv_pcopy(out,g_tr[fm_origin[i]].from,cap);return;}
+    fm_entry_rel_dir(i,out,cap);
 }
 static void fm_entry_full(int i,char*out,int cap){char rel[220];fm_entry_rel_dir(i,rel,(int)sizeof rel);fm_build_path(out,cap,rel,fm_entries[i].name);}
 /* A new name next to entry i (same folder): used by Rename. */
@@ -76,10 +91,30 @@ static void fm_load_folder(void){
         n=m;
     }
     fm_count=(int)n;FV.trunc=(n>=FM_MAX);
+    if(!fm_path_len){                                   /* the Trash has its own place in the sidebar */
+        int c=0;
+        for(int i=0;i<fm_count;i++){
+            if(fmv_pstreq(fm_entries[i].name,".trash"))continue;
+            if(c!=i)fm_ecopy(&fm_entries[c],&fm_entries[i]);
+            c++;
+        }
+        fm_count=c;
+    }
     for(int i=0;i<fm_count;i++)fm_origin[i]=0;
     fm_filter_chooser();
 }
+static void fm_load_trash(void){
+    tr_scan();
+    int c=0;
+    for(int k=0;k<g_tr_n&&c<FM_MAX;k++,c++){
+        for(int q=0;q<32;q++)fm_entries[c].name[q]=g_tr[k].name[q];
+        fm_entries[c].size=g_tr[k].size;fm_entries[c].mtime=g_tr[k].mtime;fm_entries[c].ctime=g_tr[k].ctime;
+        fm_entries[c].is_dir=g_tr[k].is_dir;fm_origin[c]=(unsigned short)k;
+    }
+    fm_count=c;FV.trunc=0;FV.seq=sys_fsseq();
+}
 static void fm_load_results(void){
+    if(fm_in_trash()){fm_load_trash();return;}
     int lib=FV.mode==FMV_LIBRARY?FV.lib:LIB_RECENT,scoped=(FV.mode==FMV_FOLDER);
     int total=li_query(&g_li,lib,FV.sbuf,fm_hit,LI_MAX_FILES),n=total<LI_MAX_FILES?total:LI_MAX_FILES;
     char prefix[220];int pl=0;
@@ -145,9 +180,13 @@ static void fm_index_frame(void){
     for(int k=0;k<win_count;k++){
         if(wins[k].id!=WIN_FILES||!wins[k].visible||!fml_states[k].loaded)continue;
         fm_current=k;
-        if(fm_result_mode()){
+        if(fm_in_trash()){
+            if(sys_fsseq()!=FV.seq&&!fm_dialog&&!fm_ctx_open&&!FV.sb_drag)fm_fill(1);
+        }else if(fm_result_mode()){
             if(FV.stamp!=st&&!fm_dialog)fm_fill(1);
-        }else if(g_now_ticks-FV.seq_tick>=30){          /* a plain folder: look for changes on disk at most every 0.3 s */
+        /* a plain folder: look for changes on disk at most every 0.3 s -- every 2 s during a transfer, when the
+         * disk changes all the time and each listing waits behind its writes */
+        }else if(g_now_ticks-FV.seq_tick>=((ftj_active()||xfer_remote)?200u:30u)){
             FV.seq_tick=g_now_ticks;
             unsigned long long s=sys_fsseq();
             if(s!=FV.seq){FV.seq=s;if(!fm_dialog&&!fm_ctx_open&&!FV.sb_drag)fm_fill(1);}
@@ -266,7 +305,55 @@ static void fm_queue_start(int kind,const PathItem*src,int n,const char*dstdir){
     g_qkind=kind;g_qi=0;g_qn=n;
 }
 /* Once per frame: when no transfer is running, take the next item (or a run of up to 32 files to delete). */
+/* Trash moves and restores are renames, so they need no transfer job: one a frame, so a big selection cannot freeze. */
+enum { FMQ_TRASH = 100, FMQ_RESTORE = 101 };
+static int g_q_failed;
+static void fm_trash_step(void){
+    if(g_qi<g_qn){
+        PathItem*it=&g_q[g_qi];
+        if(g_qkind==FMQ_TRASH){
+            if(ft_exists(it->path)&&tr_put(it->path,g_tr_sizes[g_qi])!=0)g_q_failed++;
+        }else{
+            unsigned id=tr_id_of(it->path);
+            if(id&&tr_restore(id)!=0)g_q_failed++;
+        }
+        g_qi++;
+    }
+    if(g_qi>=g_qn){
+        g_qn=0;xfer_refresh_filemanagers();
+        if(g_q_failed)notif_add("Trash",g_qkind==FMQ_TRASH?"Some items could not be moved to Trash"
+                                :"Not restored: the name is taken, or no access");
+    }
+}
+/* Queues what is in the Trash (the folder, then its note) for deletion for good. */
+static int fm_trash_queue(int n,unsigned id){
+    if(n+2>MS_MAX)return n;
+    tr_path(g_q[n].path,id,"");g_q[n].is_dir=1;n++;
+    tr_path(g_q[n].path,id,".i");g_q[n].is_dir=0;n++;
+    return n;
+}
+static void fm_trash_run(int n){
+    if(!n)return;
+    fmv_pcopy(g_qdst,"",(int)sizeof g_qdst);g_qkind=FTK_DELETE;g_qi=0;g_qn=n;
+}
+/* Once a minute: what has been in the Trash longer than the chosen number of days goes. */
+static u64 g_tr_next;
+static void fm_trash_expire(void){
+    if(g_now_ticks<g_tr_next||g_qn||ftj_active()||xfer_remote)return;
+    g_tr_next=g_now_ticks+6000;
+    int on,days;tr_auto_get(&on,&days);
+    unsigned long long now=tr_now();
+    if(!on||now<1700000000ULL)return;                  /* a clock that is not set deletes nothing */
+    tr_scan();
+    int n=0;
+    for(int k=0;k<g_tr_n;k++)
+        if(g_tr[k].at+(unsigned long long)days*86400ULL<=now)n=fm_trash_queue(n,g_tr[k].id);
+    fm_trash_run(n);
+    if(n)notif_add("Trash","Removing items older than the auto-delete limit");
+}
 static void fm_queue_pump(void){
+    fm_trash_expire();
+    if(g_qn&&(g_qkind==FMQ_TRASH||g_qkind==FMQ_RESTORE)){fm_trash_step();return;}
     if(!g_qn||ftj_active()||xfer_remote)return;
     if(g_qi>=g_qn){
         g_qn=0;xfer_hide_window();xfer_refresh_filemanagers();
@@ -308,6 +395,12 @@ static void fm_queue_pump(void){
     if(why){g_qn=0;fm_q_error(why);xfer_hide_window();xfer_refresh_filemanagers();}
 }
 static int fm_menu_build(FmMenuItem*mi,int result,int sel){
+    if(fm_in_trash()){                                  /* its own menu */
+        static const int ids[6]={FMX_RESTORE,FMX_DELETE,FMX_SEP,FMX_EMPTY,FMX_AUTODEL,0};
+        int n=0;
+        for(;ids[n];n++){mi[n].id=ids[n];mi[n].enabled=ids[n]==FMX_SEP?0:ids[n]==FMX_AUTODEL?1:ids[n]==FMX_EMPTY?fm_count>0:sel>=0;}
+        return n;
+    }
     int img=sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_image_name(fm_entries[sel].name);
     int n=fmv_menu_build_ex(mi,result,sel>=0,fm_has_clip,img);
     if(sel>=0&&sel<fm_count&&!fm_entries[sel].is_dir&&fm_is_zip_name(fm_entries[sel].name)&&n<FMV_MENU_MAX){
@@ -368,7 +461,12 @@ static void fm_chooser_pick(int wi){
     if(wall_set(full))wm_close(wi);
 }
 /* Open the entry: in a chooser a double-click / Enter picks a picture, in a normal window it opens the file or folder. */
+static void fm_message(const char*a,const char*b){
+    fmv_pcopy(g_tr_msg1,a,(int)sizeof g_tr_msg1);fmv_pcopy(g_tr_msg2,b,(int)sizeof g_tr_msg2);
+    fm_dialog=5;
+}
 static void fm_activate(int i){
+    if(fm_in_trash()&&i>=0){fm_message("This item is in the Trash.","Restore it first to open it.");return;}
     if(fm_chooser!=CH_F_NONE){
         if(i<0||i>=fm_count)return;
         if(fm_entries[i].is_dir){fm_open_item(i);return;}
@@ -387,8 +485,45 @@ static void fm_open_location(int i){
 }
 
 /* ---- the actions behind the menu and the keyboard (the bodies are the v28 ones, only the paths changed) ---- */
+/* Delete, confirmed: check the Trash has room for all of it, then move; nothing moves if any of it does not fit. */
+static void fm_to_trash(const PathItem*src,int n){
+    unsigned long long cap=tr_cap(),sum=0;
+    if(!cap){fm_message("The disk size cannot be read.","Shift+Delete removes it for good.");return;}
+    tr_scan();
+    if(g_tr_n+n>TR_MAX){fm_message("The Trash holds too many items.","Empty it, or press Shift+Delete.");return;}
+    for(int i=0;i<n;i++){
+        unsigned long long sz;
+        if(!tr_measure(src[i].path,src[i].is_dir,&sz,cap)){
+            fm_message("Could not work out how big it is.","Nothing was deleted.");return;}
+        if(sz>cap){
+            char a[96],b[96],c[24];int p=0;a[p++]='"';p=fmz_put_str(a,p,fm_base(src[i].path));p=fmz_put_str(a,p,"\" is too big.");a[p]=0;
+            fmz_size(cap,c);p=fmz_put_str(b,0,"Trash limit: ");p=fmz_put_str(b,p,c);b[p]=0;
+            fm_message(a,b);return;
+        }
+        g_tr_sizes[i]=sz;sum+=sz;
+    }
+    if(g_tr_used+sum>cap){fm_message("Trash does not have enough space.","Empty it, or press Shift+Delete.");return;}
+    fm_queue_start(FMQ_TRASH,src,n,"");g_q_failed=0;
+    fm_trash_step();                                   /* one item is done at once */
+}
 static void fm_do_action(int id){
     int sel=fm_selected;
+    if(id==FMX_AUTODEL){fm_dialog=6;return;}
+    if(id==FMX_EMPTY){tr_scan();if(g_tr_n)fm_dialog=7;return;}
+    if(fm_in_trash()){
+        if(sel<0)return;
+        if(id==FMX_OPEN){fm_message("This item is in the Trash.","Restore it first to open it.");return;}
+        if(id==FMX_RESTORE){
+            if(g_qn){fm_q_error("the previous transfer is still finishing");return;}
+            int n=fm_sel_count()>1?fm_sel_list(g_pick):0;
+            if(!n){fm_entry_full(sel,g_pick[0].path,(int)sizeof g_pick[0].path);g_pick[0].is_dir=fm_entries[sel].is_dir;n=1;}
+            fm_queue_start(FMQ_RESTORE,g_pick,n,"");g_q_failed=0;fm_selected=-1;
+            fm_trash_step();
+            return;
+        }
+        if(id==FMX_DELETE){g_fm_forever[fm_current]=1;fm_dialog=1;}
+        return;                                         /* nothing else changes what is in the Trash */
+    }
     if(id==FMX_OPEN){fm_open_item(sel);return;}
     if(id==FMX_OPENLOC){fm_open_location(sel);return;}
     if(id==FMX_WALLPAPER){
@@ -460,7 +595,7 @@ static void fm_do_action(int id){
         return;
     }
     if(id==FMX_RENAME&&sel>=0){le_init(&fm_dlg_le,fm_dlg_buf,FM_NAME_CAP,0);le_set(&fm_dlg_le,fm_entries[sel].name);le_select_all(&fm_dlg_le);fm_dialog=2;fm_dlg_has_err=0;return;}   /* the current name, selected: typing replaces it */
-    if(id==FMX_DELETE&&sel>=0){fm_dialog=1;return;}
+    if(id==FMX_DELETE&&sel>=0){g_fm_forever[fm_current]=0;fm_dialog=1;return;}
     if(id==FMX_PROPS&&sel>=0){
         char ppath[220];
         fm_entry_full(sel,ppath,sizeof(ppath));
@@ -723,7 +858,7 @@ static void fm_draw_details(int wi,const FmLayout*L,int ox,int oy){
     fmz_date_full(tz_file_time(fmz_created_or_modified(e->ctime,e->mtime)),d1);fmz_date_full(tz_file_time(e->mtime),d2);
     fm_detail_row(rx,ry,rw,"Created",d1,bg);ry+=40;
     fm_detail_row(rx,ry,rw,"Modified",d2,bg);ry+=40;
-    {int cf=fm_current;fm_current=wi;fm_entry_rel_dir(i,rel,(int)sizeof rel);fm_current=cf;}
+    {int cf=fm_current;fm_current=wi;fm_entry_shown_dir(i,rel,(int)sizeof rel);fm_current=cf;}
     loc[0]='/';loc[1]=0;{int p=1;if(rel[0]){int q=0;while(rel[q]&&p<222)loc[p++]=rel[q++];}loc[p]=0;}
     if(!rel[0]){loc[0]='D';loc[1]='i';loc[2]='s';loc[3]='k';loc[4]=0;}
     fm_detail_row(rx,ry,rw,"Location",loc,bg);
@@ -771,6 +906,39 @@ static void fld_draw(int x,int y,int w,const LineEdit*e,int focus){
     }
     if(focus&&cursor_blink<50)rect(cx,y+2,2,16,cfg_accent);
 }
+/* The Trash's dialogs (5 message, 6 auto-delete, 7 empty): one place for where their buttons are, so drawing and
+ * clicking cannot disagree. */
+typedef struct { int x,y,w,h,n; FmRect b[6]; } FmTrDlg;
+static void fm_tr_dlg(const Win*w,int kind,FmTrDlg*d){
+    d->w=340;d->h=kind==6?136:112;
+    d->x=w->x+(w->w-d->w)/2;d->y=w->y+TITLEBAR_H+(w->h-TITLEBAR_H-d->h)/2;
+    d->n=0;
+#define FM_B(bx,by,bw) do{d->b[d->n].x=d->x+(bx);d->b[d->n].y=d->y+(by);d->b[d->n].w=(bw);d->b[d->n].h=22;d->n++;}while(0)
+    if(kind==5)FM_B(d->w/2-40,d->h-30,80);
+    else if(kind==7){FM_B(40,d->h-30,90);FM_B(d->w-130,d->h-30,90);}
+    else{FM_B(d->w-68,32,56);for(int k=0;k<4;k++)FM_B(140+k*48,64,44);FM_B(d->w/2-40,d->h-30,80);}
+#undef FM_B
+}
+static void fm_tr_dlg_click(Win*w){
+    FmTrDlg d;fm_tr_dlg(w,fm_dialog,&d);
+    int hit=-1;
+    for(int b=0;b<d.n;b++)if(in_box(mouse_x,mouse_y,d.b[b].x,d.b[b].y,d.b[b].w,d.b[b].h))hit=b;
+    if(fm_dialog==5){if(hit==0)fm_dialog=0;return;}
+    if(fm_dialog==7){
+        if(hit==0){
+            if(g_qn){fm_q_error("the previous transfer is still finishing");}
+            else{tr_scan();int n=0;for(int k=0;k<g_tr_n;k++)n=fm_trash_queue(n,g_tr[k].id);fm_trash_run(n);fm_selected=-1;}
+        }
+        fm_dialog=0;return;
+    }
+    if(hit==5){fm_dialog=0;return;}
+    if(hit<0)return;
+    static const int step[4]={-10,-1,1,10};
+    int on,days;tr_auto_get(&on,&days);
+    if(hit==0)on=!on;else days+=step[hit-1];
+    days=days<1?1:days>3650?3650:days;
+    tr_auto_set(on,days);g_tr_next=0;                   /* look again with the new limit */
+}
 static void draw_files_content(int wi){
     Win*w=&wins[wi];
     int x=w->x,y=w->y+TITLEBAR_H,cw=w->w,ch=w->h-TITLEBAR_H;
@@ -794,7 +962,8 @@ static void draw_files_content(int wi){
         rect(ax,ay,aw,L.addr.h,0x0D1117);outline(ax,ay,aw,L.addr.h,BORDER);
         if(result){
             char t[96];int p=0;
-            if(v->mode==FMV_LIBRARY){const char*a="Libraries  >  ";while(*a)t[p++]=*a++;const char*n=lib_name(v->lib);while(*n&&p<90)t[p++]=*n++;}
+            if(v->mode==FMV_TRASH){const char*a="Trash";while(*a)t[p++]=*a++;}
+            else if(v->mode==FMV_LIBRARY){const char*a="Libraries  >  ";while(*a)t[p++]=*a++;const char*n=lib_name(v->lib);while(*n&&p<90)t[p++]=*n++;}
             else{const char*a="Search results in  ";while(*a)t[p++]=*a++;const char*n=fm_path_len?fm_path:"Disk";while(*n&&p<90)t[p++]=*n++;}
             t[p]=0;fm_text_fit(ax+10,ay+6,t,aw-20,TEXT,0x0D1117);
         }else{
@@ -807,8 +976,15 @@ static void draw_files_content(int wi){
             }
         }
     }
-    /* search box */
-    if(L.search.w>0){
+    /* search box; the Trash shows its auto-delete setting there instead */
+    if(L.search.w>0&&v->mode==FMV_TRASH){
+        int sx=x+L.search.x,sy=y+L.search.y,sw=L.search.w,on,days;tr_auto_get(&on,&days);
+        int hot=in_box(mouse_x,mouse_y,sx,sy,sw,L.search.h);
+        rect(sx,sy,sw,L.search.h,hot?0x21262D:0x0D1117);outline(sx,sy,sw,L.search.h,BORDER);
+        char t[48];int p=fmz_put_str(t,0,"Auto-delete: ");
+        if(on){p=fmz_put_u64(t,p,(u64)days);p=fmz_put_str(t,p,days==1?" day":" days");}else p=fmz_put_str(t,p,"off");
+        t[p]=0;fm_text_fit(sx+8,sy+4,t,sw-16,TEXT,hot?0x21262D:0x0D1117);
+    }else if(L.search.w>0){
         int sx=x+L.search.x,sy=y+L.search.y,sw=L.search.w;
         rect(sx,sy,sw,L.search.h,0x0D1117);outline(sx,sy,sw,L.search.h,v->search_focus?cfg_accent:BORDER);
         fm_glyph_search(sx+13,sy+12,DIM);
@@ -835,14 +1011,21 @@ static void draw_files_content(int wi){
         rect(x,y+L.side.y,L.side.w,L.side.h,0x10151C);vline(x+L.side.w-1,y+L.side.y,L.side.h,BORDER);
         text(x+14,y+fmv_side_hdr_y(&L,0)+3,"PLACES",0x6E7681,0x10151C);
         text(x+14,y+fmv_side_hdr_y(&L,1)+3,"LIBRARIES",0x6E7681,0x10151C);
-        for(int id=0;id<FMV_SIDE_COUNT;id++){
+        for(int id=0;id<=FMV_SIDE_TRASH;id++){
             FmRect r;fmv_side_rect(&L,id,&r);
-            int cur=(id==FMV_SIDE_DISK)?(v->mode==FMV_FOLDER):(v->mode==FMV_LIBRARY&&v->lib==id-1);
+            if(id==FMV_SIDE_TRASH&&(fm_chooser!=CH_F_NONE||r.y+r.h>L.side.y+L.side.h))continue;
+            int cur=(id==FMV_SIDE_DISK)?(v->mode==FMV_FOLDER):id==FMV_SIDE_TRASH?(v->mode==FMV_TRASH):(v->mode==FMV_LIBRARY&&v->lib==id-1);
             int hot=in_box(mouse_x,mouse_y,x+r.x,y+r.y,r.w,r.h);
             u32 rb=0x10151C;
             if(cur){fm_tint(x+r.x,y+r.y,r.w,r.h,cfg_accent,50);rect(x+r.x,y+r.y+4,3,r.h-8,cfg_accent);rb=0x1B2B40;}
             else if(hot){rect(x+r.x,y+r.y,r.w,r.h,0x1B222B);rb=0x1B222B;}
             if(id==FMV_SIDE_DISK){fm_icon(FM_ICON_DISK,x+r.x+10,y+r.y+6,16);text(x+r.x+34,y+r.y+6,"Disk",cur?TEXT:0xC9D1D9,rb);}
+            else if(id==FMV_SIDE_TRASH){               /* a small bin */
+                int ix=x+r.x+10,iy=y+r.y+6;
+                rect(ix+2,iy+3,12,2,DIM);rect(ix+6,iy+1,4,2,DIM);outline(ix+3,iy+5,10,10,DIM);
+                vline(ix+6,iy+7,6,DIM);vline(ix+9,iy+7,6,DIM);
+                text(x+r.x+34,y+r.y+6,"Trash",cur?TEXT:0xC9D1D9,rb);
+            }
             else{
                 int l=id-1;fm_icon(fm_lib_icon(l),x+r.x+10,y+r.y+6,16);
                 text(x+r.x+34,y+r.y+6,lib_name(l),cur?TEXT:0xC9D1D9,rb);
@@ -890,7 +1073,7 @@ static void draw_files_content(int wi){
                 else if(cols[c].id==FMC_CREATED){char d[24];fmz_date(tz_file_time(fmz_created_or_modified(e->ctime,e->mtime)),d);text(cx+4,ry+5,d,DIM,rbg);}
                 else if(cols[c].id==FMC_MODIFIED){char d[24];fmz_date(tz_file_time(e->mtime),d);text(cx+4,ry+5,d,DIM,rbg);}
                 else if(cols[c].id==FMC_LOCATION){
-                    char rel[220],loc[224];int cf=fm_current;fm_current=wi;fm_entry_rel_dir(i,rel,(int)sizeof rel);fm_current=cf;
+                    char rel[220],loc[224];int cf=fm_current;fm_current=wi;fm_entry_shown_dir(i,rel,(int)sizeof rel);fm_current=cf;
                     loc[0]='/';{int p=1,q=0;while(rel[q]&&p<222)loc[p++]=rel[q++];loc[p]=0;}
                     fm_text_fit(cx+4,ry+5,loc,cols[c].w-8,DIM,rbg);
                 }
@@ -922,7 +1105,7 @@ static void draw_files_content(int wi){
         }
     }
     if(cnt==0){
-        const char*m=result?(g_li.state==LI_SCANNING?"Indexing your files...":(fm_search_active()?"No files match your search":"No files in this library")):"This folder is empty";
+        const char*m=v->mode==FMV_TRASH?"The Trash is empty":result?(g_li.state==LI_SCANNING?"Indexing your files...":(fm_search_active()?"No files match your search":"No files in this library")):"This folder is empty";
         text_center(bx+(bw-FMV_SCROLL_W)/2,by+bh/3,m,DIM,0x0D1117);
     }
     /* scrollbar */
@@ -956,6 +1139,12 @@ static void draw_files_content(int wi){
         int nsel=fm_sel_count();
         if(nsel==1&&sel>=0&&sel<cnt&&!fml_states[wi].entries[sel].is_dir)ssz=(long long)fml_states[wi].entries[sel].size;
         fmv_status(stat,(int)sizeof stat,cnt,nsel,ssz,result&&g_li.state==LI_SCANNING,g_li.nfiles);
+        if(v->mode==FMV_TRASH){                         /* and how full the Trash is */
+            char a[24];int p=slen(stat);unsigned long long cap=tr_cap();
+            p=fmz_put_str(stat,p,"   |   ");fmz_size(g_tr_used,a);p=fmz_put_str(stat,p,a);
+            if(cap){fmz_size(cap,a);p=fmz_put_str(stat,p," of ");p=fmz_put_str(stat,p,a);}
+            stat[p]=0;
+        }
         text(x+10,sb+3,stat,DIM,0x161B22);
         int sl=slen(stat)*8;
         const char*warn=v->trunc?"(more items than can be shown)"
@@ -987,16 +1176,43 @@ static void draw_files_content(int wi){
         rect(ddx+3,ddy+3,dw,dh,0x050810);
         rect(ddx,ddy,dw,dh,0x1C2128);outline(ddx,ddy,dw,dh,RED);
         rect(ddx,ddy,dw,24,0x2A1010);hline(ddx,ddy+24,dw,0x5A2020);
-        text_center(ddx+dw/2,ddy+4,"Delete?",RED,0x2A1010);
+        int forever=g_fm_forever[wi];
+        text_center(ddx+dw/2,ddy+4,forever?"Delete for good?":"Move to Trash?",RED,0x2A1010);
         {int ns=fm_sel_count();char what[24];
          if(ns>1){int p=fmz_put_u64(what,0,(u64)ns);p=fmz_put_str(what,p," items");what[p]=0;}
          text_center(ddx+dw/2,ddy+34,ns>1?what:fm_entries[fm_selected].name,TEXT,0x1C2128);}
         int yhov=in_box(mouse_x,mouse_y,ddx+30,ddy+60,80,22);
         int nhov=in_box(mouse_x,mouse_y,ddx+dw-110,ddy+60,80,22);
         rect(ddx+30,ddy+60,80,22,yhov?RED:0x6B1010);outline(ddx+30,ddy+60,80,22,RED);
-        text_center(ddx+70,ddy+62,"Delete",yhov?WHITE:TEXT,yhov?RED:0x6B1010);
+        text_center(ddx+70,ddy+62,forever?"Delete":"Move",yhov?WHITE:TEXT,yhov?RED:0x6B1010);
         rect(ddx+dw-110,ddy+60,80,22,nhov?0x21262D:0x13161B);outline(ddx+dw-110,ddy+60,80,22,BORDER);
         text_center(ddx+dw-70,ddy+62,"Cancel",TEXT,nhov?0x21262D:0x13161B);
+    }
+    if(fm_dialog>=5){
+        FmTrDlg d;fm_tr_dlg(w,fm_dialog,&d);
+        rect(d.x+3,d.y+3,d.w,d.h,0x050810);rect(d.x,d.y,d.w,d.h,0x1C2128);outline(d.x,d.y,d.w,d.h,fm_dialog==6?cfg_accent:RED);
+        const char*title=fm_dialog==5?"Not done":fm_dialog==6?"Auto-delete":"Empty Trash?";
+        text_center(d.x+d.w/2,d.y+6,title,TEXT,0x1C2128);
+        if(fm_dialog==5){
+            fm_text_fit(d.x+12,d.y+34,g_tr_msg1,d.w-24,TEXT,0x1C2128);
+            fm_text_fit(d.x+12,d.y+54,g_tr_msg2,d.w-24,DIM,0x1C2128);
+        }else if(fm_dialog==7){
+            text_center(d.x+d.w/2,d.y+44,"Everything in it is deleted for good.",TEXT,0x1C2128);
+        }
+        static const char*const step[4]={"-10","-1","+1","+10"};
+        int on=0,days=30;
+        if(fm_dialog==6){
+            tr_auto_get(&on,&days);
+            text(d.x+12,d.y+36,"Delete old items",TEXT,0x1C2128);
+            char t[32];int p=fmz_put_str(t,0,"after ");p=fmz_put_u64(t,p,(u64)days);p=fmz_put_str(t,p,days==1?" day":" days");t[p]=0;
+            text(d.x+12,d.y+68,t,on?TEXT:DIM,0x1C2128);
+        }
+        for(int b=0;b<d.n;b++){
+            int hot=in_box(mouse_x,mouse_y,d.b[b].x,d.b[b].y,d.b[b].w,d.b[b].h);
+            const char*lab=fm_dialog==5?"OK":fm_dialog==7?(b?"Cancel":"Empty"):b==0?(on?"On":"Off"):b<5?step[b-1]:"Close";
+            rect(d.b[b].x,d.b[b].y,d.b[b].w,d.b[b].h,hot?cfg_accent:0x21262D);outline(d.b[b].x,d.b[b].y,d.b[b].w,d.b[b].h,BORDER);
+            text_center(d.b[b].x+d.b[b].w/2,d.b[b].y+3,lab,hot?BG:TEXT,hot?cfg_accent:0x21262D);
+        }
     }
     if(fm_dialog==2){
         int dw=320,dh=FM_NAME_DLG_H,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
@@ -1145,6 +1361,19 @@ static void fm_click(int hit){
                         int ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
                         if(in_box(mouse_x,mouse_y,ddx+30,ddy+60,80,22)){
                             if(g_qn){fm_q_error("the previous transfer is still finishing");fm_dialog=0;return;}
+                            if(fm_in_trash()){                  /* out of the Trash for good */
+                                int n=fm_sel_count()>1?fm_sel_list(g_pick):0,q=0;
+                                if(!n){fm_entry_full(fm_selected,g_pick[0].path,(int)sizeof g_pick[0].path);n=1;}
+                                for(int k=0;k<n;k++){unsigned id=tr_id_of(g_pick[k].path);if(id)q=fm_trash_queue(q,id);}
+                                fm_trash_run(q);fm_selected=-1;fm_dialog=0;return;
+                            }
+                            if(!g_fm_forever[hit]){
+                                int n=fm_sel_count()>1?fm_sel_list(g_pick):0;
+                                if(!n){fm_entry_full(fm_selected,g_pick[0].path,(int)sizeof g_pick[0].path);g_pick[0].is_dir=fm_entries[fm_selected].is_dir;n=1;}
+                                fm_dialog=0;fm_to_trash(g_pick,n);
+                                if(fm_dialog!=5)fm_selected=-1;
+                                return;
+                            }
                             if(fm_sel_count()>1){
                                 int n=fm_sel_list(g_pick);
                                 fm_queue_start(FTK_DELETE,g_pick,n,"");
@@ -1231,8 +1460,10 @@ static void fm_click(int hit){
         if(ci>=0&&mi[ci].enabled)fm_do_action(mi[ci].id);
         return;
     }
+    if(fm_dialog>=5){fm_tr_dlg_click(w);return;}
     FmLayout L;fm_layout(hit,&L);
     int rx=mouse_x-w->x,ry=mouse_y-fy;
+    if(fm_in_trash()&&L.search.w>0&&fmv_in(&L.search,rx,ry)){fm_dialog=6;return;}
     int in_search=(L.search.w>0&&fmv_in(&L.search,rx,ry));
     if(!in_search)FV.search_focus=0;
     /* toolbar */
@@ -1262,6 +1493,7 @@ static void fm_click(int hit){
     {
         int sid=fmv_side_at(&L,rx,ry);
         if(sid==FMV_SIDE_DISK){fm_goto(FMV_FOLDER,0,"",1);return;}
+        if(sid==FMV_SIDE_TRASH){if(fm_chooser==CH_F_NONE)fm_goto(FMV_TRASH,0,"",1);return;}
         if(sid>0){fm_goto(FMV_LIBRARY,sid-1,"",1);return;}
         if(L.side_on&&rx<L.side.w&&ry>=L.side.y&&ry<L.side.y+L.side.h)return;
     }
@@ -1330,7 +1562,7 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
         if(a==CH_A_SWALLOW)return 1;
     }
     if(ctrl){
-        if(ch=='f'||ch=='F'){FV.search_focus=1;return 1;}
+        if(ch=='f'||ch=='F'){if(!fm_in_trash())FV.search_focus=1;return 1;}
         if((ch=='a'||ch=='A')&&fm_chooser==CH_F_NONE){fm_select_all();return 1;}
         if(ch=='c'||ch=='C'){fm_do_action(FMX_COPY);return 1;}
         if(ch=='x'||ch=='X'){fm_do_action(FMX_CUT);return 1;}
@@ -1347,9 +1579,9 @@ static int fm_key(int wi,int ch,int shift,int ctrl){
     }
     if(ch=='\n'||ch=='\r'){fm_activate(fm_selected);return 1;}
     if(ch==8||ch==127){fm_go_up();return 1;}
-    if(ch==FMK_DELETE){fm_do_action(FMX_DELETE);return 1;}
+    if(ch==FMK_DELETE){fm_do_action(FMX_DELETE);if(shift&&fm_dialog==1)g_fm_forever[wi]=1;return 1;}
     if(ch==27){if(fm_ctx_open)fm_ctx_open=0;else if(fm_search_active())fm_search_clear();else fm_select_one(-1);return 1;}
-    if(le_is_text(ch)){FV.search_focus=1;le_key(&FV.le,ch,shift,0);fm_search_changed();return 1;}   /* typing starts a search */
+    if(le_is_text(ch)&&!fm_in_trash()){FV.search_focus=1;le_key(&FV.le,ch,shift,0);fm_search_changed();return 1;}   /* typing starts a search */
     return 0;
 }
 

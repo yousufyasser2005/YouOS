@@ -250,15 +250,15 @@ int main(void) {
     ft_job_clear();
     printf("== delete\n");
     fm_goto(FMV_FOLDER, 0, "", 1); paint(0); mclick("Zebra.txt", 0); mclick("hello.py", MOD_CTRL); mclick("evtest.py", MOD_CTRL);
-    n_removed = n_batches = 0; fm_do_action(FMX_DELETE); expect(fm_dialog == 1 && n_removed == 0, "Delete asks first");
+    n_removed = n_batches = 0; fm_key(W, FMK_DELETE, 1, 0); expect(fm_dialog == 1 && n_removed == 0, "Shift+Delete asks first");
     paint("msel_del"); expect(find_text("3 items", TEXT) == 1, "the dialog says how many");
     { int dx = (900 - 300) / 2, dy = (720 - TITLEBAR_H - 88) / 2; click(dx + 70, dy + 70); }
     expect(g_qn == 3 && fm_dialog == 0 && n_removed == 0, "confirming queues them"); pump();
     expect(n_removed == 3 && n_batches == 1 && idx("Zebra.txt") < 0 && idx("hello.py") < 0 && idx("evtest.py") < 0 && idx("auth.dat") >= 0 && !g_qn, "exactly those three are deleted, in one call");
     mclick("auth.dat", 0); mclick("long.ymjp", MOD_CTRL); mclick("test.jpg", MOD_CTRL); refuse = "long.ymjp";
-    fm_do_action(FMX_DELETE); { int dx = (900 - 300) / 2, dy = (720 - TITLEBAR_H - 88) / 2; click(dx + 70, dy + 70); } n_removed = 0; pump();
+    fm_key(W, FMK_DELETE, 1, 0); { int dx = (900 - 300) / 2, dy = (720 - TITLEBAR_H - 88) / 2; click(dx + 70, dy + 70); } n_removed = 0; pump();
     expect(n_removed == 1 && !g_qn && idx("long.ymjp") >= 0 && idx("test.jpg") >= 0, "a refused file stops the queue: later ones are kept"); refuse = 0;
-    mclick("test.jpg", 0); mclick("test.png", MOD_CTRL); fm_do_action(FMX_DELETE); { int dx = (900 - 300) / 2, dy = (720 - TITLEBAR_H - 88) / 2; n_removed = 0; click(dx + 230, dy + 70); }
+    mclick("test.jpg", 0); mclick("test.png", MOD_CTRL); fm_key(W, FMK_DELETE, 1, 0); { int dx = (900 - 300) / 2, dy = (720 - TITLEBAR_H - 88) / 2; n_removed = 0; click(dx + 230, dy + 70); }
     pump(); expect(n_removed == 0 && !g_qn && fm_sel_count() == 2, "Cancel deletes nothing and keeps the selection");
     printf("== a selection does not follow into another folder\n");
     fm_goto(FMV_FOLDER, 0, "test", 1); paint(0); expect(fm_sel_count() == 0, "nothing is selected after navigating");

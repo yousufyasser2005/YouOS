@@ -22,6 +22,7 @@
 #include <kernel/unlinkv.h>
 #include <kernel/ac97.h>
 #include <kernel/thread.h>
+#include <kernel/umem.h>
 #include <kernel/netapi.h>
 #include <kernel/dns.h>
 #include <kernel/dhcp.h>
@@ -264,13 +265,13 @@ process_t* spawn_common(const char* path, const char* arg, uint64_t* err) {
         return 0;
     }
 
-    extern uint64_t pmm_alloc_pages(uint64_t);
-    uint64_t stack_base = pmm_alloc_pages(16);
-    uint64_t stack_top  = stack_base + 16 * 4096;
-    for (uint64_t a = stack_base; a < stack_top; a += 4096)
-        /* 0x7 = PRESENT|WRITABLE|USER; user-mode stack, writable,
-         * never executable. */
-        vmm_map(&proc_as, a, a, 0x7 | (nx_supported ? PTE_NO_EXEC : 0));
+    uint64_t stack_base = USER_STACK_TOP - USER_STACK_SIZE;
+    uint64_t stack_top  = USER_STACK_TOP;
+    if (uheap_map(&proc_as, stack_base, stack_top) != 0) {     /* zeroed, not executable */
+        __asm__ volatile("mov %0, %%cr3" :: "r"(process_current()->as.pml4_phys) : "memory");
+        *err = (uint64_t)-2;
+        return 0;
+    }
 
     process_t* child = process_create(name_buf, process_ring3_trampoline, proc_as);
     if (!child) {

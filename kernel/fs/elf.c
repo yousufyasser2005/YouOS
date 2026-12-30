@@ -25,6 +25,14 @@ int elf_load(address_space_t* as, const void* elf_data, uint64_t elf_size, elf_l
     if (ehdr->e_ident[4] != ELFCLASS64) { vga_puts_color("  [ELF] Not 64-bit\n", VGA_LIGHT_RED, VGA_BLACK); return -1; }
     if (ehdr->e_type != ET_EXEC)        { vga_puts_color("  [ELF] Not executable\n", VGA_LIGHT_RED, VGA_BLACK); return -1; }
 
+    /* Refuse a program that does not fit before taking any memory: a half-loaded one is not given back. */
+    uint64_t need = 0;
+    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+        const Elf64_Phdr* ph = (const Elf64_Phdr*)(data + ehdr->e_phoff + i * ehdr->e_phentsize);
+        if (ph->p_type == PT_LOAD) need += ph->p_memsz / PAGE_SIZE + 2;
+    }
+    if (need + 2048 > pmm_get_stats().free_pages) { vga_puts_color("  [ELF] Not enough memory\n", VGA_LIGHT_RED, VGA_BLACK); return -1; }
+
     result->entry     = ehdr->e_entry;
     result->load_base = (uint64_t)-1;
     result->load_end  = 0;

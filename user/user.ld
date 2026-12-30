@@ -1,7 +1,7 @@
 ENTRY(_start)
 
 SECTIONS {
-    . = 0x400000;
+    . = 0x40000000;   /* 1 GB: clear of the kernel's identity map (include/kernel/umem.h) */
 
     .text : {
         *(.text._start)

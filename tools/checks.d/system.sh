@@ -91,3 +91,5 @@ chk  'DNS lookup (SYS_NET)'                              SYS_NET                
 have kernel/net/dns.c
 have user/src/nslookup.c
 chk  'media player keys'                                 'media_key((int)ch'              user/src/desktop.c
+chk  'programs load at 1 GB'                             USER_PROGRAM_BASE                include/kernel/umem.h
+have user/src/bigtest.c

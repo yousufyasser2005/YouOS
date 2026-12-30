@@ -1,6 +1,6 @@
 #ifndef USER_THREAD_H
 #define USER_THREAD_H
-/* Threads. All threads of a program share its memory, terminal and sound stream; each has its own stack (64 KB,
+/* Threads. All threads of a program share its memory, terminal and sound stream; each has its own stack (256 KB,
  * overflowing it crashes the program) and floating point registers. The scheduler switches between them at any
  * moment. When main returns, or any thread crashes, the whole program ends.
  *

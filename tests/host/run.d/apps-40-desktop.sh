@@ -75,3 +75,7 @@ echo "== media player in the real desktop.c: position bar, dragging, seeking, vo
 cp "$ROOT/tests/host/media/player_ui_test.c" "$DW/"
 gcc -g -w -O0 -fsanitize=address,undefined -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/plt" "$DW/player_ui_test.c" "$DW/mp3.o" -lm && ASAN_OPTIONS=detect_leaks=0 timeout 120 "$DW/plt" > "$DW/plt.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "media player in the real desktop.c: seek by click and drag, paused and finished songs, volume, focus ($(grep -c '^  ok' "$DW/plt.out") checks)" || { grep -E "FAIL|ERROR|runtime" "$DW/plt.out" | head; bad "media player in the real desktop.c"; }
+echo "== the Trash in the real desktop.c, over a fake disk that moves things"
+cp "$ROOT/tests/host/trash_ui_test.c" "$DW/"
+gcc -g -w -O0 -fsanitize=address,undefined -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/trt" "$DW/trash_ui_test.c" "$DW/mp3.o" -lm && ASAN_OPTIONS=detect_leaks=0 timeout 120 "$DW/trt" > "$DW/trt.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "Trash: move, restore, delete for good, 15% limit, auto-delete, empty ($(grep -c '^  ok' "$DW/trt.out") checks)" || { grep -E "FAIL|ERROR|runtime" "$DW/trt.out" | head; bad "Trash in the real desktop.c"; }

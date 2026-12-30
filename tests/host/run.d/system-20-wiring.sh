@@ -52,3 +52,5 @@ check "desktop: the menu's terminal Copy is the same code as Ctrl+Shift+C" "grep
 echo "== kernel link sanity (every referenced symbol is defined somewhere)"
 bash "$ROOT/tests/host/link_check.sh" > "$W/link.out" 2>&1 && ok "$(tail -1 "$W/link.out")" || { cat "$W/link.out"; bad "kernel link check"; }
 check "desktop: the account-setup, login and lock-screen loops mark each frame done (no false freeze report)" "! grep -q 'flush();sys_yield();' \$DSK && [ \$(grep -c 'flush();(void)sys_ticks();sys_yield();' user/src/desktop.c) -eq 4 ]"
+check "programs are linked above the kernel's identity map" "grep -q '^    \. = 0x40000000;' user/user.ld && grep -q '0x40000000ULL' include/kernel/umem.h"
+check "kernel: the main stack has a fixed place, not its physical address" "grep -q 'uheap_map(&proc_as, stack_base, stack_top)' kernel/arch/x86_64/syscall.c"

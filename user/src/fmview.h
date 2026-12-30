@@ -54,7 +54,7 @@ static inline int fmv_imax(int a, int b) { return a > b ? a : b; }
 static inline int fmv_iclamp(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 static inline int fmv_slen(const char* s) { int n = 0; while (s[n]) n++; return n; }
 
-enum { FMV_FOLDER = 0, FMV_LIBRARY = 1 };      /* what the window is showing */
+enum { FMV_FOLDER = 0, FMV_LIBRARY = 1, FMV_TRASH = 2 };      /* what the window is showing */
 enum { FMV_LIST = 0, FMV_GRID = 1 };           /* how it is shown */
 
 typedef struct {
@@ -101,6 +101,7 @@ static inline void fmv_layout(FmLayout* L, int cw, int ch, int view, int want_de
 /* ids: 0 = the disk, 1 + LIB_xxx = a library (Pictures, Music, Videos, Documents, Archives, Code, Recent) */
 #define FMV_SIDE_DISK   0
 #define FMV_SIDE_COUNT  (1 + LIB_COUNT)
+#define FMV_SIDE_TRASH  FMV_SIDE_COUNT          /* a last row of its own: not in choosers, so not counted */
 #define FMV_SIDE_LIB(l) (1 + (l))
 
 static inline int fmv_side_hdr_y(const FmLayout* L, int which) {      /* top of the "Places" (0) / "Libraries" (1) heading */
@@ -110,12 +111,16 @@ static inline int fmv_side_hdr_y(const FmLayout* L, int which) {      /* top of 
 static inline void fmv_side_rect(const FmLayout* L, int id, FmRect* r) {
     r->x = L->side.x + 6; r->w = L->side.w - 12; r->h = FMV_SIDE_ROW;
     if (id == FMV_SIDE_DISK) r->y = fmv_side_hdr_y(L, 0) + FMV_SIDE_HDR;
-    else r->y = fmv_side_hdr_y(L, 1) + FMV_SIDE_HDR + (id - 1) * FMV_SIDE_ROW;
+    else r->y = fmv_side_hdr_y(L, 1) + FMV_SIDE_HDR + (id - 1) * FMV_SIDE_ROW + (id == FMV_SIDE_TRASH ? 12 : 0);
 }
 /* Which sidebar entry is under (x, y); -1 for none or no sidebar. */
 static inline int fmv_side_at(const FmLayout* L, int x, int y) {
     if (!L->side_on) return -1;
-    for (int id = 0; id < FMV_SIDE_COUNT; id++) { FmRect r; fmv_side_rect(L, id, &r); if (fmv_in(&r, x, y)) return id; }
+    for (int id = 0; id <= FMV_SIDE_TRASH; id++) {
+        FmRect r; fmv_side_rect(L, id, &r);
+        if (id == FMV_SIDE_TRASH && r.y + r.h > L->side.y + L->side.h) break;     /* no room: not drawn either */
+        if (fmv_in(&r, x, y)) return id;
+    }
     return -1;
 }
 
@@ -425,7 +430,7 @@ static inline void fmv_status(char* out, int cap, int count, int nsel, long long
 }
 
 /* ---------------------------------------------------------------- right-click menu */
-enum { FMX_OPEN = 1, FMX_OPENLOC, FMX_NEWFOLDER, FMX_COPY, FMX_CUT, FMX_PASTE, FMX_RENAME, FMX_DELETE, FMX_PROPS, FMX_WALLPAPER, FMX_EXTRACT, FMX_SEP = 99 };
+enum { FMX_OPEN = 1, FMX_OPENLOC, FMX_NEWFOLDER, FMX_COPY, FMX_CUT, FMX_PASTE, FMX_RENAME, FMX_DELETE, FMX_PROPS, FMX_WALLPAPER, FMX_EXTRACT, FMX_RESTORE, FMX_EMPTY, FMX_AUTODEL, FMX_SEP = 99 };
 typedef struct { int id, enabled; } FmMenuItem;
 #define FMV_MENU_MAX 12
 #define FMV_MENU_W 184
@@ -435,7 +440,8 @@ static inline const char* fmv_menu_label(int id) {
     switch (id) {
         case FMX_OPEN: return "Open"; case FMX_OPENLOC: return "Open file location"; case FMX_NEWFOLDER: return "New Folder";
         case FMX_COPY: return "Copy"; case FMX_CUT: return "Cut"; case FMX_PASTE: return "Paste"; case FMX_RENAME: return "Rename";
-        case FMX_DELETE: return "Delete"; case FMX_PROPS: return "Properties"; case FMX_WALLPAPER: return "Set as wallpaper"; case FMX_EXTRACT: return "Extract here"; default: return "";
+        case FMX_DELETE: return "Delete"; case FMX_PROPS: return "Properties"; case FMX_WALLPAPER: return "Set as wallpaper"; case FMX_EXTRACT: return "Extract here";
+        case FMX_RESTORE: return "Restore"; case FMX_EMPTY: return "Empty Trash"; case FMX_AUTODEL: return "Auto-delete..."; default: return "";
     }
 }
 /* The entries for the current situation. In library / search results there is no folder to create things in or paste

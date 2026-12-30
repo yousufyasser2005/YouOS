@@ -1,4 +1,5 @@
 #include <kernel/thread.h>
+#include <kernel/umem.h>
 #include <kernel/process.h>
 #include <kernel/fpu.h>
 #include <kernel/kspace.h>
@@ -835,12 +836,13 @@ void process_reap(process_t* child) {
     /* The page tables below are walked by physical address: that needs the kernel's own tables, not the
      * caller's (whose program may cover that address). */
     uheap_free(&child->as, &child->heap_end);
+    if (child->user_stack_base)                        /* frees its pages */
+        uheap_unmap(&child->as, child->user_stack_base, child->user_stack_base + USER_STACK_SIZE);
     kspace_t k = kspace_enter();
 
     /* Free this process's own ELF-segment and ring-3-stack backing
      * physical pages BEFORE tearing down the page tables below --
-     * both need to walk/read those still-intact tables (ELF via
-     * vmm_get_phys(), stack directly since it's identity-mapped) to
+     * it walks those still-intact tables (vmm_get_phys()) to
      * know which physical pages are theirs to free. Previously
      * neither was ever freed at all -- see vmm_destroy_user_as()'s
      * own comment for the full story; this is the other half of that
@@ -850,13 +852,6 @@ void process_reap(process_t* child) {
         uint64_t start = child->elf_load_base & PAGE_MASK;
         uint64_t end   = PAGE_ALIGN(child->elf_load_end);
         for (uint64_t va = start; va < end; va += PAGE_SIZE) {
-            uint64_t pa = vmm_get_phys(&child->as, va);
-            if (pa) pmm_free_page(pa);
-        }
-    }
-    if (child->user_stack_base) {
-        uint64_t base = child->user_stack_base;
-        for (uint64_t va = base; va < base + 16 * PAGE_SIZE; va += PAGE_SIZE) {
             uint64_t pa = vmm_get_phys(&child->as, va);
             if (pa) pmm_free_page(pa);
         }
