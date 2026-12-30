@@ -1,5 +1,11 @@
 # Apps lane: status (newest first)
 
+## A19: free-space check before a copy
+* Paste of a copy is refused with a message if it will not fit (whole blocks per file, plus a small margin). Moves are
+  not checked. ZIP extraction is not covered.
+* `system-requests.md`, double-click during a copy: already fixed in A7 (`fm_fill`), test in `fm_render_test.c`;
+  the user confirms it is gone.
+
 ## A18: Notepad find / replace / go to line; media player keys
 * Ctrl+F, Ctrl+H, Ctrl+G (`npfind.h`). Enter / Shift+Enter next / previous, `Aa` match case (A-Z only), Replace
   All is one Undo step. No toolbar button or menu entry yet (the right-click menu is in `desktop.c`).

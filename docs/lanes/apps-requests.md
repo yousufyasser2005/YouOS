@@ -1,5 +1,8 @@
 # What the Apps lane needs from the System lane (newest first)
 
+## `user/bin` is tracked by git (not blocking)
+Every build leaves ten modified files in his `git status`. Please untrack them and ignore `user/bin/`.
+
 ## C library and build rules for FFmpeg (A14; blocks the new video player)
 Goal: the Apps lane links FFmpeg's decoders (`libavformat`, `libavcodec`, `libavutil`) for MP4, MKV, WebM, AVI.
 

@@ -513,6 +513,51 @@ static void fm_to_trash(const PathItem*src,int n){
     fm_queue_start(FMQ_TRASH,src,n,"");g_q_failed=0;
     fm_trash_step();                                   /* one item is done at once */
 }
+/* Disk bytes a copy of `path` would take: whole blocks for each file, one for each folder. Stops counting once
+ * past `stop`. 0 = could not look. */
+static int fm_blocks(char*path,int len,int is_dir,int depth,u64 bs,u64*sum,u64 stop){
+    if(!is_dir){
+        int fd=sys_open(path,0);if(fd<0)return 0;
+        long long n=sys_fsize(fd);sys_close(fd);
+        if(n<0)return 0;
+        *sum+=((u64)n+bs-1)/bs*bs;return 1;
+    }
+    if(depth>=24)return 0;
+    *sum+=bs;
+    FsEnt page[4];
+    for(long skip=0;;){
+        long n=sys_readdir3(path,page,4,skip);if(n<0)return 0;
+        for(long i=0;i<n&&*sum<=stop;i++){
+            if(!page[i].is_dir){*sum+=((u64)page[i].size+bs-1)/bs*bs;continue;}
+            int p=len;path[p++]='/';
+            for(int k=0;page[i].name[k]&&p<218;k++)path[p++]=page[i].name[k];
+            path[p]=0;
+            if(!fm_blocks(path,p,1,depth+1,bs,sum,stop))return 0;
+            path[len]=0;
+        }
+        skip+=n;if(n<4||*sum>stop)return 1;
+    }
+}
+/* Before a copy starts: will all of it fit? Says so and returns 0 if not. When the sizes cannot be read the copy is
+ * allowed, and fails later as it would have. */
+static int fm_copy_fits(const PathItem*src,int n){
+    FsStat fs;zero_bytes(&fs,sizeof fs);
+    if(sys_fsstat(&fs)!=0||!fss_valid(&fs))return 1;
+    u64 free=fss_free_bytes(&fs),bs=fs.block_size,need=0;
+    for(int i=0;i<n&&need<=free;i++){
+        char p[220];fmv_pcopy(p,src[i].path,(int)sizeof p);
+        if(!fm_blocks(p,slen(p),src[i].is_dir,0,bs,&need,free))return 1;
+    }
+    need+=need/512+8*bs;                                  /* and the disk's own bookkeeping */
+    if(need<=free)return 1;
+    char b[96],c[24];int p=0;
+    int all=need-need/512-8*bs<=free;                     /* over only by the margin, so the count was complete */
+    p=fmz_put_str(b,p,all?"It needs about ":"It needs more than ");
+    fmz_size(all?need:free,c);p=fmz_put_str(b,p,c);
+    p=fmz_put_str(b,p,"; free: ");fmz_size(free,c);p=fmz_put_str(b,p,c);b[p]=0;
+    fm_message("Not enough disk space to copy.",b);
+    return 0;
+}
 static void fm_do_action(int id){
     int sel=fm_selected;
     if(id==FMX_AUTODEL){fm_dialog=6;return;}
@@ -559,7 +604,7 @@ static void fm_do_action(int id){
     if(id==FMX_PASTE&&fm_has_clip&&!fm_result_mode()){
         if(g_qn){fm_q_error("the previous transfer is still finishing");return;}
         if(g_nclips){
-            if(!fm_clip_cut){fm_queue_start(FTK_COPY,g_clips,g_nclips,fm_path);return;}
+            if(!fm_clip_cut){if(fm_copy_fits(g_clips,g_nclips))fm_queue_start(FTK_COPY,g_clips,g_nclips,fm_path);return;}
             int failed=0;                                    /* move: one rename each */
             for(int i=0;i<g_nclips;i++){
                 char to[220];fm_build_path(to,sizeof to,fm_path,fm_base(g_clips[i].path));
@@ -588,6 +633,9 @@ static void fm_do_action(int id){
             else if(sys_rename(spath,dpath_probe)!=0){ft_err="move failed (into itself, or no access)";rc=-1;}
             if(rc==0)fm_has_clip=0;
         } else {
+            static PathItem one;                             /* too big for the stack */
+            fmv_pcopy(one.path,spath,(int)sizeof one.path);one.is_dir=fm_clip_is_dir;
+            if(!fm_copy_fits(&one,1))return;
             /* Copy keeps the original name unless that name is taken at the destination, then it gets a "copy_" prefix. */
             char dname[40];int di=0;
             if(name_collision){dname[di++]='c';dname[di++]='o';dname[di++]='p';dname[di++]='y';dname[di++]='_';}

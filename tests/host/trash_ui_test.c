@@ -139,5 +139,20 @@ int main(void) {
     paint(); expect(fm_dialog == 7, "the Empty Trash button asks first");
     dlg(1); expect(!fm_dialog && in_trash_count() == 1, "Cancel keeps everything");
     fm_do_action(FMX_EMPTY); dlg(0); settle(); expect(in_trash_count() == 0 && fml_states[W].count == 0 && find("/ycfs/.trash/auto") >= 0, "Empty removes it all, not the setting");
+    /* ---- a copy that will not fit is refused before it starts (2,048,000 bytes free here) */
+    add("/ycfs/dest", 1, 0); add("/ycfs/whale", 0, 3000000); add("/ycfs/minnow", 0, 100);
+    add("/ycfs/pack", 1, 0); add("/ycfs/pack/p1", 0, 1100000); add("/ycfs/pack/p2", 0, 1100000);
+    disk(); fm_goto(FMV_FOLDER, 0, "", 1); paint();
+    pick("whale"); fm_do_action(FMX_COPY); fm_goto(FMV_FOLDER, 0, "dest", 1); paint(); fm_do_action(FMX_PASTE);
+    expect(fm_dialog == 5 && strstr(g_tr_msg1, "Not enough") && !g_qn && !ftj_active() && find("/ycfs/dest/whale") < 0, "a file bigger than the free space is not copied");
+    paint(); dlg(0);
+    disk(); pick("pack"); fm_do_action(FMX_COPY); fm_goto(FMV_FOLDER, 0, "dest", 1); paint(); fm_do_action(FMX_PASTE);
+    expect(fm_dialog == 5 && find("/ycfs/dest/pack") < 0, "nor a folder whose files add up to more"); dlg(0);
+    disk(); pick("minnow"); fm_do_action(FMX_COPY); fm_goto(FMV_FOLDER, 0, "dest", 1); paint(); fm_do_action(FMX_PASTE); settle();
+    expect(fm_dialog != 5, "a small one goes through");
+    disk(); pick("whale"); fm_do_action(FMX_CUT); fm_goto(FMV_FOLDER, 0, "dest", 1); paint(); fm_do_action(FMX_PASTE); settle();
+    expect(find("/ycfs/dest/whale") >= 0 && fm_dialog != 5, "a move needs no room");
+    disk(); fm_selected = idx("minnow"); fm_current = W; { g_nclips = 2; strcpy(g_clips[0].path, "/ycfs/dest/whale"); g_clips[0].is_dir = 0; strcpy(g_clips[1].path, "/ycfs/minnow"); g_clips[1].is_dir = 0; }
+    fm_has_clip = 1; fm_clip_cut = 0; fm_do_action(FMX_PASTE); expect(fm_dialog == 5 && !g_qn, "several items are added up before any is copied");
     return failures != 0;
 }
