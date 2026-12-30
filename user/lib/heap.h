@@ -7,6 +7,8 @@
 
 void* malloc(size_t n);
 void* calloc(size_t count, size_t size);
+void* aligned_alloc(size_t align, size_t n);             /* align: a power of two up to 1 MB */
+int   posix_memalign(void** out, size_t align, size_t n);
 void* realloc(void* p, size_t n);
 void  free(void* p);
 #endif

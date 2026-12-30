@@ -24,6 +24,8 @@ static void mutex_wake(int* w, int n) { syscall(SYS_futex, w, FUTEX_WAKE_PRIVATE
 #define free yos_free
 #define calloc yos_calloc
 #define realloc yos_realloc
+#define aligned_alloc yos_aligned_alloc
+#define posix_memalign yos_posix_memalign
 #include "user/lib/heap.c"
 
 static int fails = 0;
@@ -83,5 +85,37 @@ int main(void) {
     for (long i = 0; i < 8; i++) pthread_create(&th[i], 0, churn, (void*)(i + 1));
     for (int i = 0; i < 8; i++) { pthread_join(th[i], &res); if (res) clean = 0; }
     check("8 threads allocating at once: no block overwrites another", clean);
+
+    /* aligned blocks mixed with plain ones, grown and freed in any order */
+    {
+        static unsigned char* p[300]; static size_t len[300]; static unsigned char tag[300];
+        unsigned seed = 4242; int aligned_ok = 1, intact = 1;
+        for (int step = 0; step < 60000; step++) {
+            int i = rand_r(&seed) % 300;
+            if (p[i]) {
+                for (size_t k = 0; k < len[i]; k++) if (p[i][k] != tag[i]) { intact = 0; break; }
+                if (rand_r(&seed) % 2) { yos_free(p[i]); p[i] = 0; continue; }
+                size_t n = 1 + (size_t)(rand_r(&seed) % 3000);
+                unsigned char* q = yos_realloc(p[i], n);
+                if (q) { p[i] = q; len[i] = n; memset(q, tag[i], n); }
+                continue;
+            }
+            size_t a = (size_t)1 << (rand_r(&seed) % 14), n = (size_t)(rand_r(&seed) % 3000);
+            void* v = rand_r(&seed) % 3 ? yos_aligned_alloc(a, n) : yos_malloc(n);
+            if (!v) continue;
+            if ((uintptr_t)v % 16) aligned_ok = 0;
+            p[i] = v; len[i] = n; tag[i] = (unsigned char)step; memset(v, tag[i], n);
+        }
+        for (int i = 0; i < 300; i++) yos_free(p[i]);
+        for (size_t a = 32; a <= (1u << 20); a <<= 1) {
+            void* v = 0;
+            if (yos_posix_memalign(&v, a, 100) || (uintptr_t)v % a) aligned_ok = 0;
+            yos_free(v);
+        }
+        void* v = 0;
+        check("aligned blocks are aligned, up to 1 MB", aligned_ok);
+        check("aligned and plain blocks never overwrite each other", intact);
+        check("bad alignments are refused", yos_posix_memalign(&v, 24, 8) == 22 && yos_posix_memalign(&v, 4, 8) == 22 && !yos_aligned_alloc(3, 8) && !yos_aligned_alloc(0, 8));
+    }
     return fails ? 1 : 0;
 }

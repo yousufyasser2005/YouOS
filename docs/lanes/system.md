@@ -1,5 +1,14 @@
 # System lane: status (newest first)
 
+## S15: C library, first batch (`user/libc/README.md`)
+* musl 1.2.4 headers and code (MIT, `docs/licenses/musl.txt`) over a small YouOS layer; `user/libc/libyos.a`.
+* There: memory and strings, ctype, `strtol` / `strtod`, `qsort`, `printf` / `scanf` families, `errno`, `malloc`,
+  `posix_memalign` / `aligned_alloc`, `exit`, `abort`. `run libctest` checks it.
+* **Apps:** build rules are `LIBC_APP` and the `bin/libctest` lines in `user/Makefile`. These compile with the small
+  code model (programs sit below 2 GB, so `-mcmodel=large` is not needed).
+* **Next:** maths (S16), then files, directories and time (S17). Those functions fail at link time until then.
+  `iconv` from your list comes with them; it needs musl's CVE-2025-26519 fix.
+
 ## S14: room for large programs (first part of the FFmpeg request)
 * Programs load at 1 GB (`include/kernel/umem.h`). Before, they sat at 4 MB over the kernel's view of memory (the
   desktop, with 90 MB of bss, covered 4..94 MB; that was the `[ata] note` in the boot log). `mpy` is still linked at 4 MB.

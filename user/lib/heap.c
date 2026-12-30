@@ -94,6 +94,42 @@ void free(void* p) {
     mutex_unlock(&lock);
 }
 
+/* A block whose memory starts at a multiple of `align` (a power of two): taken with room to spare, then the part in
+ * front becomes a free block of its own, so free() and realloc() need to know nothing about it. */
+static void* take_aligned(size_t align, size_t n) {
+    if (align <= 16) return take(n);
+    if (align > ((size_t)1 << 20) || n > ((size_t)1 << 30)) return 0;
+    uint8_t* p = take(n + align + HDR + 16);
+    if (!p) return 0;
+    Block* b = (Block*)(p - HDR);
+    uint8_t* a = (uint8_t*)(((uintptr_t)p + HDR + 16 + align - 1) & ~(uintptr_t)(align - 1));
+    Block* r = (Block*)(a - HDR);
+    r->size = (size_t)(p + b->size - a); r->used = 1; r->prev = b; r->next = b->next;
+    if (r->next) r->next->prev = r; else last = r;
+    b->next = r;
+    b->size = (size_t)((uint8_t*)r - p);
+    b->used = 0;
+    if (b->prev && !b->prev->used && adjacent(b->prev, b)) join_next(b->prev);
+    split(r, n ? (n + 15) & ~(size_t)15 : 16);
+    return a;
+}
+
+void* aligned_alloc(size_t align, size_t n) {
+    if (!align || (align & (align - 1))) return 0;
+    mutex_lock(&lock);
+    void* p = take_aligned(align, n);
+    mutex_unlock(&lock);
+    return p;
+}
+
+int posix_memalign(void** out, size_t align, size_t n) {
+    if (align < sizeof(void*) || (align & (align - 1))) return 22;   /* EINVAL */
+    void* p = aligned_alloc(align, n);
+    if (!p) return 12;                                               /* ENOMEM */
+    *out = p;
+    return 0;
+}
+
 void* calloc(size_t count, size_t size) {
     if (size && count > (size_t)-1 / size) return 0;
     size_t n = count * size;

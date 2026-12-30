@@ -91,3 +91,6 @@ for t in rtl dhcp dns; do
     "$W/${t}_test" > "$W/$t.out" 2>&1; rc=$?; grep -c '^  ok' "$W/$t.out" | sed 's/^/  checks passed: /'
     [ $rc -eq 0 ] && ok "network: $t" || { grep -v '^  ok' "$W/$t.out" | head; bad "network: $t"; }
 done
+
+echo "== C library (user/libc: the same checks as the host's C library passes)"
+sh tests/host/libc_test.sh "$W" > "$W/libc.out" 2>&1 && ok "C library" || { grep -E "FAIL|error|undefined|disagrees|stopped" "$W/libc.out" | head; bad "C library"; }

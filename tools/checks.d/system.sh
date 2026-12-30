@@ -93,3 +93,6 @@ have user/src/nslookup.c
 chk  'media player keys'                                 'media_key((int)ch'              user/src/desktop.c
 chk  'programs load at 1 GB'                             USER_PROGRAM_BASE                include/kernel/umem.h
 have user/src/bigtest.c
+chk  'C library'                                         __yos_start                      user/libc/youos/runtime.c
+have user/libc/include/stdio.h
+have user/src/libctest.c
