@@ -1,5 +1,12 @@
 # What the Apps lane needs from the System lane (newest first)
 
+## Wallpaper: use the new decoders (not blocking)
+In `wall_load()`, keep BMP as it is and replace the PNG / JPEG branch with a call to
+`wall_decode_any(wall_file,got,buf,WALL_MAX_W,WALL_MAX_H,&w,&h)` (in `apps/media_playback.h`, included before it).
+It takes PNG, JPEG (also progressive), GIF and lossless WebP, shrinks big pictures instead of refusing them, and
+needs no RGBA-to-word pass. The magic test must let `GIF` and `RIFF` through. Then `#define HAVE_WALL_DECODE_ANY`
+there and tell Apps: the chooser will add `.gif` / `.webp`.
+
 ## `user/bin` is tracked by git (not blocking)
 Every build leaves ten modified files in his `git status`. Please untrack them and ignore `user/bin/`.
 

@@ -1,5 +1,9 @@
 # Apps lane: status (newest first)
 
+## A20: new image formats in thumbnails
+* Grid thumbnails use the viewer's decoders (progressive JPEG, any PNG, GIF first frame, lossless WebP); files up to
+  6 MiB as before. Wallpaper and chooser wait for the request in `apps-requests.md`.
+
 ## A19: free-space check before a copy
 * Paste of a copy is refused with a message if it will not fit (whole blocks per file, plus a small margin). Moves are
   not checked. ZIP extraction is not covered.

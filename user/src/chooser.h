@@ -71,6 +71,8 @@ static inline int ch_has_ext(const char *name, const char *ext) {
 static inline int ch_is_image_name(const char *n) {
     return ch_has_ext(n, "bmp") || ch_has_ext(n, "png") || ch_has_ext(n, "jpg") || ch_has_ext(n, "jpeg");
 }
+/* What gets a thumbnail. GIF and WebP join the chooser only once the wallpaper can load them. */
+static inline int ch_has_thumb(const char *n) { return ch_is_image_name(n) || ch_has_ext(n, "gif") || ch_has_ext(n, "webp"); }
 static inline int ch_name_ok(int filter, const char *name) {
     if (filter == CH_F_IMAGE) return ch_is_image_name(name);
     return 1;

@@ -138,4 +138,16 @@ static void wav_poll(void){
     ap_pump();
 }
 
-
+/* ---- one decoder for wallpaper and thumbnails: every picture the viewer opens, except BMP ---- */
+#include "../media/imgload.h"
+/* A whole picture file in memory (progressive JPEG, any PNG, GIF's first frame, lossless WebP) into dst as
+ * 0x00RRGGBB, shrunk to fit max_w x max_h. Returns 0 or the reason. desktop.c may call this from wall_load(). */
+__attribute__((unused)) static const char* wall_decode_any(const u8*data,u32 len,u32*dst,u32 max_w,u32 max_h,int*w,int*h){
+    imgload_t im;
+    const char*why=img_load(data,len,max_w,max_h,&im);
+    if(why)return why;
+    for(u64 i=0;i<(u64)im.w*im.h;i++)dst[i]=im.px[i];
+    *w=(int)im.w;*h=(int)im.h;
+    free(im.px);
+    return 0;
+}

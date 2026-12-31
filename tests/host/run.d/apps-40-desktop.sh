@@ -83,3 +83,7 @@ echo "== Notepad find / replace / go to line in the real desktop.c"
 cp "$ROOT/tests/host/npfind_ui_test.c" "$DW/"
 gcc -g -w -O0 -fsanitize=address,undefined -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/npf" "$DW/npfind_ui_test.c" "$DW/mp3.o" -lm && ASAN_OPTIONS=detect_leaks=0 timeout 120 "$DW/npf" > "$DW/npf.out" 2>&1; rc=$?
 [ $rc -eq 0 ] && ok "Notepad find, replace, go to line ($(grep -c '^  ok' "$DW/npf.out") checks)" || { grep -E "FAIL|ERROR|runtime" "$DW/npf.out" | head; bad "Notepad find / replace"; }
+echo "== grid thumbnails in the real desktop.c: progressive JPEG, GIF, WebP"
+cp "$ROOT/tests/host/media/thumb_ui_test.c" "$DW/"
+gcc -g -w -O0 -fsanitize=address,undefined -I "$DW" -DDESKTOP_SRC='"user/src/desktop.c"' -o "$DW/thu" "$DW/thumb_ui_test.c" "$DW/mp3.o" -lm && ASAN_OPTIONS=detect_leaks=0 timeout 120 "$DW/thu" "$ROOT/tests/host/media/data" > "$DW/thu.out" 2>&1; rc=$?
+[ $rc -eq 0 ] && ok "thumbnails from the new decoders ($(grep -c '^  ok' "$DW/thu.out") checks)" || { grep -E "FAIL|ERROR|runtime" "$DW/thu.out" | head; bad "thumbnails in the real desktop.c"; }

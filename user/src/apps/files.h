@@ -864,12 +864,30 @@ static void fm_fsz_update(void){
 /* ---- thumbnails of the grid view (thumbs.h): at most one picture is decoded per frame ---- */
 static ThumbCache g_th;
 #define TH_WANT_TTL 30
+#define TH_MAX_FILE WALL_MAX_FILE
+/* The picture at d->path, small enough for th_store(), in buf[]. BMP keeps its own reader (desktop.c). */
+static int fm_thumb_decode(const ThEnt*d,int*w,int*h){
+    if(d->size<8||d->size>TH_MAX_FILE)return 0;
+    u64 fd=sys_open(d->path,0);
+    if((s64)fd<0)return 0;
+    u8*file=(u8*)malloc((size_t)d->size);
+    u64 got=0;
+    while(file&&got<d->size){s64 r=sys_fread(fd,file+got,d->size-got);if(r<=0)break;got+=(u64)r;}
+    sys_close(fd);
+    int ok=0;
+    if(file&&got>=8){
+        if(file[0]=='B'&&file[1]=='M')ok=!wall_load(d->path,w,h);
+        else ok=!wall_decode_any(file,(u32)got,buf,TH_W*4,TH_H*4,w,h);
+    }
+    free(file);
+    return ok;
+}
 static void fm_thumb_update(void){
     if(mouse_btn&1)return;                        /* never stall a drag */
     ThEnt*d=th_pick(&g_th,sys_ticks(),TH_WANT_TTL);
     if(!d)return;
-    int w,h;                                      /* wall_load decodes into buf[], which the next draw repaints */
-    if(d->size>WALL_MAX_FILE||wall_load(d->path,&w,&h)){d->state=TH_FAILED;return;}
+    int w,h;                                      /* decoded into buf[], which the next draw repaints */
+    if(!fm_thumb_decode(d,&w,&h)){d->state=TH_FAILED;return;}
     th_store(d,buf,w,h);
 }
 /* ---- the sidebar's heading text, the details panel's rows ---- */
@@ -1151,7 +1169,7 @@ static void draw_files_content(int wi){
             else if(ihov){rect(cx+3,cy+3,r.w-6,r.h-6,0x161B22);rbg=0x161B22;}
             const FsEnt*e=&fml_states[wi].entries[i];
             ThEnt*th=0;
-            if(!e->is_dir&&ch_is_image_name(e->name)){
+            if(!e->is_dir&&ch_has_thumb(e->name)){
                 char full[220];int cf=fm_current;fm_current=wi;fm_entry_full(i,full,(int)sizeof full);fm_current=cf;
                 th=th_request(&g_th,full,e->size,e->mtime,sys_ticks());
             }
