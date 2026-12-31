@@ -24,7 +24,12 @@ take internal floatscan intscan shgetc
 take stdio __overflow __toread __towrite __uflow fflush fputs fwrite printf fprintf vprintf vfprintf snprintf sprintf vsnprintf vsprintf asprintf vasprintf puts putc_unlocked putchar_unlocked perror setvbuf setbuf setbuffer setlinebuf ofl __stdio_exit sscanf vsscanf vfscanf fileno ferror feof clearerr
 cp $M/src/stdio/putc.h $L/musl/src/stdio/
 take multibyte wcrtomb wctomb mbrtowc mbsinit mbtowc mbstowcs wcstombs mbsrtowcs wcsrtombs
-take math __fpclassify __fpclassifyf __fpclassifyl __signbit __signbitf __signbitl frexpl frexp scalbn scalbnl scalbnf ldexp copysignl copysign fmodl fabsl
+# all of maths (only what a program calls is linked); where there is an x86_64 version it replaces the generic one
+# (not fma, fmaf: those are for processors with FMA, and include the generic file from the folder above)
+mkdir -p $L/musl/src/math; cp $M/src/math/*.c $M/src/math/*.h $L/musl/src/math/; for f in $M/src/math/x86_64/*.c; do case $f in */fma.c|*/fmaf.c) ;; *) cp $f $L/musl/src/math/ ;; esac; done
+# the floating point environment: x86_64 has it in assembler, in place of the generic fenv.c
+take fenv __flt_rounds fegetexceptflag feholdexcept fesetexceptflag fesetround feupdateenv
+cp $M/src/fenv/x86_64/fenv.s $L/musl/src/fenv/
 take errno strerror
 take locale c_locale __lctrans
 take multibyte internal

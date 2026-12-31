@@ -96,3 +96,6 @@ have user/src/bigtest.c
 chk  'C library'                                         __yos_start                      user/libc/youos/runtime.c
 have user/libc/include/stdio.h
 have user/src/libctest.c
+chk  'C library maths'                                   LIBC_S                           user/Makefile
+have user/libc/musl/src/math/pow.c
+have user/libc/musl/src/fenv/fenv.s

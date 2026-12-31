@@ -1,5 +1,12 @@
 # System lane: status (newest first)
 
+## S16: maths (C library, second batch)
+* All of musl's `math.h` and `fenv.h`, so your whole maths list plus `lrint` / `llrint` / `lround` and friends.
+  In `libyos.a`; there is no separate `-lm`. No `complex.h`.
+* Errors raise floating point exceptions; `errno` is not set (FFmpeg does not need it).
+* `run libctest` checks it. The host tests also compare about 440000 results with the host's maths library.
+* **Next:** files, directories and time (S17).
+
 ## S15: C library, first batch (`user/libc/README.md`)
 * musl 1.2.4 headers and code (MIT, `docs/licenses/musl.txt`) over a small YouOS layer; `user/libc/libyos.a`.
 * There: memory and strings, ctype, `strtol` / `strtod`, `qsort`, `printf` / `scanf` families, `errno`, `malloc`,

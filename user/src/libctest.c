@@ -2,7 +2,9 @@
  * with the host's C library (tests/host), which proves the expected answers, and with ours on the host. */
 #include <ctype.h>
 #include <errno.h>
+#include <fenv.h>
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +89,41 @@ static void memory(void) {
     unsigned char* z = calloc(1000, 100); int zero = 1; for (int i = 0; i < 100000; i++) zero &= !z[i]; OK(z && zero); free(z);
 }
 
+/* within a few units of the last place; volatile, so that the compiler does not work the answer out itself */
+static int near(double got, double want) { return fabs(got - want) <= fabs(want) * 1e-15; }
+static int nearf(float got, float want) { return fabsf(got - want) <= fabsf(want) * 5e-7f; }
+
+static void maths(void) {
+    volatile double half = 0.5, one = 1, two = 2, three = 3, big = 1e22, neg = -2.5;
+    volatile float fh = 0.5f, f2 = 2, f3 = 3;
+    OK(near(sin(one), 0.8414709848078965) && near(cos(one), 0.5403023058681398) && near(tan(one), 1.5574077246549023));
+    OK(near(sin(big), -0.8522008497671888));                    /* needs the long reduction by pi */
+    OK(near(asin(half), 0.5235987755982989) && near(acos(half), 1.0471975511965979) && near(atan(one), 0.7853981633974483));
+    OK(near(atan2(one, -one), 2.356194490192345) && near(sinh(one), 1.1752011936438014) && near(cosh(one), 1.5430806348152437) && near(tanh(half), 0.46211715726000974));
+    OK(near(exp(one), 2.718281828459045) && exp2(three) == 8 && near(log(two), 0.6931471805599453) && near(log10(two), 0.3010299956639812) && log2(two * two * two) == 3);
+    OK(near(pow(two, half), 1.4142135623730951) && pow(three, three) == 27 && near(cbrt(two), 1.2599210498948732) && hypot(three, two * two) == 5 && sqrt(two * two) == 2);
+    OK(nearf(sinf(fh), 0.47942555f) && nearf(sinhf(fh), 0.5210953f) && nearf(tanf(fh), 0.54630250f) && nearf(atanf(fh), 0.4636476f) && nearf(atan2f(fh, f2), 0.24497867f));
+    OK(nearf(powf(f2, fh), 1.4142135f) && nearf(cbrtf(f2), 1.2599211f) && nearf(log2f(f3), 1.5849625f) && nearf(ldexpf(f3, 4), 48));
+    double s, c; float sf, cf; int e;
+    sincos(one, &s, &c); sincosf(fh, &sf, &cf);
+    OK(near(s, 0.8414709848078965) && near(c, 0.5403023058681398) && nearf(sf, 0.47942555f) && nearf(cf, 0.87758255f));
+    OK(floor(neg) == -3 && ceil(neg) == -2 && trunc(neg) == -2 && round(neg) == -3 && rint(neg) == -2 && fabs(neg) == 2.5);
+    OK(frexp(three * two * two, &e) == 0.75 && e == 4 && scalbn(three, 4) == 48 && fmod(three, two) == 1);
+    OK(lrint(neg) == -2 && llrint(neg) == -2 && lround(neg) == -3 && lrintf(fh) == 0 && llrintf(f3) == 3);
+    OK(isnan(sqrt(neg)) && isinf(exp(big)) && !isfinite(log(one - one)) && signbit(neg));
+    long double third = one / (long double)three;
+    OK(fabsl(sinl(third) - 0.32719469679615224417L) < 1e-18L);
+    /* the rounding direction, for both of the processor's floating point units */
+    OK(fegetround() == FE_TONEAREST && fesetround(FE_UPWARD) == 0);
+    volatile double up = one / three; volatile long double upl = one / (long double)three; long r = lrint(half);
+    OK(fesetround(FE_DOWNWARD) == 0);
+    volatile double down = one / three; volatile long double downl = one / (long double)three;
+    OK(fesetround(FE_TONEAREST) == 0 && up > down && upl > downl && r == 1);
+    feclearexcept(FE_ALL_EXCEPT);
+    volatile double q = one / (one - one);
+    OK(fetestexcept(FE_DIVBYZERO) && isinf(q) && feclearexcept(FE_ALL_EXCEPT) == 0 && !fetestexcept(FE_DIVBYZERO));
+}
+
 /* several threads printing and allocating at once */
 static long worker(void* arg) {
     char line[64], want[64];
@@ -103,7 +140,7 @@ static long worker(void* arg) {
 
 int main(void) {
     printf("libctest: running\n");
-    text(); numbers(); formats(); memory();
+    text(); numbers(); formats(); memory(); maths();
 #ifndef LIBCTEST_HOST
     int t[3]; long r = 0;
     for (int i = 0; i < 3; i++) t[i] = thread_create(worker, (void*)(long)(i + 1));

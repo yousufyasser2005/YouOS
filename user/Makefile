@@ -121,17 +121,21 @@ src/bigtest.o: src/bigtest.c lib/syscall.h lib/thread.h lib/net.h
 
 # ---- the C library (libc/README.md), for large programs ----
 LIBC_GCC   = -ffreestanding -fno-stack-protector -fno-pic -O2 -fno-asynchronous-unwind-tables -nostdinc
-LIBC_OWN   = $(LIBC_GCC) -fno-builtin -fno-tree-loop-distribute-patterns -std=c99 -D_XOPEN_SOURCE=700 -w \
+LIBC_OWN   = $(LIBC_GCC) -fno-builtin -fno-tree-loop-distribute-patterns -frounding-math -fno-strict-aliasing -std=c99 -D_XOPEN_SOURCE=700 -w \
              -Ilibc/youos/arch -Ilibc/musl/arch/x86_64 -Ilibc/musl/arch/generic -Ilibc/musl/src/include \
              -Ilibc/musl/src/internal -Ilibc/musl/private -Ilibc/include -Ilib -Ilibc/youos
 # for programs built on it (floating point allowed)
 LIBC_APP   = $(LIBC_GCC) -isystem libc/include -Ilib
 LIBC_C     = $(wildcard libc/musl/src/*/*.c libc/youos/*.c)
-LIBC_O     = $(LIBC_C:.c=.o) libc/heap.o
+LIBC_S     = $(wildcard libc/musl/src/*/*.s)
+LIBC_O     = $(LIBC_C:.c=.o) $(LIBC_S:.s=.o) libc/heap.o
 AR         = x86_64-elf-ar
 
 libc/%.o: libc/%.c libc/youos/sys.h
 	$(CC) $(LIBC_OWN) -c $< -o $@
+
+libc/%.o: libc/%.s
+	$(CC) -c $< -o $@
 
 libc/heap.o: lib/heap.c lib/heap.h lib/mutex.h lib/syscall.h libc/youos/sys.h
 	$(CC) $(LIBC_OWN) -std=gnu11 -include libc/youos/sys.h '-DHEAP_SBRK(d)=__yos_sbrk(d)' -c $< -o $@
@@ -146,8 +150,9 @@ libc/libyos.a: $(LIBC_O)
 bin/libctest: libc/youos/crt.o src/libctest.o libc/libyos.a | bin/
 	$(LD) $(LDFLAGS) libc/youos/crt.o src/libctest.o libc/libyos.a -o $@
 
+# (-fno-builtin: the test is of the library's functions, not of what the compiler puts in their place)
 src/libctest.o: src/libctest.c
-	$(CC) $(LIBC_APP) -c $< -o $@
+	$(CC) $(LIBC_APP) -D_GNU_SOURCE -fno-builtin -frounding-math -c $< -o $@
 
 bin/copyd: src/copyd.o $(CRT0) | bin/
 	$(LD) $(LDFLAGS) $(CRT0) $< -o $@
