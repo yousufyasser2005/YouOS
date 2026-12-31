@@ -175,6 +175,10 @@ static inline unsigned int sys_ac97_debug(unsigned int which){
 static inline unsigned int sys_stream_played_samples(void){
     return sys_ac97_debug(12); }
 
+/* Files with POSIX behaviour and time since boot (include/kernel/fsapi.h): the C library uses them. */
+#define SYS_FS    72
+#define SYS_CLOCK 73
+
 /* syscall 69 -- the sound stream: signed 16-bit, 48000 Hz, stereo (left, right, ...). `count` and positions are in
  * int16 values (96000 = one second). One program owns it at a time, and it stops when that program ends.
  *   audio_write   does not block: takes what fits (about 1.3 s) and returns how many; 0 = full, -1 = no sound card

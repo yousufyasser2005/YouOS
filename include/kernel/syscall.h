@@ -170,7 +170,10 @@
 #define THREAD_WAKE    4   /* (int *addr, count) wake sleepers of this program on addr -> how many */
 /* SYS_NET(op, a, b): operations and results in kernel/netapi.h; user programs use lib/net.h. */
 #define SYS_NET        71
-#define SYSCALL_COUNT  72
+/* SYS_FS(op, a, b, c): files for the C library; SYS_CLOCK(op): time since boot. Both in kernel/fsapi.h. */
+#define SYS_FS         72
+#define SYS_CLOCK      73
+#define SYSCALL_COUNT  74
 
 void syscall_init(void);
 #endif

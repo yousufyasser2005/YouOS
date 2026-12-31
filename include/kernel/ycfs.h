@@ -200,4 +200,14 @@ const char* ycfs_recovery_note(void);
 int64_t ycfs_write_chunk(const char* path, uint64_t offset, const void* buf, uint32_t len);
 int64_t ycfs_read_file(const char* path, void* buf, uint32_t max_size);
 
+/* By inode, for SYS_FS (kernel/fsapi.h): 0 or a count, or minus an errno value. */
+#include <kernel/fsapi.h>
+extern void (*ycfs_inode_gone)(uint32_t inode_num);
+int     ycfs_fs_open(const char* path, int flags, int mode, uint32_t* ino);
+int     ycfs_fs_lookup(const char* path, uint32_t* ino);
+int     ycfs_fs_stat(uint32_t ino, fs_stat_t* out);
+int64_t ycfs_fs_write(uint32_t ino, uint64_t off, const void* buf, uint32_t len);
+int     ycfs_fs_truncate(uint32_t ino, uint64_t len);
+int     ycfs_fs_readdir(const char* path, fs_dirent_t* out, int max, int skip);
+
 #endif

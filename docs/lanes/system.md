@@ -1,5 +1,13 @@
 # System lane: status (newest first)
 
+## S17: files, folders and time (C library, third batch)
+* Everything on your list is there except `iconv` (next). Details and limits: `user/libc/README.md`. The `*64` names
+  (`open64`, `lseek64`, `fstat64`...) are not symbols: compiled against these headers, code calls `open`, `lseek`...
+* **64-bit seek works** (checked with a 3 GB file through the kernel's code). `ycfs_stat` / `SYS_STAT` still give
+  32-bit sizes: for large files use `SYS_READDIR3` in the desktop, `stat` in the library.
+* New: `SYS_FS` (72) and `SYS_CLOCK` (73), `include/kernel/fsapi.h`. The old `SYS_OPEN` / `SYS_FREAD` are unchanged.
+* Kernel: descriptors are per program and closed when it ends.
+
 ## S16: maths (C library, second batch)
 * All of musl's `math.h` and `fenv.h`, so your whole maths list plus `lrint` / `llrint` / `lround` and friends.
   In `libyos.a`; there is no separate `-lm`. No `complex.h`.

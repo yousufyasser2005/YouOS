@@ -24,6 +24,7 @@
 #include <kernel/thread.h>
 #include <kernel/umem.h>
 #include <kernel/netapi.h>
+#include <kernel/fsapi.h>
 #include <kernel/dns.h>
 #include <kernel/dhcp.h>
 #include <kernel/arp.h>
@@ -914,6 +915,17 @@ static uint64_t sys_audio(uint64_t op, uint64_t a, uint64_t b, uint64_t a4, uint
     }
     return (uint64_t)-1;
 }
+static uint64_t sys_fs(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t a5) {
+    (void)a5;
+    return (uint64_t)fs_call(process_current()->tgid, op, a, b, c);
+}
+static uint64_t sys_clock(uint64_t op, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    (void)a2; (void)a3; (void)a4; (void)a5;
+    extern uint64_t scheduler_get_ticks(void);      /* unlike SYS_TICKS: nothing for the freeze detective */
+    if (op == CLOCK_OP_UPTIME) return scheduler_get_ticks();
+    if (op == CLOCK_OP_CPU) return process_leader(process_current())->ticks;
+    return (uint64_t)-1;
+}
 static uint64_t sys_stream_active(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     (void)a1; (void)a2; (void)a3; (void)a4; (void)a5;
     extern int ac97_stream_is_playing(void);
@@ -1139,6 +1151,8 @@ static syscall_fn_t syscall_table[SYSCALL_COUNT] = {
     [SYS_AUDIO           ] = sys_audio,
     [SYS_THREAD          ] = sys_thread,
     [SYS_NET             ] = sys_net,
+    [SYS_FS              ] = sys_fs,
+    [SYS_CLOCK           ] = sys_clock,
 };
 uint64_t syscall_handler(uint64_t num,uint64_t a1,uint64_t a2,
                          uint64_t a3,uint64_t a4,uint64_t a5){
@@ -1177,6 +1191,7 @@ static inline uint64_t rdmsr(uint32_t msr){
 }
 extern void syscall_entry(void);
 void syscall_init(void){
+    fs_init();
     kernel_stack_top=(uint64_t)syscall_kernel_stack+sizeof(syscall_kernel_stack);
     uint64_t efer=rdmsr(0xC0000080);
     efer|=1; wrmsr(0xC0000080,efer);

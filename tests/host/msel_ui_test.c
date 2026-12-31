@@ -265,7 +265,7 @@ int main(void) {
     mclick("test.jpg", 0); expect(fm_sel_count() == 1, "and a click there selects only that");
     printf("== Shift+click in text fields\n");
     { fm_goto(FMV_FOLDER, 0, "", 1); paint(0); mclick("big.bin", 0); fm_do_action(FMX_RENAME);
-      int fx = (900 - 320) / 2 + 8 + 4, fy = (720 - TITLEBAR_H - FM_NAME_DLG_H) / 2 + 48 + 10; LineEdit* e = fm_dlg_le_of(W, 1); int a, b;
+      FmRect rb; paint(0); fm_rn_box(W, &rb); int fx = rb.x - wins[W].x + 4, fy = rb.y - wins[W].y - TITLEBAR_H + 10; LineEdit* e = fm_dlg_le_of(W, 1); int a, b;
       click(fx + 8 * 1, fy); mouse_btn = 0; fld_drag_frame(); expect(!le_has_sel(e) && e->cursor == 1, "a plain click places the cursor");
       fake_mods = MOD_SHIFT; click(fx + 8 * 5, fy); le_sel(e, &a, &b); expect(a == 1 && b == 5, "Shift+click in the Rename field selects up to there");
       click(fx + 8 * 3, fy); le_sel(e, &a, &b); expect(a == 1 && b == 3, "another Shift+click keeps the same start");

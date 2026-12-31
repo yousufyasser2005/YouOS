@@ -1,7 +1,9 @@
 /* libctest -- the C library. In a terminal window: "run libctest". It checks itself; the same file is also built
  * with the host's C library (tests/host), which proves the expected answers, and with ours on the host. */
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <fenv.h>
 #include <limits.h>
 #include <math.h>
@@ -9,6 +11,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
 #ifndef LIBCTEST_HOST
 #include "thread.h"
 #endif
@@ -124,6 +130,98 @@ static void maths(void) {
     OK(fetestexcept(FE_DIVBYZERO) && isinf(q) && feclearexcept(FE_ALL_EXCEPT) == 0 && !fetestexcept(FE_DIVBYZERO));
 }
 
+/* files and folders, in a folder of its own that is removed again */
+#define D "libctest.tmp"
+#define LONG_NAME D "/a-file-with-a-name-longer-than-31-characters.bin"
+static void files(void) {
+    static unsigned char big[300000], back[300000];
+    struct stat st;
+    unlink(D "/f"); unlink(D "/g"); unlink(D "/s"); unlink(LONG_NAME); rmdir(D "/sub"); rmdir(D);   /* from a run that failed */
+    errno = 0; OK(open(D "/f", O_RDONLY) == -1 && errno == ENOENT);
+    OK(mkdir(D, 0755) == 0 && mkdir(D, 0755) == -1 && errno == EEXIST);
+    int fd = open(D "/f", O_RDWR | O_CREAT | O_EXCL, 0644);
+    OK(fd >= 3);
+    OK(open(D "/f", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST);
+    for (int i = 0; i < (int)sizeof(big); i++) big[i] = (unsigned char)(i * 31 + (i >> 9));
+    OK(write(fd, big, sizeof(big)) == (ssize_t)sizeof(big) && lseek(fd, 0, SEEK_CUR) == (off_t)sizeof(big));
+    OK(lseek(fd, 0, SEEK_SET) == 0 && read(fd, back, sizeof(back)) == (ssize_t)sizeof(back) && !memcmp(big, back, sizeof(big)));
+    OK(read(fd, back, 10) == 0);
+    /* in the middle of a file: the rest stays */
+    OK(lseek(fd, 100000, SEEK_SET) == 100000 && write(fd, "HELLO", 5) == 5);
+    OK(fstat(fd, &st) == 0 && st.st_size == (off_t)sizeof(big) && S_ISREG(st.st_mode));
+    OK(lseek(fd, 99999, SEEK_SET) == 99999 && read(fd, back, 7) == 7 && back[0] == big[99999] && !memcmp(back + 1, "HELLO", 5) && back[6] == big[100005]);
+    /* past the end: the gap reads as zeros */
+    OK(lseek(fd, 50000, SEEK_END) == 350000 && write(fd, "x", 1) == 1 && fstat(fd, &st) == 0 && st.st_size == 350001);
+    int zero = lseek(fd, 300000, SEEK_SET) == 300000 && read(fd, back, 50001) == 50001;
+    for (int i = 0; i < 50000; i++) zero &= !back[i];
+    OK(zero && back[50000] == 'x');
+    OK(ftruncate(fd, 10) == 0 && fstat(fd, &st) == 0 && st.st_size == 10 && ftruncate(fd, 5000) == 0 && lseek(fd, 0, SEEK_SET) == 0);
+    zero = read(fd, back, 5000) == 5000 && !memcmp(back, big, 10);
+    for (int i = 10; i < 5000; i++) zero &= !back[i];
+    OK(zero);
+    errno = 0; OK(lseek(fd, -1, SEEK_SET) == -1 && errno == EINVAL);
+    OK(close(fd) == 0 && close(fd) == -1 && errno == EBADF && read(fd, back, 1) == -1 && errno == EBADF);
+    fd = open(D "/f", O_WRONLY | O_APPEND);
+    OK(fd >= 3 && write(fd, "end", 3) == 3 && read(fd, back, 1) == -1 && errno == EBADF && close(fd) == 0);
+    OK(stat(D "/f", &st) == 0 && st.st_size == 5003 && st.st_mtime > 1700000000);
+    fd = open(D "/f", O_WRONLY | O_TRUNC);
+    OK(fd >= 3 && fstat(fd, &st) == 0 && st.st_size == 0 && close(fd) == 0);
+    /* streams */
+    FILE* f = fopen(D "/s", "w+");
+    OK(f != 0);
+    if (f) {
+        for (int i = 0; i < 5000; i++) fprintf(f, "line %d\n", i);
+        long end = ftell(f);
+        char line[64]; int n = -1;
+        OK(end == 48890 && fseek(f, 0, SEEK_SET) == 0 && fgets(line, sizeof(line), f) && !strcmp(line, "line 0\n"));
+        OK(fscanf(f, "line %d", &n) == 1 && n == 1 && fgetc(f) == '\n' && ftell(f) == 14);
+        OK(fseek(f, -10, SEEK_END) == 0 && fread(line, 1, 64, f) == 10 && !memcmp(line, "line 4999\n", 10) && feof(f));
+        OK(fseek(f, 7, SEEK_SET) == 0 && fwrite("LINE", 1, 4, f) == 4 && fseek(f, 0, SEEK_SET) == 0 && fread(back, 1, 20, f) == 20
+           && !memcmp(back, "line 0\nLINE 1\nline 2", 20));
+        OK(fclose(f) == 0);
+    }
+    f = fopen(D "/s", "a");
+    OK(f && fputs("more\n", f) >= 0 && fclose(f) == 0 && stat(D "/s", &st) == 0 && st.st_size == 48895);
+    f = fdopen(open(D "/s", O_RDONLY), "r");
+    OK(f && fread(back, 1, sizeof(back), f) == 48895 && fclose(f) == 0);
+    OK(!fopen(D "/none", "r") && errno == ENOENT);
+    /* names, folders */
+    fd = open(LONG_NAME, O_WRONLY | O_CREAT, 0600);
+    OK(fd >= 3 && close(fd) == 0 && mkdir(D "/sub", 0755) == 0);
+    OK(rename(D "/f", D "/g") == 0 && stat(D "/f", &st) == -1 && stat(D "/g", &st) == 0 && access(D "/g", R_OK | W_OK) == 0);
+    DIR* d = opendir(D);
+    int seen = 0, count = 0;
+    struct dirent* e;
+    while (d && (e = readdir(d)) != 0) {
+        if (e->d_name[0] == '.') continue;
+        count++;
+        if (!strcmp(e->d_name, "g") || !strcmp(e->d_name, "s")) seen++;
+        if (!strcmp(e->d_name, LONG_NAME + sizeof(D))) seen++;
+        if (!strcmp(e->d_name, "sub") && e->d_type == DT_DIR) seen++;
+    }
+    OK(d && closedir(d) == 0 && count == 4 && seen == 4);
+    OK(rmdir(D) == -1 && errno == ENOTEMPTY && unlink(D "/sub") == -1 && rmdir(D "/g") == -1 && errno == ENOTDIR);
+    char tmp[] = D "/tmpXXXXXX";
+    fd = mkstemp(tmp);
+    OK(fd >= 3 && !strstr(tmp, "XXXXXX") && write(fd, "t", 1) == 1 && close(fd) == 0 && unlink(tmp) == 0);
+    OK(unlink(D "/g") == 0 && remove(D "/s") == 0 && unlink(LONG_NAME) == 0 && rmdir(D "/sub") == 0 && rmdir(D) == 0 && !opendir(D));
+}
+
+static void times(void) {
+    time_t t = 1767225599;                       /* 2025-12-31 23:59:59 UTC */
+    struct tm tm, lt;
+    char b[80];
+    OK(gmtime_r(&t, &tm) && tm.tm_year == 125 && tm.tm_mon == 11 && tm.tm_mday == 31 && tm.tm_sec == 59 && tm.tm_yday == 364);
+    OK(strftime(b, sizeof(b), "%Y-%m-%d %H:%M:%S %a %B %j %%", &tm) && !strcmp(b, "2025-12-31 23:59:59 Wed December 365 %"));
+    OK(localtime_r(&t, &lt) && mktime(&lt) == t);
+    struct timespec a, z, req = { 0, 50000000 };
+    struct timeval tv;
+    OK(clock_gettime(CLOCK_MONOTONIC, &a) == 0 && nanosleep(&req, 0) == 0 && clock_gettime(CLOCK_MONOTONIC, &z) == 0);
+    long long ms = (z.tv_sec - a.tv_sec) * 1000LL + (z.tv_nsec - a.tv_nsec) / 1000000;
+    OK(ms >= 40 && ms < 2000);
+    OK(gettimeofday(&tv, 0) == 0 && tv.tv_sec > 1700000000 && llabs((long long)(time(0) - tv.tv_sec)) <= 2 && clock() >= 0);
+}
+
 /* several threads printing and allocating at once */
 static long worker(void* arg) {
     char line[64], want[64];
@@ -140,7 +238,7 @@ static long worker(void* arg) {
 
 int main(void) {
     printf("libctest: running\n");
-    text(); numbers(); formats(); memory(); maths();
+    text(); numbers(); formats(); memory(); maths(); files(); times();
 #ifndef LIBCTEST_HOST
     int t[3]; long r = 0;
     for (int i = 0; i < 3; i++) t[i] = thread_create(worker, (void*)(long)(i + 1));

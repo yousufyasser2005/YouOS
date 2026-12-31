@@ -1,5 +1,11 @@
 # Apps lane: status (newest first)
 
+## A21: rename in place; thumbnail timing
+* Rename edits the name on the item (dialog 2, same checks). Enter keeps, Esc cancels, a click elsewhere keeps it
+  (drops it if refused); scrolling the item away cancels. New Folder is still a dialog.
+* One `[thumb]` line per thumbnail in the serial log (decode ms, size, wait since the last), to find why they take
+  about 2 s on his machine.
+
 ## A20: new image formats in thumbnails
 * Grid thumbnails use the viewer's decoders (progressive JPEG, any PNG, GIF first frame, lossless WebP); files up to
   6 MiB as before. Wallpaper and chooser wait for the request in `apps-requests.md`.

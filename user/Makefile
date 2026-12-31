@@ -131,7 +131,7 @@ LIBC_S     = $(wildcard libc/musl/src/*/*.s)
 LIBC_O     = $(LIBC_C:.c=.o) $(LIBC_S:.s=.o) libc/heap.o
 AR         = x86_64-elf-ar
 
-libc/%.o: libc/%.c libc/youos/sys.h
+libc/%.o: libc/%.c libc/youos/sys.h ../include/kernel/fsapi.h
 	$(CC) $(LIBC_OWN) -c $< -o $@
 
 libc/%.o: libc/%.s

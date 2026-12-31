@@ -887,8 +887,18 @@ static void fm_thumb_update(void){
     ThEnt*d=th_pick(&g_th,sys_ticks(),TH_WANT_TTL);
     if(!d)return;
     int w,h;                                      /* decoded into buf[], which the next draw repaints */
-    if(!fm_thumb_decode(d,&w,&h)){d->state=TH_FAILED;return;}
-    th_store(d,buf,w,h);
+    static u64 last;                              /* [thumb] path: decode time, and the wait since the one before */
+    u64 t0=sys_ticks();
+    int ok=fm_thumb_decode(d,&w,&h);
+    if(ok)th_store(d,buf,w,h);else d->state=TH_FAILED;
+    u64 t1=sys_ticks();
+    char ln[320];int p=fmz_put_str(ln,0,"[thumb] "),k=0;
+    while(d->path[k]&&k<223)ln[p++]=d->path[k++];
+    p=fmz_put_str(ln,p,ok?": ":": FAILED, ");p=fmz_put_u64(ln,p,(t1-t0)*10);p=fmz_put_str(ln,p," ms, ");
+    p=fmz_put_u64(ln,p,(u64)d->size/1024);p=fmz_put_str(ln,p," KB, ");
+    p=fmz_put_u64(ln,p,last?(t0-last)*10:0);p=fmz_put_str(ln,p," ms after the last\n");ln[p]=0;
+    sys_dbglog(ln,(u64)p);
+    last=t1;
 }
 /* ---- the sidebar's heading text, the details panel's rows ---- */
 static void fm_detail_row(int x,int y,int w,const char*label,const char*value,u32 bg){
@@ -978,6 +988,19 @@ static void fld_draw(int x,int y,int w,const LineEdit*e,int focus){
         cx=x+4+u8_count(e->buf,e->len,first,e->cursor)*8;
     }
     if(focus&&cursor_blink<50)rect(cx,y+2,2,16,cfg_accent);
+}
+/* Rename edits the name where the item is: the box is the field of dialog 2, and drawing and clicking both ask here.
+ * 0 = the item is not on screen. */
+static int fm_rn_box(int wi,FmRect*r){
+    FmLayout L;fm_layout(wi,&L);
+    FmRect it;int sel=fml_states[wi].selected;
+    if(sel<0||!fmv_item_rect(&L,fml_states[wi].count,fml_states[wi].scroll,sel,&it))return 0;
+    int w=L.list_mode?304:200,x=L.list_mode?it.x+28:it.x+it.w/2-w/2,y=L.list_mode?it.y+(it.h-20)/2:it.y+it.h-24;
+    if(w>L.body.w-8)w=L.body.w-8;
+    if(x+w>L.body.x+L.body.w-4)x=L.body.x+L.body.w-4-w;
+    if(x<L.body.x+4)x=L.body.x+4;
+    r->x=wins[wi].x+x;r->y=wins[wi].y+TITLEBAR_H+y;r->w=w;r->h=20;
+    return 1;
 }
 /* The Trash's dialogs (5 message, 6 auto-delete, 7 empty): one place for where their buttons are, so drawing and
  * clicking cannot disagree. */
@@ -1296,16 +1319,15 @@ static void draw_files_content(int wi){
         }
     }
     if(fm_dialog==2){
-        int dw=320,dh=FM_NAME_DLG_H,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
-        rect(ddx,ddy,dw,dh,0x1C2128);outline(ddx,ddy,dw,dh,cfg_accent);
-        rect(ddx,ddy,dw,24,0x161B22);hline(ddx,ddy+24,dw,BORDER);
-        text_center(ddx+dw/2,ddy+4,"Rename",TEXT,0x161B22);
-        text(ddx+8,ddy+30,"New name:",DIM,0x1C2128);
-        fld_draw(ddx+8,ddy+48,dw-16,&fm_dlg_le,1);
-        int ohov=in_box(mouse_x,mouse_y,ddx+dw/2-34,ddy+76,64,20);
-        rect(ddx+dw/2-34,ddy+76,64,20,ohov?cfg_accent:0x21262D);
-        text_center(ddx+dw/2,ddy+78,"Rename",ohov?BG:TEXT,ohov?cfg_accent:0x21262D);
-        if(fm_dlg_has_err)text(ddx+8,ddy+98,fm_dlg_err,RED,0x1C2128);
+        FmRect b;
+        if(!fm_rn_box(wi,&b)){fm_dialog=0;fm_dlg_has_err=0;}      /* scrolled or resized away: give up */
+        else{
+            fld_draw(b.x,b.y,b.w,&fm_dlg_le,1);
+            if(fm_dlg_has_err){
+                int ew=slen(fm_dlg_err)*8+12;
+                rect(b.x,b.y+22,ew,20,0x2A1010);outline(b.x,b.y+22,ew,20,RED);text(b.x+6,b.y+24,fm_dlg_err,RED,0x2A1010);
+            }
+        }
     }
     if(fm_dialog==3){
         int dw=320,dh=FM_NAME_DLG_H,ddx=x+(cw-dw)/2,ddy=y+(ch-dh)/2;
@@ -1520,8 +1542,15 @@ static void fm_click(int hit){
                         else if(!in_box(mouse_x,mouse_y,ddx,ddy,dw,dh)){fm_dialog=0;fm_dlg_has_err=0;}
                         return;
                     }
-                    /* dialog: rename / new folder (one text field and one button) */
-                    if(fm_dialog==2||fm_dialog==3){
+                    /* rename in place: a click elsewhere keeps the new name, or drops it if it is refused */
+                    if(fm_dialog==2){
+                        FmRect b;
+                        if(fm_rn_box(hit,&b)&&in_box(mouse_x,mouse_y,b.x,b.y,b.w,b.h))fld_press(b.x,b.w,1);
+                        else{fm_dlg_commit();if(fm_dialog==2){fm_dialog=0;fm_dlg_has_err=0;}}
+                        return;
+                    }
+                    /* dialog: new folder (one text field and one button) */
+                    if(fm_dialog==3){
                         int dw=320,dh=FM_NAME_DLG_H;
                         int ddx=w->x+(cw2-dw)/2;
                         int ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
@@ -1615,6 +1644,17 @@ static void fm_rclick(int wi){
     if(fm_chooser!=CH_F_NONE)return;                      /* a chooser has no menu: nothing in it can change files */
     FmLayout L;fm_layout(wi,&L);
     int rx=mouse_x-w->x,ry=mouse_y-(w->y+TITLEBAR_H);
+    if(fm_dialog==2){                                     /* on the rename box: Cut / Copy / Paste */
+        FmRect b;
+        if(fm_rn_box(wi,&b)&&in_box(mouse_x,mouse_y,b.x,b.y,b.w,b.h)){
+            LineEdit*e=&fm_dlg_le;
+            cm_build(&tmenu,CMK_FIELD,wi,le_has_sel(e),0,0,clip_has_text(),e->len>0);
+            tmenu.aux=1;cm_set_enabled(&tmenu,CM_HISTORY,cbh_count(&g_cbh)>0);
+            cm_place(&tmenu,mouse_x,mouse_y,PANEL_X,(int)FB_H-TBAR_H);
+            tmenu.open=1;tmenu.hov=-1;rctx_open=0;fm_ctx_open=0;
+            return;
+        }
+    }
     g_fm_side_menu[wi]=0;
     if(L.side_on&&fmv_side_at(&L,rx,ry)==FMV_SIDE_TRASH){  /* the sidebar's Trash row */
         tr_summary();g_fm_side_menu[wi]=1;

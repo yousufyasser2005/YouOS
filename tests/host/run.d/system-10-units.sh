@@ -94,3 +94,9 @@ done
 
 echo "== C library (user/libc: the same checks as the host's C library passes)"
 sh tests/host/libc_test.sh "$W" > "$W/libc.out" 2>&1 && ok "C library" || { grep -E "FAIL|error|undefined|disagrees|stopped" "$W/libc.out" | head; bad "C library"; }
+
+echo "== SYS_FS (kernel/fs/fsapi.c on a real ycfs.c): descriptors, gaps, names, limits, permissions"
+truncate -s 1M "$W/fsapi.img" && python3 tools/ycfs.py mkfs "$W/fsapi.img" --size 200M --yes >/dev/null \
+  && gcc -g -w -fsanitize=address,undefined -I include -o "$W/fsapi" tests/host/fsapi_test.c kernel/fs/ycfs.c kernel/fs/fsapi.c \
+  && "$W/fsapi" "$W/fsapi.img" > "$W/fsapi.out" 2>&1 && python3 tools/ycfs.py fsck "$W/fsapi.img" >> "$W/fsapi.out" 2>&1 \
+  && ok "file calls, then fsck" || { grep -E "FAIL|error" "$W/fsapi.out" | head; bad "file calls"; }

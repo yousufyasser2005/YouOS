@@ -35,3 +35,11 @@ take locale c_locale __lctrans
 take multibyte internal
 cp $M/src/errno/__strerror.h $L/musl/src/errno/
 take prng rand rand_r
+
+# files (what reads, writes and opens is in youos/: musl's own calls Linux)
+take stdio ofl_add fclose fread fseek ftell rewind fgetpos fsetpos fgets getdelim getline ungetc __fmodeflags fscanf scanf vscanf
+take temp mkstemp mkostemps __randname
+# time (the time zone is YouOS's: youos/time.c in place of __tz.c)
+take time __secs_to_tm __tm_to_secs __year_to_secs __month_to_secs gmtime gmtime_r localtime localtime_r mktime timegm strftime asctime asctime_r ctime ctime_r difftime
+cp $M/src/time/time_impl.h $L/musl/src/time/
+take locale langinfo

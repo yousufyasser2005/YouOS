@@ -10,6 +10,7 @@
 
 #include <kernel/sync.h>
 #include <kernel/ycfs.h>
+#include <kernel/fsapi.h>
 #include <kernel/session.h>
 #include <kernel/ata.h>
 #include <kernel/vga.h>
@@ -953,12 +954,14 @@ static void free_block_num(uint32_t block_num) {
     }
 }
 
+void (*ycfs_inode_gone)(uint32_t inode_num);      /* fsapi.c: open descriptors of a deleted file must not reach its successor */
 static void free_inode_num(uint32_t inode_num) {
     if (inode_num == 0 || inode_num >= sb.total_inodes) return;
     if (free_bit(sb.inode_bitmap_block, inode_num) == 0) {
         sb.free_inodes++;
         if (inode_num < sb.inode_hint) sb.inode_hint = inode_num;
         sb_dirty = 1;
+        if (ycfs_inode_gone) ycfs_inode_gone(inode_num);
     }
 }
 
@@ -2112,3 +2115,148 @@ int64_t ycfs_read_file(const char* path, void* buf, uint32_t max_size) {
     storage_unlock();
     return r;
 }
+
+/* =========================================================================
+ * The file calls behind SYS_FS (kernel/fsapi.h): by inode, with errno values.
+ * ========================================================================= */
+
+/* parent folder and last name of a full path; a name that would be cut short is refused */
+static int fs_split(const char* path, uint32_t* parent, char* name) {
+    int n = 0;
+    for (const char* p = strip_ycfs_prefix(path); *p; p++) {
+        n = *p == '/' ? 0 : n + 1;
+        if (n > FS_NAME_MAX) return -FSE_NAMETOOLONG;
+    }
+    return ycfs_resolve_parent(path, parent, name) == 0 ? 0 : -FSE_NOENT;
+}
+
+static int fs_open_impl(const char* path, int flags, int mode, uint32_t* out) {
+    if (!initialized) return -FSE_IO;
+    int write = (flags & FSO_ACCMODE) != 0;
+    uint32_t parent = 0, ino, type; uint64_t size; char name[56];
+    if (strip_ycfs_prefix(path)[0] == 0) { ino = sb.root_inode; type = YCFS_TYPE_DIR; }
+    else {
+        int r = fs_split(path, &parent, name);
+        if (r) return r;
+        if (ycfs_lookup(parent, name, &ino, &type, &size) != 0) {
+            if (!(flags & FSO_CREAT)) return -FSE_NOENT;
+            if (!ycfs_check_access(parent, YCFS_WANT_W)) return -FSE_ACCES;
+            txn_begin();
+            ycfs_inode_t ni;
+            if (ycfs_create(parent, name, YCFS_TYPE_FILE, &ino) != 0 || read_inode(ino, &ni) != 0) { txn_abort(); return -FSE_NOSPC; }
+            ni.perm = (uint16_t)(mode & 0755);
+            if (write_inode(ino, &ni) != 0) { txn_abort(); return -FSE_IO; }
+            if (txn_commit() != 0) return -FSE_IO;
+            *out = ino;
+            return 0;
+        }
+        if ((flags & FSO_CREAT) && (flags & FSO_EXCL)) return -FSE_EXIST;
+    }
+    if (type == YCFS_TYPE_DIR && write) return -FSE_ISDIR;
+    if (type != YCFS_TYPE_DIR && (flags & FSO_DIRECTORY)) return -FSE_NOTDIR;
+    if ((flags & FSO_ACCMODE) != FSO_WRONLY && !ycfs_check_access(ino, YCFS_WANT_R)) return -FSE_ACCES;
+    if (write && !ycfs_check_access(ino, YCFS_WANT_W)) return -FSE_ACCES;
+    if (write && (flags & FSO_TRUNC)) {
+        txn_begin();
+        if (ycfs_truncate(ino, 0) != 0) { txn_abort(); return -FSE_IO; }
+        if (txn_commit() != 0) return -FSE_IO;
+    }
+    *out = ino;
+    return 0;
+}
+
+static int fs_lookup_impl(const char* path, uint32_t* ino) {
+    if (!initialized) return -FSE_IO;
+    if (strip_ycfs_prefix(path)[0] == 0) { *ino = sb.root_inode; return 0; }
+    uint32_t parent, type; uint64_t size; char name[56];
+    int r = fs_split(path, &parent, name);
+    if (r) return r;
+    return ycfs_lookup(parent, name, ino, &type, &size) == 0 ? 0 : -FSE_NOENT;
+}
+
+static int fs_stat_impl(uint32_t ino, fs_stat_t* out) {
+    ycfs_inode_t in;
+    if (!initialized || read_inode(ino, &in) != 0) return -FSE_IO;
+    out->size = in.mode == YCFS_TYPE_DIR ? 0 : in.size;
+    out->mtime = in.mtime; out->ctime = in.ctime;
+    out->ino = ino;
+    out->mode = (in.mode == YCFS_TYPE_DIR ? FS_MODE_DIR : FS_MODE_FILE) | (in.perm & 0777);
+    out->uid = in.uid; out->gid = in.gid;
+    out->blocks = in.blocks_used; out->pad = 0;
+    return 0;
+}
+
+/* zeros from the end of the file towards `to`, at most FS_IO_MAX of them: 0 = there, -EAGAIN = not yet */
+static int fs_fill(uint32_t ino, uint64_t size, uint64_t to) {
+    static const uint8_t zeros[16384];
+    uint32_t done = 0;
+    while (size < to && done < FS_IO_MAX) {
+        uint32_t n = to - size > sizeof(zeros) ? (uint32_t)sizeof(zeros) : (uint32_t)(to - size);
+        if (ycfs_write(ino, size, n, zeros) != (int64_t)n) return -FSE_NOSPC;
+        size += n; done += n;
+    }
+    return size < to ? -FSE_AGAIN : 0;
+}
+
+static int64_t fs_write_impl(uint32_t ino, uint64_t off, const void* buf, uint32_t len) {
+    fs_stat_t st;
+    int r = fs_stat_impl(ino, &st);
+    if (r) return r;
+    if (!len) return 0;
+    if (off >= FS_FILE_MAX) return -FSE_FBIG;
+    if (len > FS_FILE_MAX - off) len = (uint32_t)(FS_FILE_MAX - off);
+    if (off > st.size && (r = fs_fill(ino, st.size, off)) != 0) return r;
+    int64_t w = ycfs_write(ino, off, len, buf);
+    return w > 0 ? w : -FSE_NOSPC;
+}
+
+static int fs_truncate_impl(uint32_t ino, uint64_t len) {
+    fs_stat_t st;
+    int r = fs_stat_impl(ino, &st);
+    if (r) return r;
+    if (len > FS_FILE_MAX) return -FSE_FBIG;
+    if (len > st.size) return fs_fill(ino, st.size, len);
+    txn_begin();
+    if (ycfs_truncate(ino, len) != 0) { txn_abort(); return -FSE_IO; }
+    return txn_commit() == 0 ? 0 : -FSE_IO;
+}
+
+/* like ycfs_list_dir3, with whole names */
+static int fs_readdir_impl(const char* path, fs_dirent_t* out, int max, int skip) {
+    if (!initialized) return -FSE_IO;
+    uint32_t dir_inode, type; uint64_t unused;
+    if (ycfs_resolve(path, &dir_inode, &type, &unused) != 0) return -FSE_NOENT;
+    if (type != YCFS_TYPE_DIR) return -FSE_NOTDIR;
+    if (!ycfs_check_access(dir_inode, YCFS_WANT_R)) return -FSE_ACCES;
+    ycfs_inode_t dir;
+    if (read_inode(dir_inode, &dir) != 0) return -FSE_IO;
+    static uint8_t dirbuf[YCFS_BLOCK_SIZE];
+    uint64_t remaining = dir.size, offset = 0;
+    int count = 0;
+    while (remaining > 0 && count < max) {
+        uint32_t chunk = remaining > YCFS_BLOCK_SIZE ? YCFS_BLOCK_SIZE : (uint32_t)remaining;
+        int64_t n = ycfs_read(dir_inode, offset, chunk, dirbuf);
+        if (n <= 0) break;
+        ycfs_dirent_t* ents = (ycfs_dirent_t*)dirbuf;
+        for (uint32_t i = 0; i < (uint32_t)n / sizeof(ycfs_dirent_t) && count < max; i++) {
+            if (ents[i].inode == 0) continue;
+            if (skip > 0) { skip--; continue; }
+            fs_dirent_t* e = &out[count++];
+            e->ino = ents[i].inode;
+            e->is_dir = ents[i].file_type == YCFS_TYPE_DIR;
+            int k = 0; while (k < FS_NAME_MAX && ents[i].name[k]) { e->name[k] = ents[i].name[k]; k++; }
+            while (k < (int)sizeof(e->name)) e->name[k++] = 0;
+        }
+        offset += (uint64_t)n;
+        remaining -= (uint64_t)n;
+    }
+    return count;
+}
+
+#define LOCKED(type, call) do { storage_lock(); type r_ = (call); storage_unlock(); return r_; } while (0)
+int ycfs_fs_open(const char* path, int flags, int mode, uint32_t* ino)     { LOCKED(int, fs_open_impl(path, flags, mode, ino)); }
+int ycfs_fs_lookup(const char* path, uint32_t* ino)                        { LOCKED(int, fs_lookup_impl(path, ino)); }
+int ycfs_fs_stat(uint32_t ino, fs_stat_t* out)                             { LOCKED(int, fs_stat_impl(ino, out)); }
+int64_t ycfs_fs_write(uint32_t ino, uint64_t off, const void* buf, uint32_t len) { LOCKED(int64_t, fs_write_impl(ino, off, buf, len)); }
+int ycfs_fs_truncate(uint32_t ino, uint64_t len)                           { LOCKED(int, fs_truncate_impl(ino, len)); }
+int ycfs_fs_readdir(const char* path, fs_dirent_t* out, int max, int skip) { LOCKED(int, fs_readdir_impl(path, out, max, skip)); }

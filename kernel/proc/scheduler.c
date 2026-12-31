@@ -1,6 +1,7 @@
 #include <kernel/thread.h>
 #include <kernel/umem.h>
 #include <kernel/process.h>
+#include <kernel/fsapi.h>
 #include <kernel/fpu.h>
 #include <kernel/kspace.h>
 #include <kernel/uheap.h>
@@ -866,6 +867,7 @@ void process_reap(process_t* child) {
      * Unconditional and harmless for a non-windowed child: pid never
      * had matching queues to begin with, so this just no-ops. */
     windowed_ipc_queues_free(child->pid);
+    fs_release(child->pid);
 
     vmm_destroy_user_as(&child->as);
     kspace_leave(k);

@@ -99,3 +99,8 @@ have user/src/libctest.c
 chk  'C library maths'                                   LIBC_S                           user/Makefile
 have user/libc/musl/src/math/pow.c
 have user/libc/musl/src/fenv/fenv.s
+chk  'C library files: the kernel call'                  'SYS_FS  '                       include/kernel/syscall.h
+chk  'C library files: closed when the program ends'     'fs_release(child->pid)'         kernel/proc/scheduler.c
+have kernel/fs/fsapi.c
+have user/libc/youos/files.c
+have user/libc/youos/time.c

@@ -1,5 +1,9 @@
 # What the Apps lane needs from the System lane (newest first)
 
+## Rename box: `fm_dlg_field_at()` still knows the old place (not blocking)
+Since A21 Rename (`fm_dialog==2`) is edited on the item, and the File Manager opens the field menu there itself.
+`fm_dlg_field_at()` in `desktop.c` still answers for the old centred box: please return 0 when `fm_dialog==2`.
+
 ## Wallpaper: use the new decoders (not blocking)
 In `wall_load()`, keep BMP as it is and replace the PNG / JPEG branch with a call to
 `wall_decode_any(wall_file,got,buf,WALL_MAX_W,WALL_MAX_H,&w,&h)` (in `apps/media_playback.h`, included before it).

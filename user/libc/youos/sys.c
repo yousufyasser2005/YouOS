@@ -28,3 +28,11 @@ int __yos_thread(void) {
 /* lib/mutex.h's sleep and wake, for the files that cannot include syscall.h (musl has a header of that name) */
 void __yos_wait(int* word, int value) { _sc(70, 3, (uint64_t)word, (uint64_t)value, 0, 0); }
 void __yos_wake(int* word, int count) { _sc(70, 4, (uint64_t)word, (uint64_t)count, 0, 0); }
+long __yos_fs(int op, unsigned long a, unsigned long b, unsigned long c) { return (long)_sc(SYS_FS, (uint64_t)op, a, b, c, 0); }
+long __yos_read_term(void* buf, size_t len) { return (long)sys_read(0, buf, len); }
+int __yos_mkdir(const char* path) { return sys_mkdir(path); }
+int __yos_unlink(const char* path) { return sys_unlink(path); }
+int __yos_rename(const char* from, const char* to) { return sys_rename(from, to); }
+unsigned long long __yos_rtc(void) { return sys_rtc(); }
+unsigned long long __yos_clock(int op) { return _sc(SYS_CLOCK, (uint64_t)op, 0, 0, 0, 0); }
+void __yos_sleep(unsigned long long ticks) { sys_sleep(ticks); }
