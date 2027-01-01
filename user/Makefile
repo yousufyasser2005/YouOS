@@ -21,7 +21,7 @@ APP_C     = $(wildcard $(LANE_DIRS:%=%/*.c))
 APP_O     = $(APP_C:.c=.o)
 # The desktop is rebuilt when any header it can include has changed.
 DESK_H    = $(wildcard src/*.h $(LANE_DIRS:%=%/*.h) lib/*.h ../include/kernel/*.h)
-PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest heaptest audiotest threadtest nslookup bigtest libctest
+PROGS   = hello cat shell fbtest desktop mpy crashtest exectest spawntest iotest seektest schedtest copyd ticker fputest heaptest audiotest threadtest nslookup bigtest libctest fetch
 
 all: $(PROGS:%=bin/%)
 
@@ -131,7 +131,7 @@ LIBC_S     = $(wildcard libc/musl/src/*/*.s)
 LIBC_O     = $(LIBC_C:.c=.o) $(LIBC_S:.s=.o) libc/heap.o
 AR         = x86_64-elf-ar
 
-libc/%.o: libc/%.c libc/youos/sys.h ../include/kernel/fsapi.h
+libc/%.o: libc/%.c libc/youos/sys.h ../include/kernel/fsapi.h ../include/kernel/netapi.h
 	$(CC) $(LIBC_OWN) -c $< -o $@
 
 libc/%.o: libc/%.s
@@ -146,6 +146,12 @@ libc/youos/crt.o: libc/youos/crt.asm
 libc/libyos.a: $(LIBC_O)
 	rm -f $@
 	$(AR) rcs $@ $(LIBC_O)
+
+bin/fetch: libc/youos/crt.o src/fetch.o libc/libyos.a | bin/
+	$(LD) $(LDFLAGS) libc/youos/crt.o src/fetch.o libc/libyos.a -o $@
+
+src/fetch.o: src/fetch.c
+	$(CC) $(LIBC_APP) -c $< -o $@
 
 bin/libctest: libc/youos/crt.o src/libctest.o libc/libyos.a | bin/
 	$(LD) $(LDFLAGS) libc/youos/crt.o src/libctest.o libc/libyos.a -o $@

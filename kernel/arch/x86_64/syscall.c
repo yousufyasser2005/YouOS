@@ -24,6 +24,7 @@
 #include <kernel/thread.h>
 #include <kernel/umem.h>
 #include <kernel/netapi.h>
+#include <kernel/tcp.h>
 #include <kernel/fsapi.h>
 #include <kernel/dns.h>
 #include <kernel/dhcp.h>
@@ -867,9 +868,31 @@ static uint64_t sys_thread(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint
     return (uint64_t)-1;
 }
 /* SYS_NET(op, a, b): the network, for programs (kernel/netapi.h). */
-static uint64_t sys_net(uint64_t op, uint64_t a, uint64_t b, uint64_t a4, uint64_t a5) {
-    (void)a4; (void)a5;
+static int64_t sys_sock(uint64_t op, uint64_t a, uint64_t b, uint64_t c) {
+    uint32_t me = process_current()->tgid;
+    net_poll();
+    if (op == NET_OPEN) return tcp_open(me);
+    if (a >= TCP_MAX_CONNS || !tcp_owned((int)a, me)) return -9;          /* EBADF */
+    int s = (int)a;
+    if (op == NET_CONNECT) {
+        const uint8_t* ip = (const uint8_t*)b;
+        if (!ip || c > 65535) return -22;
+        if (!(net_config()->ip[0])) return -101;                         /* ENETUNREACH */
+        uint32_t lo, hi;
+        __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi));
+        return tcp_connect(s, ip, (uint16_t)c, lo ^ hi * 31);
+    }
+    if (op == NET_SEND) return b || !c ? tcp_send(s, (const void*)b, c) : -22;
+    if (op == NET_RECV) return b || !c ? tcp_recv(s, (void*)b, c) : -22;
+    if (op == NET_SHUTDOWN) return b <= 2 ? tcp_shutdown(s, (int)b) : -22;
+    if (op == NET_CLOSE) { tcp_close(s); return 0; }
+    if (op == NET_STATUS && b) { tcp_status(s, (net_sock_t*)b); return 0; }
+    return -22;
+}
+static uint64_t sys_net(uint64_t op, uint64_t a, uint64_t b, uint64_t c, uint64_t a5) {
+    (void)a5;
     extern int rtl8139_present(void);
+    if (op >= NET_OPEN) return (uint64_t)(rtl8139_present() ? sys_sock(op, a, b, c) : -101);
     if (!rtl8139_present()) return (uint64_t)(int64_t)NET_NO_NETWORK;
     if (op == NET_INFO && a) {
         net_info_t* out = (net_info_t*)a;

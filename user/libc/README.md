@@ -11,12 +11,16 @@ A program: compile with `$(LIBC_APP)` (floating point allowed), link `libc/youos
 `printf` and `scanf` families (to stdout, stderr and strings), `errno`, `malloc` and aligned allocation, `exit`,
 `abort`, all of `math.h` and `fenv.h` (no `complex.h`; no `-lm`, it is in `libyos.a`), files and folders (`open`,
 `read`, `write`, `lseek`, `stat`, `opendir`, `mkstemp`..., `fopen` and the rest of `stdio`, `stdin`), clocks, sleeping,
-`time.h`, and `iconv`.
+`time.h`, `iconv`, and TCP sockets (`socket`, `connect`, `send`, `recv`, `poll`, `select`, `getaddrinfo`).
 
 **Files** are on `/ycfs` only; a name without a leading `/` starts there (there is no current folder). Up to 32 open
 per program, 55 characters a name, 4 GB a file. `rename` does not replace an existing name (`EEXIST`). `readdir`
 does not list `.` and `..`. A file deleted while open answers `EIO`. Every `write` is on the disk when it returns,
 so write in large pieces (streams use 32 KB buffers).
+
+**Network:** IPv4 TCP, client side: no `bind` / `listen` / `accept`, no UDP sockets. Up to 8 connections in the whole
+system, 32 KB of buffer each way. Socket descriptors start at 512. No `MSG_PEEK`, no TLS. `run fetch <address>` is a
+small example.
 
 **Time:** the clock is UTC to the second (10 ms steps between); `localtime` uses the desktop's time zone.
 

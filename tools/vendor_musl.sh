@@ -48,3 +48,5 @@ take locale iconv iconv_close
 cp $M/src/locale/big5.h $M/src/locale/codepages.h $M/src/locale/gb18030.h $M/src/locale/hkscs.h $M/src/locale/jis0208.h \
    $M/src/locale/ksc.h $M/src/locale/legacychars.h $M/src/locale/revjis.h $L/musl/src/locale/
 for p in tools/musl-patches/CVE-2025-26519-*.patch; do patch -s -d $L/musl -p1 --no-backup-if-mismatch < $p; done
+# addresses in text and byte order (sockets and names are in youos/socket.c)
+take network htonl htons ntohl ntohs inet_addr inet_aton inet_ntoa inet_ntop inet_pton gai_strerror

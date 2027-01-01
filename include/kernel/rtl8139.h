@@ -12,6 +12,7 @@
 /* Returns 1 if a real RTL8139 was found and initialized, 0 otherwise
  * (e.g. QEMU booted without -device rtl8139, or genuinely no NIC). */
 int rtl8139_init(void);
+extern void (*rtl8139_rx_hook)(void);   /* called from the receive interrupt */
 
 /* Copies the NIC's 6-byte MAC address into mac_out. */
 int  rtl8139_present(void);

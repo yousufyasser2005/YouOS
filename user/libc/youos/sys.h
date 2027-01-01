@@ -15,6 +15,15 @@ long  __yos_read_term(void* buf, size_t len);            /* a line of what is ty
 int   __yos_mkdir(const char* path);                     /* these three: 0, or negative */
 int   __yos_unlink(const char* path);                    /* a file or an empty folder */
 int   __yos_rename(const char* from, const char* to);    /* refuses a name that exists */
+/* the network (include/kernel/netapi.h): >= 0, or minus an errno value */
+long  __yos_net(int op, unsigned long a, unsigned long b, unsigned long c);
+int   __yos_resolve(const char* name, unsigned char ip[4]);     /* NET_OK or a NET_ error; waits */
+/* sockets are descriptors from here on (socket.c); files.c passes their read, write and close to these */
+#define YOS_SOCK_BASE 512
+#define YOS_IS_SOCK(fd) ((fd) >= YOS_SOCK_BASE && (fd) < YOS_SOCK_BASE + 64)
+int   __yos_sock_close(int fd);
+int   __yos_sock_getfl(int fd);
+int   __yos_sock_setfl(int fd, long flags);
 /* time */
 unsigned long long __yos_rtc(void);                      /* UTC: year<<40|month<<32|day<<24|hour<<16|min<<8|sec, 0 = none */
 unsigned long long __yos_clock(int op);                  /* CLOCK_OP_*: ticks, 100 a second */

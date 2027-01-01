@@ -12,7 +12,7 @@ static void kspace_leave(kspace_t k);
 #define RTL_HOST_TEST
 #include "../../kernel/drivers/rtl8139.c"
 
-#define AREA (7 * 4096)                         /* 3 receive pages and 4 transmit pages */
+#define AREA (13 * 4096)                        /* 9 receive pages and 4 transmit pages */
 static uint8_t* area; static size_t used;
 static kspace_t kspace_enter(void) { mprotect(area, AREA, PROT_READ | PROT_WRITE); kspace_t k = {0}; return k; }
 static void kspace_leave(kspace_t k) { (void)k; mprotect(area, AREA, PROT_NONE); }
@@ -25,7 +25,7 @@ void irq_set_handler(uint8_t i, void (*h)(registers_t*)) { (void)i; (void)h; }
 void pic_unmask(uint8_t i) { (void)i; }
 void vga_puts_color(const char* s, vga_color_t f, vga_color_t b) { (void)s; (void)f; (void)b; }
 
-#define RING 8192
+#define RING 32768
 static uint32_t wr, rd;                          /* the card's write offset and the driver's read offset */
 static int resets, sent_len; static uint32_t tsd[4] = {0x2000, 0x2000, 0x2000, 0x2000};
 static uint8_t sent[2048];
@@ -71,7 +71,7 @@ int main(void) {
         if (n != len || memcmp(f, g, len)) { wrong++; break; }
         got++;
     }
-    OK(!wrong && got == 3000 && total == 3000, "3000 frames of every size, round the 8 KB ring again and again, arrive intact");
+    OK(!wrong && got == 3000 && total == 3000, "3000 frames of every size, round the 32 KB ring again and again, arrive intact");
     int burst = 0; for (int i = 0; i < 20; i++) { memset(f, i, 500); if (deliver(f, 500, 1)) burst++; }
     int seen = 0; while (rtl8139_recv(g, sizeof(g)) == 500 && g[0] == seen && g[499] == seen) seen++;
     OK(burst > 10 && seen == burst, "a burst that queued up is read in order");

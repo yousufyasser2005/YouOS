@@ -8,7 +8,7 @@ M="-fno-builtin -frounding-math -D_GNU_SOURCE"
 gcc -O2 -w $M -DLIBCTEST_HOST user/src/libctest.c -o "$W/libc/with_glibc" -lm
 # (the file checks work in the current folder; a time zone in the host's environment must not matter)
 (cd "$W/libc/files" && TZ=UTC ../with_glibc 2>/dev/null) | grep -q '^libctest: OK' || { echo "libctest disagrees with the host's C library"; (cd "$W/libc/files" && ../with_glibc) | grep FAIL; exit 1; }
-mkdir -p "$W/include/kernel" && cp include/kernel/fsapi.h "$W/include/kernel/"
+mkdir -p "$W/include/kernel" && cp include/kernel/fsapi.h include/kernel/netapi.h "$W/include/kernel/"
 cp -r user/libc user/lib "$W/libc/" && find "$W/libc" -name '*.o' -delete && rm -f "$W/libc/libc/libyos.a"
 cp user/Makefile "$W/libc/"
 make -s -C "$W/libc" CC=gcc AR=ar libc/libyos.a >/dev/null 2>&1 || make -C "$W/libc" CC=gcc AR=ar libc/libyos.a

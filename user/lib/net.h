@@ -1,6 +1,6 @@
 #ifndef USER_NET_H
 #define USER_NET_H
-/* The network, so far: names to addresses, and what this machine's addresses are. Sockets come next.
+/* Names to addresses, and what this machine's addresses are. Sockets are in the C library (<sys/socket.h>).
  *
  *   int net_resolve(const char* name, uint8_t ip[4])  -> NET_OK, or NET_NOT_FOUND / NET_TIMEOUT / NET_BAD_NAME /
  *       NET_NO_NETWORK / NET_BUSY. Waits for the answer (at most 5 s): call it from a thread in a program that

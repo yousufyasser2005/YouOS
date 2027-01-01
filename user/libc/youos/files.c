@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "../../../include/kernel/fsapi.h"
@@ -50,9 +51,13 @@ int open(const char* name, int flags, ...) {
 }
 int creat(const char* name, mode_t mode) { return open(name, O_CREAT | O_WRONLY | O_TRUNC, mode); }
 
-int close(int fd) { return fd >= 0 && fd <= 2 ? 0 : (int)check(__yos_fs(FS_CLOSE, (unsigned long)fd, 0, 0)); }
+int close(int fd) {
+    if (YOS_IS_SOCK(fd)) return __yos_sock_close(fd);
+    return fd >= 0 && fd <= 2 ? 0 : (int)check(__yos_fs(FS_CLOSE, (unsigned long)fd, 0, 0));
+}
 
 ssize_t read(int fd, void* buf, size_t len) {
+    if (YOS_IS_SOCK(fd)) return recv(fd, buf, len, 0);
     if (fd == 0) { long n = __yos_read_term(buf, len); if (n < 0) errno = EIO; return n < 0 ? -1 : n; }
     size_t done = 0;
     while (done < len) {
@@ -65,6 +70,7 @@ ssize_t read(int fd, void* buf, size_t len) {
 }
 
 ssize_t write(int fd, const void* buf, size_t len) {
+    if (YOS_IS_SOCK(fd)) return send(fd, buf, len, 0);
     if (fd == 1 || fd == 2) { long n = __yos_write(fd, buf, len); if (n < 0) errno = EIO; return n; }
     size_t done = 0;
     while (done < len) {
@@ -77,7 +83,7 @@ ssize_t write(int fd, const void* buf, size_t len) {
 }
 
 off_t __lseek(int fd, off_t off, int whence) {
-    if (fd >= 0 && fd <= 2) { errno = ESPIPE; return -1; }
+    if ((fd >= 0 && fd <= 2) || YOS_IS_SOCK(fd)) { errno = ESPIPE; return -1; }
     return check(__yos_fs(FS_SEEK, (unsigned long)fd, (unsigned long)off, (unsigned long)whence));
 }
 off_t lseek(int fd, off_t off, int whence) { return __lseek(fd, off, whence); }
@@ -101,6 +107,8 @@ int fdatasync(int fd) { (void)fd; return 0; }
 int fcntl(int fd, int cmd, ...) {
     va_list ap; va_start(ap, cmd); long arg = va_arg(ap, long); va_end(ap);
     if (cmd == F_GETFD || cmd == F_SETFD) return 0;          /* nothing is inherited */
+    if (YOS_IS_SOCK(fd) && cmd == F_GETFL) return __yos_sock_getfl(fd);
+    if (YOS_IS_SOCK(fd) && cmd == F_SETFL) return __yos_sock_setfl(fd, arg);
     if (cmd == F_GETFL) return fd >= 0 && fd <= 2 ? O_RDWR : (int)check(__yos_fs(FS_GETFL, (unsigned long)fd, 0, 0));
     if (cmd == F_SETFL) return fd >= 0 && fd <= 2 ? 0 : (int)check(__yos_fs(FS_SETFL, (unsigned long)fd, (unsigned long)arg, 0));
     errno = EINVAL;
@@ -127,6 +135,10 @@ static void to_stat(const fs_stat_t* in, struct stat* st) {
     st->st_ctim.tv_sec = (time_t)in->ctime;
 }
 int fstat(int fd, struct stat* st) {
+    if (YOS_IS_SOCK(fd)) {
+        if (__yos_sock_getfl(fd) < 0) return -1;
+        memset(st, 0, sizeof(*st)); st->st_mode = S_IFSOCK | 0600; return 0;
+    }
     if (fd >= 0 && fd <= 2) { memset(st, 0, sizeof(*st)); st->st_mode = S_IFCHR | 0600; return 0; }
     fs_stat_t s;
     if (check(__yos_fs(FS_FSTAT, (unsigned long)fd, (unsigned long)&s, 0)) < 0) return -1;

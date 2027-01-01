@@ -104,4 +104,8 @@ chk  'C library files: closed when the program ends'     'fs_release(child->pid)
 have kernel/fs/fsapi.c
 have user/libc/youos/files.c
 have user/libc/youos/time.c
+chk  'TCP: timers run'                                   'tcp_tick(irq_get_ticks());'     kernel/net/arp.c
+chk  'TCP: closed when the program ends'                 'tcp_release(child->pid)'        kernel/proc/scheduler.c
+have user/libc/youos/socket.c
+have user/src/fetch.c
 chk  'C library iconv: the CVE-2025-26519 fix'          'if (k>4) goto ilseq;'          user/libc/musl/src/locale/iconv.c

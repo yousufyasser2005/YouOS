@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include "../../lib/syscall.h"
+#include "../../lib/net.h"
 #include "sys.h"
 
 /* A terminal window's queue holds only so much and the kernel drops the rest: send again until it is all taken.
@@ -36,3 +37,5 @@ int __yos_rename(const char* from, const char* to) { return sys_rename(from, to)
 unsigned long long __yos_rtc(void) { return sys_rtc(); }
 unsigned long long __yos_clock(int op) { return _sc(SYS_CLOCK, (uint64_t)op, 0, 0, 0, 0); }
 void __yos_sleep(unsigned long long ticks) { sys_sleep(ticks); }
+long __yos_net(int op, unsigned long a, unsigned long b, unsigned long c) { return (long)_sc(SYS_NET, (uint64_t)op, a, b, c, 0); }
+int __yos_resolve(const char* name, unsigned char ip[4]) { return net_resolve(name, ip); }

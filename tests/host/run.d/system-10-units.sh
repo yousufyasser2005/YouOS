@@ -100,3 +100,7 @@ truncate -s 1M "$W/fsapi.img" && python3 tools/ycfs.py mkfs "$W/fsapi.img" --siz
   && gcc -g -w -fsanitize=address,undefined -I include -o "$W/fsapi" tests/host/fsapi_test.c kernel/fs/ycfs.c kernel/fs/fsapi.c \
   && "$W/fsapi" "$W/fsapi.img" > "$W/fsapi.out" 2>&1 && python3 tools/ycfs.py fsck "$W/fsapi.img" >> "$W/fsapi.out" 2>&1 \
   && ok "file calls, then fsck" || { grep -E "FAIL|error" "$W/fsapi.out" | head; bad "file calls"; }
+
+echo "== TCP (the real tcp.c against a scripted peer, and transfers over a link that loses and reorders)"
+gcc -g -Wall -fsanitize=address,undefined -fno-sanitize-recover=undefined -I include -o "$W/tcp_test" tests/host/tcp_test.c kernel/net/tcp.c \
+  && timeout 200 "$W/tcp_test" > "$W/tcp.out" 2>&1 && ok "TCP" || { grep -E "FAIL|ERROR|error" "$W/tcp.out" | head; bad "TCP"; }

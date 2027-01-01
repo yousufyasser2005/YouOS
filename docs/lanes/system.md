@@ -1,5 +1,12 @@
 # System lane: status (newest first)
 
+## S19: TCP and sockets
+* The C library has client TCP sockets, `poll`, `select` and `getaddrinfo` (`user/libc/README.md`, "Network").
+  `user/src/fetch.c` shows the use. Blocking calls sleep in steps of 10 ms: use a thread to stay responsive.
+* Programs of the other kind (`sys_*`, like the desktop) have no socket calls of their own: `SYS_NET` ops in
+  `include/kernel/netapi.h` are there if the browser wants them, or tell me and I will wrap them.
+* The kernel takes frames from the card's interrupt now (32 KB ring), not only every 200 ms.
+
 ## S18: iconv (C library)
 * `iconv_open` / `iconv` / `iconv_close`, musl's character sets (UTF-8/16/32, CP1256, ISO-8859-6, CJK), with musl's
   patches for CVE-2025-26519. That was the last of your list: **please try the FFmpeg build and list what the link

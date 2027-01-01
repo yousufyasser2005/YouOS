@@ -2,6 +2,7 @@
 #include <kernel/rtl8139.h>
 #include <kernel/syslog.h>
 #include <kernel/ip.h>
+#include <kernel/tcp.h>
 #include <kernel/dhcp.h>
 #include <kernel/irq.h>
 
@@ -201,5 +202,6 @@ void net_poll(void) {
     busy = 1;
     drain();
     dhcp_tick(irq_get_ticks());
+    tcp_tick(irq_get_ticks());
     busy = 0;
 }

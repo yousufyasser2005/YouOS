@@ -91,3 +91,19 @@ void __yos_sleep(unsigned long long ticks) {
     long ts[2] = { (long)(ticks / 100), (long)(ticks % 100) * 10000000 };
     call(35, (long)ts, 0, 0, 0);
 }
+
+/* SYS_NET on Linux: enough for the checks that need no server. Handles are the descriptors themselves, shifted. */
+#include "../../include/kernel/netapi.h"
+static int fds[64];                          /* handle -> Linux descriptor + 1 */
+long __yos_net(int op, unsigned long a, unsigned long b, unsigned long c) {
+    if (op == NET_OPEN) {
+        for (int i = 0; i < 64; i++) if (!fds[i]) { long fd = call(41, 2, 1, 0, 0); if (fd < 0) return fd; fds[i] = (int)fd + 1; return i; }
+        return -24;
+    }
+    if (a >= 64 || !fds[a]) return -9;
+    if (op == NET_CLOSE) { call(3, fds[a] - 1, 0, 0, 0); fds[a] = 0; return 0; }
+    if (op == NET_STATUS) { char* p = (char*)b; for (unsigned i = 0; i < sizeof(net_sock_t); i++) p[i] = 0; return 0; }
+    if (op == NET_RECV) { long r = call(0, fds[a] - 1, (long)b, (long)c, 0); return r; }
+    return -22;
+}
+int __yos_resolve(const char* name, unsigned char ip[4]) { (void)name; (void)ip; return NET_NO_NETWORK; }

@@ -7,6 +7,11 @@
 #include <iconv.h>
 #include <fenv.h>
 #include <limits.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -248,6 +253,27 @@ static void charsets(void) {
     OK(convert("UTF-8", "no-such-set", "a", 1, out, sizeof(out)) == -EINVAL);
 }
 
+/* what needs no server (run fetch for the rest) */
+static void sockets(void) {
+    struct in_addr a;
+    char text[INET_ADDRSTRLEN];
+    OK(inet_pton(AF_INET, "192.168.1.20", &a) == 1 && inet_ntop(AF_INET, &a, text, sizeof(text)) && !strcmp(text, "192.168.1.20"));
+    OK(inet_pton(AF_INET, "300.1.1.1", &a) == 0 && htons(0x1234) == 0x3412 && ntohl(0x01020304) == 0x04030201);
+    struct addrinfo hint = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM }, *ai = 0;
+    OK(getaddrinfo("10.1.2.3", "8080", &hint, &ai) == 0 && ai && ((struct sockaddr_in*)ai->ai_addr)->sin_port == htons(8080)
+       && ((struct sockaddr_in*)ai->ai_addr)->sin_addr.s_addr == inet_addr("10.1.2.3"));
+    if (ai) freeaddrinfo(ai);
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    char b[4];
+    OK(s >= 0);
+    OK(recv(s, b, 1, 0) == -1 && errno == ENOTCONN);
+    OK((fcntl(s, F_GETFL) & O_NONBLOCK) == 0 && fcntl(s, F_SETFL, O_NONBLOCK) == 0 && (fcntl(s, F_GETFL) & O_NONBLOCK));
+    OK(lseek(s, 0, SEEK_SET) == -1 && errno == ESPIPE);
+    OK(close(s) == 0 && close(s) == -1 && errno == EBADF);
+    struct pollfd p = { .fd = 1, .events = POLLOUT };
+    OK(poll(&p, 1, 0) == 1 && p.revents == POLLOUT);
+}
+
 /* several threads printing and allocating at once */
 static long worker(void* arg) {
     char line[64], want[64];
@@ -264,7 +290,7 @@ static long worker(void* arg) {
 
 int main(void) {
     printf("libctest: running\n");
-    text(); numbers(); formats(); memory(); maths(); files(); times(); charsets();
+    text(); numbers(); formats(); memory(); maths(); files(); times(); charsets(); sockets();
 #ifndef LIBCTEST_HOST
     int t[3]; long r = 0;
     for (int i = 0; i < 3; i++) t[i] = thread_create(worker, (void*)(long)(i + 1));

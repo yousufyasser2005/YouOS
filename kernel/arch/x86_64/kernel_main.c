@@ -236,6 +236,7 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
     ac97_init();
     if (rtl8139_init()) {
         net_configure_at_boot();
+        rtl8139_rx_hook = net_poll;
         const uint8_t* gateway_ip = net_config()->gateway;
         /* Self-test: ARP-probe the gateway
          * and confirm the reply actually gets parsed into the ARP
@@ -343,45 +344,34 @@ void kernel_main(uint32_t mb2_magic, uint32_t mb2_info) {
                      * reachability through QEMU SLIRP — an accepted
                      * external dependency for this stage. Nested inside
                      * this if(udp_ok) block so udp_ok stays in scope. */
-                    tcp_init();
                     static const uint8_t remote[4] = {1, 1, 1, 1};
-                    tcp_connect(remote, 80);
-
-                    uint64_t tcp_start = irq_get_ticks();
-                    int reached_established = 0;
-                    while ((irq_get_ticks() - tcp_start) < 100) {
-                        net_poll();
-                        if (tcp_get_state() == TCP_ESTABLISHED) { reached_established = 1; break; }
-                        if (tcp_get_state() == TCP_CLOSED) break; /* RST or similar failure */
+                    static const char http_get[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n";
+                    static uint8_t http_resp[512];
+                    uint16_t total_got = 0;
+                    int reached_established = 0, sent = 0;
+                    tcp_init();
+                    int conn = tcp_open(1);
+                    if (conn >= 0) {
+                        tcp_connect(conn, remote, 80, (uint32_t)irq_get_ticks());
+                        uint64_t tcp_start = irq_get_ticks();
+                        while ((irq_get_ticks() - tcp_start) < 250) {
+                            __asm__ volatile ("cli");     /* as in a system call: one at a time with the card's interrupt */
+                            net_poll();
+                            net_sock_t st;
+                            tcp_status(conn, &st);
+                            if (st.connected) reached_established = 1;
+                            if (st.connected && !sent) sent = tcp_send(conn, http_get, sizeof(http_get) - 1) > 0;
+                            int64_t n = sent ? tcp_recv(conn, http_resp + total_got, sizeof(http_resp) - 1 - total_got) : -1;
+                            __asm__ volatile ("sti");
+                            if (n > 0) total_got = (uint16_t)(total_got + n);
+                            if (st.error || (sent && n == 0) || total_got >= sizeof(http_resp) - 1) break;
+                        }
+                        __asm__ volatile ("cli");
+                        tcp_close(conn);
+                        __asm__ volatile ("sti");
                     }
 
                     if (reached_established) {
-                        static const char http_get[] = "GET / HTTP/1.0\r\nHost: 1.1.1.1\r\n\r\n";
-                        tcp_send(http_get, (uint16_t)(sizeof(http_get) - 1));
-
-                        static uint8_t http_resp[512];
-                        uint16_t total_got = 0;
-                        uint64_t data_start = irq_get_ticks();
-                        while ((irq_get_ticks() - data_start) < 150) {
-                            net_poll();
-                            uint16_t n = tcp_recv(http_resp + total_got, (uint16_t)(sizeof(http_resp) - total_got));
-                            total_got = (uint16_t)(total_got + n);
-                            if (total_got > 0 && tcp_get_state() == TCP_CLOSED) break;
-                            if (total_got >= sizeof(http_resp) - 1) break;
-                        }
-
-                        /* If the server hasn't already closed the
-                         * connection itself, close it ourselves as a
-                         * fallback rather than leaving it dangling. */
-                        if (tcp_get_state() == TCP_ESTABLISHED) {
-                            tcp_close();
-                            uint64_t close_start = irq_get_ticks();
-                            while ((irq_get_ticks() - close_start) < 100) {
-                                net_poll();
-                                if (tcp_get_state() != TCP_ESTABLISHED && tcp_get_state() != TCP_FIN_WAIT_1) break;
-                            }
-                        }
-
                         if (total_got > 0) {
                             http_resp[total_got < sizeof(http_resp) ? total_got : sizeof(http_resp)-1] = 0;
                             /* Log only the first line (HTTP status line)

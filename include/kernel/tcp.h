@@ -1,52 +1,27 @@
-#pragma once
+/* tcp.c -- TCP, client side (active open): several connections, sending again what is lost, both kinds of close.
+ * Data that arrives ahead of its turn is dropped and asked for again. Nothing here waits: callers keep interrupts
+ * off and call again (kernel/netapi.h has what programs see). tests/host/tcp_test.c runs it against a scripted peer.
+ * Results are >= 0, or minus an errno value. */
+#ifndef KERNEL_TCP_H
+#define KERNEL_TCP_H
 #include <stdint.h>
+#include <kernel/netapi.h>
 
-/*
- * tcp.c — TCP (Phase 3.5 item #5, stage 5a: handshake + graceful close
- * only, no data transfer yet — that's stage 5b).
- *
- * Single static connection, client-side (active open) only — no
- * listening/server support, no connection table, matches the "one
- * thing at a time" shape of arp.c/ip.c/udp.c. No retransmission timer
- * yet either (a real gap for anything beyond a controlled self-test
- * against a reliable host — flagged, not fixed, in this stage).
- */
-
-typedef enum {
-    TCP_CLOSED = 0,
-    TCP_SYN_SENT,
-    TCP_ESTABLISHED,
-    TCP_FIN_WAIT_1,
-    TCP_FIN_WAIT_2,
-    TCP_TIME_WAIT,
-    TCP_LAST_ACK, /* passive close: remote sent FIN first (e.g. HTTP
-                     server closing after its response) — we ACK it,
-                     send our own FIN, and wait for the final ACK. */
-} tcp_state_t;
+#define TCP_MAX_CONNS 8
+#define TCP_RX_CAP    32768u
+#define TCP_TX_CAP    32768u
 
 void tcp_init(void);
+int  tcp_open(uint32_t owner);                                  /* -> a connection number, 0.. */
+int  tcp_owned(int c, uint32_t owner);
+int  tcp_connect(int c, const uint8_t ip[4], uint16_t port, uint32_t seed);      /* -EINPROGRESS once started */
+int64_t tcp_send(int c, const void* data, uint64_t len);        /* what fits the buffer; -EAGAIN when full */
+int64_t tcp_recv(int c, void* buf, uint64_t len);               /* 0 = the peer has finished; -EAGAIN = not yet */
+int  tcp_shutdown(int c, int how);                              /* 0 = reading, 1 = writing, 2 = both */
+void tcp_close(int c);                  /* the program is done with it: what is queued is still delivered */
+void tcp_release(uint32_t owner);       /* a program is gone */
+void tcp_status(int c, net_sock_t* out);
 
-/* Starts an active open (sends SYN). Non-blocking — call tcp_poll()
- * (or just net_poll(), which calls it) and check tcp_get_state() to
- * observe progress, same pattern as arp_resolve()/ip_send(). Returns
- * -1 if a connection is already in progress (only one at a time). */
-int tcp_connect(const uint8_t dest_ip[4], uint16_t dest_port);
-
-/* Starts a graceful close (sends FIN) from ESTABLISHED. No-op if not
- * currently ESTABLISHED. */
-void tcp_close(void);
-
-/* Sends data on the established connection. Returns 0 on success, -1
- * if not currently ESTABLISHED. Does not wait for the remote's ACK —
- * no retransmission in this stage; fine for a controlled self-test
- * against a reliable host, a real gap for production use. */
-int tcp_send(const void* data, uint16_t len);
-
-/* Non-blocking: copies any newly-received data into buf (up to
- * max_len), returns the number of bytes copied, 0 if nothing new. */
-uint16_t tcp_recv(void* buf, uint16_t max_len);
-
-tcp_state_t tcp_get_state(void);
-
-/* Called from ip.c's protocol dispatch for IP_PROTO_TCP frames. */
-void tcp_handle_segment(const uint8_t src_ip[4], const uint8_t* data, uint16_t len);
+void tcp_handle_segment(const uint8_t src_ip[4], const uint8_t* data, uint16_t len);     /* from ip.c */
+void tcp_tick(uint64_t now);            /* from net_poll(): timers */
+#endif

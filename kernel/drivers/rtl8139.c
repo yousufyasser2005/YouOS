@@ -46,12 +46,13 @@ static void udelay(int n){ for(volatile int i=0;i<n*50;i++); }
 #define RTL8139_VENDOR 0x10EC
 #define RTL8139_DEVICE 0x8139
 
-/* The card's receive ring is 8 KB (RCR's length field 0). With the WRAP bit a frame that starts near the end runs on
- * past it instead of being split, so the buffer has room for one more; the next frame's offset still wraps at 8 KB.
+/* The card's receive ring is 32 KB (RCR's length field 2): a TCP window of data can queue while nobody looks. With
+ * the WRAP bit a frame that starts near the end runs on
+ * past it instead of being split, so the buffer has room for one more; the next frame's offset still wraps at 32 KB.
  * The buffers are pages from pmm, whose physical addresses lie where programs are mapped (from 4 MB): they are only
  * touched between kspace_enter() and kspace_leave(). */
-#define RX_BUF_PAGES 3
-#define RX_RING      8192
+#define RX_BUF_PAGES 9
+#define RX_RING      32768
 
 /* 4 TX descriptors, one page each — far more than a max 1514-byte
  * Ethernet frame needs, but page-granularity is what pmm gives us. */
@@ -65,11 +66,13 @@ static int      tx_next = 0;
 static uint8_t  mac[6];
 volatile int rx_irq_seen = 0; /* set by IRQ handler, used by the self-test */
 
+void (*rtl8139_rx_hook)(void);   /* set once the network is configured: frames are taken as they arrive */
 static void rtl8139_irq(registers_t* regs) {
     (void)regs;
     uint16_t status = inw(io_base + R_ISR);
     if (status & ISR_ROK) rx_irq_seen = 1;
     outw(io_base + R_ISR, status); /* ack by writing back what we read */
+    if ((status & ISR_ROK) && rtl8139_rx_hook) rtl8139_rx_hook();
 }
 
 static int reset_chip(void) {
@@ -86,7 +89,7 @@ static void start_chip(void) {
     tx_next = 0;
     outw(io_base + R_IMR, ISR_ROK | ISR_TOK);
     /* accept broadcast, multicast, our address and all others; WRAP */
-    outl_(io_base + R_RCR, 0x0000000Fu | (1u << 7));
+    outl_(io_base + R_RCR, 0x0000000Fu | (1u << 7) | (2u << 11));
     outb(io_base + R_CR, CR_RE | CR_TE);
 }
 
@@ -144,23 +147,23 @@ void rtl8139_get_mac(uint8_t mac_out[6]) {
 int rtl8139_send(const void* data, uint16_t len) {
     if (!io_base || len > 1792) return -1;
 
+    kspace_t k = kspace_enter();   /* also keeps the receive interrupt from taking the same descriptor */
     int slot = tx_next;
     uint32_t status = inl_(io_base + R_TSD0 + slot * 4);
     /* Bit 13 (OWN) clear on read-back means the NIC still owns/is using
      * this descriptor from a prior send that hasn't completed yet. */
-    if (!(status & (1u << 13)) && status != 0) return -1; /* still busy */
+    if (!(status & (1u << 13)) && status != 0) { kspace_leave(k); return -1; } /* still busy */
 
-    kspace_t k = kspace_enter();
     uint8_t* txbuf = (uint8_t*)tx_buf_phys[slot];
     for (uint16_t i = 0; i < len; i++) txbuf[i] = ((const uint8_t*)data)[i];
     for (uint16_t i = len; i < 60; i++) txbuf[i] = 0;  /* the shortest frame Ethernet allows */
-    kspace_leave(k);
     if (len < 60) len = 60;
 
     outl_(io_base + R_TSAD0 + slot * 4, (uint32_t)tx_buf_phys[slot]);
     outl_(io_base + R_TSD0 + slot * 4, (uint32_t)len); /* writing length starts transmission */
 
     tx_next = (tx_next + 1) % TX_DESC_COUNT;
+    kspace_leave(k);
     return 0;
 }
 
