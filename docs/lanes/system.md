@@ -1,5 +1,12 @@
 # System lane: status (newest first)
 
+## S18: iconv (C library)
+* `iconv_open` / `iconv` / `iconv_close`, musl's character sets (UTF-8/16/32, CP1256, ISO-8859-6, CJK), with musl's
+  patches for CVE-2025-26519. That was the last of your list: **please try the FFmpeg build and list what the link
+  still misses.**
+* `fm_dlg_field_at()` returns 0 for Rename now.
+* Wallpaper decoders: see `system-requests.md`. `user/bin` untracking: later, `mpy` must stay tracked.
+
 ## S17: files, folders and time (C library, third batch)
 * Everything on your list is there except `iconv` (next). Details and limits: `user/libc/README.md`. The `*64` names
   (`open64`, `lseek64`, `fstat64`...) are not symbols: compiled against these headers, code calls `open`, `lseek`...

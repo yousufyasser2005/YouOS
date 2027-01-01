@@ -104,3 +104,4 @@ chk  'C library files: closed when the program ends'     'fs_release(child->pid)
 have kernel/fs/fsapi.c
 have user/libc/youos/files.c
 have user/libc/youos/time.c
+chk  'C library iconv: the CVE-2025-26519 fix'          'if (k>4) goto ilseq;'          user/libc/musl/src/locale/iconv.c

@@ -1794,7 +1794,7 @@ static int fld_octal(char c){return c>='0'&&c<='7';}
 static int fm_dlg_field_at(int wi,int x,int y){
     if(wi<0||wi>=win_count||wi>=MAX_WINDOWS||wins[wi].id!=WIN_FILES||!wins[wi].visible||wins[wi].minimized)return 0;
     fm_current=wi;
-    int d=fm_dialog;if(d<2||d>4)return 0;
+    int d=fm_dialog;if(d<3||d>4)return 0;        /* 2, Rename, is edited on the item: the File Manager's menu */
     Win*w=&wins[wi];int dw=320,dh=(d==4)?FM_PROP_DLG_H:FM_NAME_DLG_H;
     int ddx=w->x+(w->w-dw)/2,ddy=(w->y+TITLEBAR_H)+(w->h-TITLEBAR_H-dh)/2;
     if(d==4){if(in_box(x,y,ddx+8,ddy+46,dw-16,20))return 2;if(in_box(x,y,ddx+8,ddy+88,60,20))return 1;return 0;}

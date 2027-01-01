@@ -43,3 +43,8 @@ take temp mkstemp mkostemps __randname
 take time __secs_to_tm __tm_to_secs __year_to_secs __month_to_secs gmtime gmtime_r localtime localtime_r mktime timegm strftime asctime asctime_r ctime ctime_r difftime
 cp $M/src/time/time_impl.h $L/musl/src/time/
 take locale langinfo
+# character sets. 1.2.4 has CVE-2025-26519 (writes outside the output buffer): musl's own two patches, as Debian ships them
+take locale iconv iconv_close
+cp $M/src/locale/big5.h $M/src/locale/codepages.h $M/src/locale/gb18030.h $M/src/locale/hkscs.h $M/src/locale/jis0208.h \
+   $M/src/locale/ksc.h $M/src/locale/legacychars.h $M/src/locale/revjis.h $L/musl/src/locale/
+for p in tools/musl-patches/CVE-2025-26519-*.patch; do patch -s -d $L/musl -p1 --no-backup-if-mismatch < $p; done

@@ -4,6 +4,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <iconv.h>
 #include <fenv.h>
 #include <limits.h>
 #include <math.h>
@@ -222,6 +223,31 @@ static void times(void) {
     OK(gettimeofday(&tv, 0) == 0 && tv.tv_sec > 1700000000 && llabs((long long)(time(0) - tv.tv_sec)) <= 2 && clock() >= 0);
 }
 
+/* from one character set to another; returns the bytes written, or -errno */
+static long convert(const char* to, const char* from, const char* in, size_t n, char* out, size_t room) {
+    iconv_t cd = iconv_open(to, from);
+    if (cd == (iconv_t)-1) return -errno;
+    char* i = (char*)in; char* o = out; size_t left = room;
+    errno = 0;
+    long r = iconv(cd, &i, &n, &o, &left) == (size_t)-1 ? -errno : (long)(room - left);
+    iconv_close(cd);
+    return r;
+}
+
+static void charsets(void) {
+    char out[64], back[64];
+    const char* arabic = "\xd9\x85\xd8\xb1\xd8\xad\xd8\xa8\xd8\xa7";      /* UTF-8 */
+    OK(convert("CP1256", "UTF-8", arabic, 10, out, sizeof(out)) == 5);
+    OK(convert("UTF-8", "CP1256", out, 5, back, sizeof(back)) == 10 && !memcmp(back, arabic, 10));
+    OK(convert("UTF-16LE", "UTF-8", "A\xc3\xa9", 3, out, sizeof(out)) == 4 && !memcmp(out, "A\0\xe9\0", 4));
+    OK(convert("UTF-8", "SHIFT_JIS", "\x82\xa0", 2, out, sizeof(out)) == 3 && !memcmp(out, "\xe3\x81\x82", 3));
+    OK(convert("UTF-8", "EUC-KR", "\xc7\xd1", 2, out, sizeof(out)) == 3 && !memcmp(out, "\xed\x95\x9c", 3));
+    /* CVE-2025-26519: these read outside the Korean table and could write outside the output */
+    OK(convert("UTF-8", "EUC-KR", "\xc8\x41", 2, out, sizeof(out)) == -EILSEQ);
+    OK(convert("UTF-8", "UTF-8", "abc", 3, out, 2) == -E2BIG);
+    OK(convert("UTF-8", "no-such-set", "a", 1, out, sizeof(out)) == -EINVAL);
+}
+
 /* several threads printing and allocating at once */
 static long worker(void* arg) {
     char line[64], want[64];
@@ -238,7 +264,7 @@ static long worker(void* arg) {
 
 int main(void) {
     printf("libctest: running\n");
-    text(); numbers(); formats(); memory(); maths(); files(); times();
+    text(); numbers(); formats(); memory(); maths(); files(); times(); charsets();
 #ifndef LIBCTEST_HOST
     int t[3]; long r = 0;
     for (int i = 0; i < 3; i++) t[i] = thread_create(worker, (void*)(long)(i + 1));
