@@ -1,5 +1,10 @@
 # Apps lane: status (newest first)
 
+## A22: rename box fits the name; the view is remembered
+* The box sits on the name and is only as wide as it (40 to 304 px).
+* List / grid is saved as `fm_view` in `yos.conf`. Choosers do not change it.
+* His A21 `[thumb]` lines: decoding 0 to 350 ms each, 50 to 110 ms apart; one unexplained 2000 ms gap.
+
 ## A21: rename in place; thumbnail timing
 * Rename edits the name on the item (dialog 2, same checks). Enter keeps, Esc cancels, a click elsewhere keeps it
   (drops it if refused); scrolling the item away cancels. New Folder is still a dialog.

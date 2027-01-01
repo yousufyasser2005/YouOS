@@ -154,5 +154,18 @@ int main(void) {
     expect(find("/ycfs/dest/whale") >= 0 && fm_dialog != 5, "a move needs no room");
     disk(); fm_selected = idx("minnow"); fm_current = W; { g_nclips = 2; strcpy(g_clips[0].path, "/ycfs/dest/whale"); g_clips[0].is_dir = 0; strcpy(g_clips[1].path, "/ycfs/minnow"); g_clips[1].is_dir = 0; }
     fm_has_clip = 1; fm_clip_cut = 0; fm_do_action(FMX_PASTE); expect(fm_dialog == 5 && !g_qn, "several items are added up before any is copied");
+    /* ---- the view is remembered, and the rename box fits the name ---- */
+    disk(); fm_current = W; fm_set_view(FMV_GRID);
+    expect(cs_get_int(&g_cfg, "fm_view", -1, 0, 9) == FMV_GRID, "choosing the grid is written to the settings");
+    fmv_states[W].view = FMV_LIST; fml_states[W].loaded = 0; fm_load(); expect(fmv_states[W].view == FMV_GRID, "a new window uses it");
+    fmv_states[W].view = FMV_LIST; fm_load(); expect(fmv_states[W].view == FMV_LIST, "a later reload leaves the view alone");
+    fm_set_view(FMV_GRID); fm_set_view(FMV_LIST); fml_states[W].loaded = 0; fm_load(); expect(fmv_states[W].view == FMV_LIST, "and the list again after choosing that");
+    for (int v = 0; v < 2; v++) {
+        fm_set_view(v ? FMV_GRID : FMV_LIST); paint(); pick("minnow"); fm_do_action(FMX_RENAME); FmRect b; paint();
+        int got = fm_rn_box(W, &b); FmLayout L; fm_layout(W, &L); FmRect it; fmv_item_rect(&L, fml_states[W].count, fml_states[W].scroll, fm_selected, &it);
+        expect(fm_dialog == 2 && got && b.w == (6 + 1) * 8 + 8, v ? "grid: the box is as wide as the name" : "list: the box is as wide as the name");
+        if (v) expect(b.y == wins[W].y + TITLEBAR_H + it.y + 66 && b.x + b.w / 2 == wins[W].x + it.x + it.w / 2, "and sits on the name, centred");
+        for (int z = 0; z < 12; z++) fm_dlg_key(W, 'z', 0, 0); fm_rn_box(W, &b); expect(b.w > 40 && b.w <= 304, "it grows while typing"); fm_dialog = 0;
+    }
     return failures != 0;
 }

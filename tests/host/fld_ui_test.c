@@ -170,6 +170,7 @@ static int FX(void) { FmRect b; return fm_rn_box(W, &b) ? b.x : -1000; }
 static int FY(void) { FmRect b; return fm_rn_box(W, &b) ? b.y : -1000; }
 /* a right-click as desktop.c does it: its own field menu first, else the File Manager's handler */
 static int right_click(void) { if (tmenu_open_for(W)) return 1; fm_rclick(W); return tmenu.open; }
+static int BW(void) { FmRect b; return fm_rn_box(W, &b) ? b.w : 0; }      /* as wide as the name being typed */
 static void elsewhere(void) { dclick(wins[W].x + 5, wins[W].y + TITLEBAR_H + 5); }
 static void clear_field(void) { K('a', 0, 1); K(8, 0, 0); }
 static void open_rename(void) { fm_dialog = 0; sel_name("hello.py"); fm_do_action(FMX_RENAME); }
@@ -222,7 +223,7 @@ int main(void) {
     open_rename(); clear_field(); r0 = n_rename; elsewhere(); expect(n_rename == r0 && fm_dialog == 0, "so is an empty one, without asking the disk");
     open_rename();
     { FmRect b; FmLayout L; fm_layout(W, &L); FmRect it; fmv_item_rect(&L, fm_count, fm_scroll, fm_selected, &it);
-      expect(fm_rn_box(W, &b) && b.w == 304 && b.y >= wins[W].y + TITLEBAR_H + it.y && b.y + b.h <= wins[W].y + TITLEBAR_H + it.y + it.h, "the box sits on the item's own row"); }
+      expect(fm_rn_box(W, &b) && b.w == (slen(fm_dlg_le.buf) + 1) * 8 + 8 && b.w < 304 && b.y >= wins[W].y + TITLEBAR_H + it.y && b.y + b.h <= wins[W].y + TITLEBAR_H + it.y + it.h, "the box sits on the item's own row"); }
     clear_field();
 
     printf("== Rename: clicking places the cursor\n");
@@ -232,7 +233,7 @@ int main(void) {
       dclick(fx + 4 + 5 * 8 + 3, fy + 10); expect(fm_dlg_le.cursor == 5, "3 px to the right of it: still 5 (the nearest boundary)");
       dclick(fx + 4 + 5 * 8 + 5, fy + 10); expect(fm_dlg_le.cursor == 6, "5 px to the right of it: 6");
       dclick(fx + 1, fy + 10); expect(fm_dlg_le.cursor == 0, "a click left of the text: 0");
-      dclick(fx + 300, fy + 10); expect(fm_dlg_le.cursor == 11, "a click right of the text: the end");
+      { FmRect nb; fm_rn_box(W, &nb); dclick(nb.x + nb.w - 2, fy + 10); } expect(fm_dlg_le.cursor == 11, "a click right of the text: the end");
       dclick(fx + 4 + 2 * 8, fy + 10); typs("_"); expect(is("he_llo world"), "typing after a click inserts at the click"); }
 
     printf("== Rename: what is drawn\n");
@@ -296,24 +297,24 @@ int main(void) {
     { int dx, dy, fx, fy;
       cbh_init(&g_cbh); fake_clip_len = 0; cm_close(&tmenu);
       open_rename(); typs("hello"); fx = FX(); fy = FY();
-      mouse_x = fx + 100; mouse_y = fy + 10; expect(right_click() == 1 && tmenu.open && tmenu.kind == CMK_FIELD && tmenu.aux == 1 && tmenu.win == W && tmenu.n == 6, "right-click on the Rename field opens the field menu (6 rows)");
+      mouse_x = fx + 20; mouse_y = fy + 10; expect(right_click() == 1 && tmenu.open && tmenu.kind == CMK_FIELD && tmenu.aux == 1 && tmenu.win == W && tmenu.n == 6, "right-click on the Rename field opens the field menu (6 rows)");
       expect(tmenu.en[0] == 0 && tmenu.en[1] == 0 && tmenu.en[2] == 0 && tmenu.en[3] == 0 && tmenu.en[5] == 1, "no selection, empty clipboard and history: Cut, Copy, Paste, History dimmed; Select All on");
       expect(tmenu.x == mouse_x && tmenu.y == mouse_y, "the menu opens at the pointer");
       cm_close(&tmenu); mouse_x = fx - 2; expect(tmenu_open_for(W) == 0 && !tmenu.open, "right-click just left of the box opens nothing (the File Manager's own handler decides)");
-      mouse_x = fx + 100; mouse_y = fy + 20; expect(tmenu_open_for(W) == 0, "nor just below it (the box is 20 px high)");
-      mouse_x = fx + 304; mouse_y = fy + 10; expect(tmenu_open_for(W) == 0, "nor one pixel past its right edge");
-      mouse_x = fx + 303; expect(right_click() == 1, "but the last column is inside"); cm_close(&tmenu);
-      mouse_x = fx + 100; mouse_y = fy - 3; expect(tmenu_open_for(W) == 0, "nor just above it");
-      mouse_x = fx + 100; mouse_y = fy + 10; right_click();
+      mouse_x = fx + 20; mouse_y = fy + 20; expect(tmenu_open_for(W) == 0, "nor just below it (the box is 20 px high)");
+      mouse_x = fx + BW(); mouse_y = fy + 10; expect(tmenu_open_for(W) == 0, "nor one pixel past its right edge");
+      mouse_x = fx + BW() - 1; expect(right_click() == 1, "but the last column is inside"); cm_close(&tmenu);
+      mouse_x = fx + 20; mouse_y = fy - 3; expect(tmenu_open_for(W) == 0, "nor just above it");
+      mouse_x = fx + 20; mouse_y = fy + 10; right_click();
       tmenu_do(CM_SELALL); expect(le_has_sel(&fm_dlg_le) && fm_dlg_le.anchor == 0 && fm_dlg_le.cursor == 5, "Select All selects the whole name");
       tmenu_do(CM_COPY); expect(fake_clip_len == 5 && !memcmp(fake_clip, "hello", 5) && is("hello"), "Copy puts it on the system clipboard and keeps the text");
       fm_dlg_has_err = 1; tmenu_do(CM_CUT); expect(is("") && fake_clip_len == 5 && !fm_dlg_has_err, "Cut removes it (and clears a shown error)");
       fm_dlg_has_err = 1; tmenu_do(CM_PASTE); expect(is("hello") && !fm_dlg_has_err, "Paste inserts the clipboard (and clears a shown error)");
       tmenu_do(CM_PASTE); expect(is("hellohello"), "a second Paste appends at the cursor");
-      cm_close(&tmenu); mouse_x = fx + 100; right_click();
+      cm_close(&tmenu); mouse_x = fx + 20; right_click();
       expect(tmenu.en[0] == 0 && tmenu.en[2] == 1 && tmenu.en[5] == 1, "with text, no selection and clipboard text: Paste and Select All are on, Cut off");
       fm_dlg_has_err = 0; fm_dlg_le.cursor = 3; fm_dlg_le.anchor = 3; right_click(); tmenu_do(CM_SELALL); right_click(); expect(tmenu.en[0] == 1 && tmenu.en[1] == 1, "after Select All the next menu has Cut and Copy on");
-      cm_close(&tmenu); open_rename(); clear_field(); mouse_x = fx + 100; mouse_y = fy + 10; right_click(); expect(tmenu.en[5] == 0 && tmenu.en[0] == 0, "an empty field: Select All (and Cut) dimmed"); cm_close(&tmenu);
+      cm_close(&tmenu); open_rename(); clear_field(); mouse_x = fx + 20; mouse_y = fy + 10; right_click(); expect(tmenu.en[5] == 0 && tmenu.en[0] == 0, "an empty field: Select All (and Cut) dimmed"); cm_close(&tmenu);
       cm_close(&tmenu); fm_dialog = 0; tmenu_open_for(W); expect(!tmenu.open, "with no dialog open there is no field menu");
       printf("== right-click menu: Properties fields, octal filter\n");
       sel_name("hello.py"); fm_do_action(FMX_PROPS); dx = DX(); dy = DY(FM_PROP_DLG_H);
@@ -338,7 +339,7 @@ int main(void) {
 
       printf("== clipboard history into the fields\n");
       cbh_init(&g_cbh); cbh_add(&g_cbh, "alpha", 5); cbh_add(&g_cbh, "755", 3);
-      open_rename(); mouse_x = fx + 100; mouse_y = fy + 10; cm_close(&tmenu); right_click();
+      open_rename(); mouse_x = fx + 20; mouse_y = fy + 10; cm_close(&tmenu); right_click();
       expect(tmenu.en[3] == 1, "History is on once the history has entries");
       tmenu_do(CM_HISTORY); expect(g_cbp_open && g_cbp_target == W && !tmenu.open, "Clipboard History opens the panel for this window");
       fm_dlg_has_err = 1; { int n0 = notif_count; cbp_pick(1); expect(notif_count == n0, "a pick that pasted shows no 'Copied - paste it' notice"); }
@@ -361,7 +362,7 @@ int main(void) {
       g_cbp_open = 0;
       printf("== the menu drawn over the dialog\n");
       open_rename(); typs("hello"); K('a', 0, 1); cbh_init(&g_cbh); cbh_add(&g_cbh, "alpha", 5); fake_clip_len = 5;
-      mouse_x = fx + 60; mouse_y = fy + 10; cm_close(&tmenu); right_click(); paint("fld_menu"); draw_tmenu(); dump("fld_menu");
+      mouse_x = fx + 20; mouse_y = fy + 10; cm_close(&tmenu); right_click(); paint("fld_menu"); draw_tmenu(); dump("fld_menu");
       { int it = cm_item_at(&tmenu, tmenu.x + 20, cm_row_y(&tmenu, 2) + 5); expect(it == 2 && tmenu.id[it] == CM_PASTE, "the pointer on the third row is on Paste"); }
       expect(pxl(tmenu.x + 1, tmenu.y + 1) != 0x1B2A3A, "the menu is really drawn over the dialog"); }
 
@@ -377,7 +378,7 @@ int main(void) {
       open_rename(); K(KEND, 0, 0); K(8, 0, 0); K(8, 0, 0); K('\n', 0, 0); expect(n_rename == r0 + 1 && !strcmp(last_rename_to, "/ycfs/hello."), "a changed name is renamed (hello.py -> hello.)");
       open_rename(); { int ok = 1; fm_dlg_le.cursor = 8; (void)ok; paint("fld_rename_prefill"); fx = FX(); fy = FY();
         expect(pxl(fx + 4 + 2, fy + 2 + 15) == 0x1F4E8C && pxl(fx + 4 + 7 * 8 + 2, fy + 2 + 15) == 0x1F4E8C && pxl(fx + 4 + 8 * 8 + 2, fy + 2 + 15) == 0x0D1117, "the pre-filled name is drawn selected (8 cells)"); }
-      open_rename(); typs("abc"); fx = FX(); fy = FY(); cm_close(&tmenu); mouse_x = fx + 100; mouse_y = fy + 10; fm_rclick(W);
+      open_rename(); typs("abc"); fx = FX(); fy = FY(); cm_close(&tmenu); mouse_x = fx + 20; mouse_y = fy + 10; fm_rclick(W);
       expect(tmenu.open && tmenu.kind == CMK_FIELD && tmenu.aux == 1 && fm_dialog == 2 && !fm_ctx_open, "a right-click on the box, as the desktop passes it on, opens the field menu and keeps the edit");
       tmenu_do(CM_SELALL); tmenu_do(CM_COPY); expect(fake_clip_len == 3 && !memcmp(fake_clip, "abc", 3), "and its rows work"); cm_close(&tmenu); fm_dialog = 0;
       printf("== Esc\n");

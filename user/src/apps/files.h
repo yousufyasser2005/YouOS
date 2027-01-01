@@ -161,6 +161,8 @@ static void fm_fill(int keep_view){
 }
 static void fm_load(void){
     fm_paste_err[0]=0;
+    if(!fm_loaded&&fm_chooser==CH_F_NONE)                       /* a new window opens in the view last chosen */
+        FV.view=cs_get_int(&g_cfg,"fm_view",FMV_LIST,0,1)==FMV_GRID?FMV_GRID:FMV_LIST;
     fm_fill(0);
     fm_del_confirm=0;fm_ctx_open=0;fm_dialog=0;fm_dlg_has_err=0;fm_loaded=1;
 }
@@ -221,6 +223,7 @@ static void fm_go_fwd(void){const FmPlace*p=fmh_fwd(&FV.hist);if(p)fm_goto(p->mo
 static void fm_set_view(int view){
     if(FV.view==view)return;
     FV.view=view;
+    if(fm_chooser==CH_F_NONE){cs_set_int(&g_cfg,"fm_view",view);cfg_save();}   /* the next window, and next boot */
     FmLayout L;fm_layout(fm_current,&L);
     fm_scroll=fmv_reveal(&L,fm_count,0,fm_selected);
 }
@@ -995,7 +998,11 @@ static int fm_rn_box(int wi,FmRect*r){
     FmLayout L;fm_layout(wi,&L);
     FmRect it;int sel=fml_states[wi].selected;
     if(sel<0||!fmv_item_rect(&L,fml_states[wi].count,fml_states[wi].scroll,sel,&it))return 0;
-    int w=L.list_mode?304:200,x=L.list_mode?it.x+28:it.x+it.w/2-w/2,y=L.list_mode?it.y+(it.h-20)/2:it.y+it.h-24;
+    /* as wide as the name being typed (and the cursor), growing with it; longer than 304 px it scrolls */
+    int w=(u8_chars(fm_dlg_le.buf)+1)*8+8;
+    if(w<40)w=40;
+    if(w>304)w=304;
+    int x=L.list_mode?it.x+28:it.x+it.w/2-w/2,y=L.list_mode?it.y+(it.h-20)/2:it.y+66;   /* on the name */
     if(w>L.body.w-8)w=L.body.w-8;
     if(x+w>L.body.x+L.body.w-4)x=L.body.x+L.body.w-4-w;
     if(x<L.body.x+4)x=L.body.x+4;
@@ -1322,6 +1329,13 @@ static void draw_files_content(int wi){
         FmRect b;
         if(!fm_rn_box(wi,&b)){fm_dialog=0;fm_dlg_has_err=0;}      /* scrolled or resized away: give up */
         else{
+            /* hide the old name under it: in the grid it may have two lines */
+            FmLayout L;fm_layout(wi,&L);FmRect it;
+            fmv_item_rect(&L,fml_states[wi].count,fml_states[wi].scroll,fml_states[wi].selected,&it);
+            if(L.list_mode){
+                int old=slen(fml_states[wi].entries[fml_states[wi].selected].name)*8+8;
+                rect(b.x,b.y,old>304?304:old,b.h,0x16273B);
+            }else rect(wins[wi].x+it.x+4,b.y,it.w-8,34,0x16273B);
             fld_draw(b.x,b.y,b.w,&fm_dlg_le,1);
             if(fm_dlg_has_err){
                 int ew=slen(fm_dlg_err)*8+12;
