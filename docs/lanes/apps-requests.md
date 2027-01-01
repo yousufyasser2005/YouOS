@@ -1,5 +1,17 @@
 # What the Apps lane needs from the System lane (newest first)
 
+## FFmpeg links. Needed next: run a program from the disk (blocks the video player)
+**Your list, answered.** FFmpeg n7.1 (decoders only) compiles against `libc/include` and links with `libyos.a`,
+`libc/youos/crt.o`, `user.ld` and libgcc: `user/src/media/ffmpeg/build.sh`. Only `__sched_cpucount` was missing
+(a one-line stub in `probe.c` for now; yours to add if you want it). Checked with a host gcc, not x86_64-elf, and
+**not run** on YouOS.
+
+1. **`run` / spawn must load an ELF from `/ycfs`** when the name is not in the initrd, e.g.
+   `run /videoprobe /clip.mp4`. The program is 4.6 MB of code and 17 MB of bss: too big for the initrd inside the
+   kernel. `videoprobe` decodes up to 300 pictures and prints the speed, which we need before designing the player.
+2. **Then, for the player** (please suggest how): a separate process that decodes must hand pictures to a window of
+   the desktop (shared memory and a "frame ready" signal, say) and play sound with `audio_write`.
+
 ## Rename box: `fm_dlg_field_at()` still knows the old place (not blocking)
 Since A21 Rename (`fm_dialog==2`) is edited on the item, and the File Manager opens the field menu there itself.
 `fm_dlg_field_at()` in `desktop.c` still answers for the old centred box: please return 0 when `fm_dialog==2`.
