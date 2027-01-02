@@ -121,7 +121,12 @@ int main(int argc, char** argv) {
       expect(near(wallpaper_pixels[2 * 1280 + 2], 0, 0, 128, 6), "the top-left corner shows the picture's top-left");
       expect(strstr(dbg_all, "[wall] /ycfs/a.png: applied in ") != 0 && strstr(dbg_all, "(64x36)") != 0, "the serial log says '[wall] <path>: applied in N ms (64x36)'"); }
     { unsigned char* p = mkpng(32, 18, 4, 0, &n); put("/ycfs/alpha.png", p, n); free(p);
-      expect(wall_set("/ycfs/alpha.png") == 1, "an RGBA PNG loads"); expect(near(wallpaper_pixels[360 * 1280 + 640], 62, 62, 128, 12), "transparency is ignored: a fully transparent pixel still shows its colour"); }
+      expect(wall_set("/ycfs/alpha.png") == 1, "an RGBA PNG loads"); 
+#ifdef HAVE_WALL_DECODE_ANY     /* the new decoders: the dark backdrop shows through, as in the viewer */
+      expect(near(wallpaper_pixels[360 * 1280 + 640], 13, 17, 23, 4), "a fully transparent pixel shows the dark backdrop"); }
+#else
+      expect(near(wallpaper_pixels[360 * 1280 + 640], 62, 62, 128, 12), "transparency is ignored: a fully transparent pixel still shows its colour"); }
+#endif
     { int bn; unsigned char* b = mkbmp(16, 9, 24, &bn); put("/ycfs/b.bmp", b, bn); free(b);
       expect(wall_set("/ycfs/b.bmp") == 1, "a 24-bit BMP loads");
       expect(near(wallpaper_pixels[1 * 1280 + 1], 255, 0, 0, 40) && near(wallpaper_pixels[718 * 1280 + 1], 0, 0, 255, 40), "BMP rows are stored bottom-up: the LAST stored row (red) is the top of the picture, the first (blue) the bottom"); }
@@ -142,7 +147,11 @@ int main(int argc, char** argv) {
       expect(wall_set("/ycfs/t.txt") == 0 && !strcmp(notif_msg[n0], "not a BMP, PNG or JPEG picture") && checksum() == good, "a text file: 'not a BMP, PNG or JPEG picture' (found by content, not name)");
       put("/ycfs/tiny.png", "abc", 3); notif_count = 0; n0 = 0; expect(wall_set("/ycfs/tiny.png") == 0 && !strcmp(notif_msg[n0], "file is empty or too short") && checksum() == good, "a 3-byte file: 'file is empty or too short'");
       { unsigned char* p = mkpng(1921, 4, 3, 0, &n); put("/ycfs/wide.png", p, n); free(p); notif_count = 0; n0 = 0;
+#ifdef HAVE_WALL_DECODE_ANY
+        expect(wall_set("/ycfs/wide.png") == 1, "a PNG one pixel wider than the cap is shrunk to fit");
+#else
         expect(wall_set("/ycfs/wide.png") == 0 && !strcmp(notif_msg[n0], "picture is larger than 1920 x 1080 pixels") && checksum() == good, "a PNG one pixel wider than the cap: 'picture is larger than 1920 x 1080 pixels'");
+#endif
         p = mkpng(1920, 1080, 3, 0, &n); put("/ycfs/max.png", p, n); free(p); notif_count = 0; n0 = 0;
         expect(wall_set("/ycfs/max.png") == 1 && notif_count == n0 + 1, "a PNG of exactly 1920x1080 is accepted");
         wall_set("/ycfs/lake.jpg"); good = checksum(); }

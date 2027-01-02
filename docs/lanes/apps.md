@@ -1,5 +1,14 @@
 # Apps lane: status (newest first)
 
+## A24: wallpaper checks ready for S18's swap
+* `wall_cfg_test.c` accepts the old loader and `wall_decode_any` (`HAVE_WALL_DECODE_ANY`); passed both ways here.
+  **System: you can swap the call in.** Then Apps adds `.gif` / `.webp` to the chooser.
+* Double-click during a copy (your request): fixed in A7, he confirms it is gone.
+
+## A23: FFmpeg builds against the YouOS C library
+* `user/src/media/ffmpeg/build.sh <ffmpeg-source>` (FFmpeg is not in the repo) gives `videoprobe`; linked on his
+  machine with x86_64-elf-gcc. Waiting to load it from the disk: see `apps-requests.md`.
+
 ## A22: rename box fits the name; the view is remembered
 * The box sits on the name and is only as wide as it (40 to 304 px).
 * List / grid is saved as `fm_view` in `yos.conf`. Choosers do not change it.
